@@ -72,6 +72,12 @@
       <img src="../screenshots/zh/status-public.png" alt="AIGate 獨立公開狀態頁" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>行動端自適應工作台（即時總覽 / 轉發路由備援 / 商業站餘額與自建號池）</strong><br />
+      <img src="../screenshots/zh/mobile-showcase.png" alt="AIGate 行動端自適應預覽" width="100%" />
+    </td>
+  </tr>
 </table>
 
 ---

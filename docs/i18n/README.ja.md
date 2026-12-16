@@ -72,6 +72,12 @@
       <img src="../screenshots/en/status-public.png" alt="AIGate Public Status Page" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>モバイル対応コンソール（リアルタイム概要 / 転送ルート / 上流残高＆アカウントプール）</strong><br />
+      <img src="../screenshots/en/mobile-showcase.png" alt="AIGate Mobile Responsive Console" width="100%" />
+    </td>
+  </tr>
 </table>
 
 ---

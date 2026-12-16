@@ -72,6 +72,12 @@
       <img src="../screenshots/en/status-public.png" alt="AIGate Public Status Page" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>Giao diện di động thích ứng (Tổng quan / Tuyến chuyển tiếp / Số dư upstream &amp; pool)</strong><br />
+      <img src="../screenshots/en/mobile-showcase.png" alt="AIGate Mobile Responsive Console" width="100%" />
+    </td>
+  </tr>
 </table>
 
 ---

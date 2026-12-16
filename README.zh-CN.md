@@ -73,6 +73,12 @@
       <img src="./docs/screenshots/zh/status-public.png" alt="AIGate 独立公开状态页" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>移动端自适应工作台（实时监控总览 / 转发路由兜底 / 商业站余额与自建号池）</strong><br />
+      <img src="./docs/screenshots/zh/mobile-showcase.png" alt="AIGate 移动端自适应预览" width="100%" />
+    </td>
+  </tr>
 </table>
 
 - **9 国语言原生多语**：内置简中、繁中、英、日、韩、法、德、俄、越 9 种语言，自动按浏览器语言匹配。

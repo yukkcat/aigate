@@ -72,6 +72,12 @@
       <img src="../screenshots/en/status-public.png" alt="AIGate Public Status Page" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>Responsive Mobile-Konsole (Echtzeit-Übersicht / Weiterleitungsrouten / Upstream-Salden &amp; Pools)</strong><br />
+      <img src="../screenshots/en/mobile-showcase.png" alt="AIGate Mobile Responsive Console" width="100%" />
+    </td>
+  </tr>
 </table>
 
 ---

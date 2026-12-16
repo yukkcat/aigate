@@ -73,6 +73,12 @@
       <img src="./docs/screenshots/en/status-public.png" alt="AIGate Public Status Page" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>Responsive Mobile Console (Live Overview / Forwarding Routes / Upstream Balances &amp; Account Pools)</strong><br />
+      <img src="./docs/screenshots/en/mobile-showcase.png" alt="AIGate Mobile Responsive Console" width="100%" />
+    </td>
+  </tr>
 </table>
 
 - **9-Language Native i18n**: Supports `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `fr`, `de`, `ru`, and `vi` with automatic browser locale matching.

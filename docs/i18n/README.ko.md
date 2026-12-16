@@ -72,6 +72,12 @@
       <img src="../screenshots/en/status-public.png" alt="AIGate Public Status Page" width="100%" />
     </td>
   </tr>
+  <tr>
+    <td colspan="2">
+      <strong>모바일 반응형 콘솔 (실시간 개요 / 전달 라우트 / 업스트림 잔액 및 계정 풀)</strong><br />
+      <img src="../screenshots/en/mobile-showcase.png" alt="AIGate Mobile Responsive Console" width="100%" />
+    </td>
+  </tr>
 </table>
 
 ---
