@@ -22,8 +22,6 @@
 <p align="center">
   <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">Changelog</a>
-  &nbsp;|&nbsp; <a href="https://qm.qq.com/q/L0I8BEaqas">QQ Group: 1103851046</a>
-  &nbsp;|&nbsp; <a href="https://linux.do">Linux.do</a>
 </p>
 
 <br />
@@ -99,6 +97,6 @@ Xem chi tiết đầy đủ tại [English README](../../README.md) và [Develop
 
 ## Liên hệ & Cộng đồng
 
-- **Nhóm QQ**: [AiGate Community Group (1103851046)](https://qm.qq.com/q/L0I8BEaqas)
-- **Cộng đồng**: [Linux.do](https://linux.do)
+- **Nhóm QQ**: [AiGate Group (1103851046)](https://qm.qq.com/q/L0I8BEaqas)
+- **Hỗ trợ cộng đồng**: [Linux.do](https://linux.do)
 - **Hỗ trợ**: [GitHub Issues](https://github.com/yukkcat/aigate/issues) | [GitHub Discussions](https://github.com/yukkcat/aigate/discussions)

@@ -22,8 +22,7 @@
 <p align="center">
   <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">Changelog</a>
-  &nbsp;|&nbsp; <a href="https://qm.qq.com/q/L0I8BEaqas">QQ Group: 1103851046</a>
-  &nbsp;|&nbsp; <a href="https://linux.do">Linux.do</a>
+  &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.md">Documentation</a>
 </p>
 
 <br />
@@ -218,8 +217,8 @@ For repository architecture, declarative TOML rule authoring, New-API companion 
 
 ## Contact & Community
 
-- **QQ Group**: Join [AiGate Community Group (`1103851046`)](https://qm.qq.com/q/L0I8BEaqas)
-- **Community**: [Linux.do](https://linux.do)
+- **QQ Group**: [AiGate Group (1103851046)](https://qm.qq.com/q/L0I8BEaqas)
+- **Community Support**: [Linux.do](https://linux.do)
 - **Bug Reports & Feature Requests**: Open a ticket in [GitHub Issues](https://github.com/yukkcat/aigate/issues)
 - **Rules & Deployment Sharing**: Join [GitHub Discussions](https://github.com/yukkcat/aigate/discussions) to share custom TOML adapter templates and pool mappings
 - **New-API Plugin Marketplace Source**: Add `https://raw.githubusercontent.com/yukkcat/aigate/main/plugins/marketplace/index.json` in New-API (**Task Plugins -> Marketplace**) for 1-click installation and updates

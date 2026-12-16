@@ -22,8 +22,7 @@
 <p align="center">
   <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">更新日志</a>
-  &nbsp;|&nbsp; <a href="https://qm.qq.com/q/L0I8BEaqas">QQ 交流群：1103851046</a>
-  &nbsp;|&nbsp; <a href="https://linux.do">Linux.do 社区</a>
+  &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.zh-CN.md">开发文档</a>
 </p>
 
 <br />
@@ -219,8 +218,8 @@ cd .. && cargo test --locked
 
 ## 联系我们
 
-- **QQ 交流群**：点击链接加入群聊 [【AiGate 交流群】（1103851046）](https://qm.qq.com/q/L0I8BEaqas)
-- **技术社区**：[Linux.do](https://linux.do)
+- **QQ 交流群**：[AiGate 交流群（1103851046）](https://qm.qq.com/q/L0I8BEaqas)
+- **社区支持**：[Linux.do](https://linux.do)
 - **问题反馈与功能建议**：欢迎提交 [GitHub Issues](https://github.com/yukkcat/aigate/issues)
 - **规则模板与接入交流**：欢迎参与 [GitHub Discussions](https://github.com/yukkcat/aigate/discussions)
 - **New-API 插件市场一键源**：在 New-API 后台 **任务插件 -> 插件市场 -> 管理插件源** 添加 `https://raw.githubusercontent.com/yukkcat/aigate/main/plugins/marketplace/index.json` 即可一键安装与更新配套插件

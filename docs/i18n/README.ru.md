@@ -22,8 +22,6 @@
 <p align="center">
   <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">Changelog</a>
-  &nbsp;|&nbsp; <a href="https://qm.qq.com/q/L0I8BEaqas">QQ Group: 1103851046</a>
-  &nbsp;|&nbsp; <a href="https://linux.do">Linux.do</a>
 </p>
 
 <br />
@@ -99,6 +97,6 @@ CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSI
 
 ## Контакты и сообщество
 
-- **Группа QQ**: [AiGate Community Group (1103851046)](https://qm.qq.com/q/L0I8BEaqas)
-- **Сообщество**: [Linux.do](https://linux.do)
+- **Группа QQ**: [AiGate Group (1103851046)](https://qm.qq.com/q/L0I8BEaqas)
+- **Поддержка сообщества**: [Linux.do](https://linux.do)
 - **Поддержка**: [GitHub Issues](https://github.com/yukkcat/aigate/issues) | [GitHub Discussions](https://github.com/yukkcat/aigate/discussions)

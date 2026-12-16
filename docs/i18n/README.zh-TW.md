@@ -22,8 +22,6 @@
 <p align="center">
   <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">更新日誌</a>
-  &nbsp;|&nbsp; <a href="https://qm.qq.com/q/L0I8BEaqas">QQ 交流群：1103851046</a>
-  &nbsp;|&nbsp; <a href="https://linux.do">Linux.do 社群</a>
 </p>
 
 <br />
@@ -137,6 +135,6 @@ CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSI
 
 ## 聯絡我們
 
-- **QQ 交流群**：點擊加入 [【AiGate 交流群】（1103851046）](https://qm.qq.com/q/L0I8BEaqas)
-- **技術社群**：[Linux.do](https://linux.do)
+- **QQ 交流群**：[AiGate 交流群（1103851046）](https://qm.qq.com/q/L0I8BEaqas)
+- **社群支援**：[Linux.do](https://linux.do)
 - **問題回報與建議**：[GitHub Issues](https://github.com/yukkcat/aigate/issues) | [GitHub Discussions](https://github.com/yukkcat/aigate/discussions)
