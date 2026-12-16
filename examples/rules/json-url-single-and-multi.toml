@@ -1,0 +1,25 @@
+# 自定义规则参考示例 2：JSON 单图与多图字段分离外链（单图写 image 字符串，多图写 reference_images 字符串数组）
+# 使用方式：复制到 ./data/rules/ 目录，或在管理台「协议规则 -> 新建规则」中配置保存。
+id = "custom-json-single-multi"
+name = "JSON 单多图分离外链生图"
+description = "上游不接收 Multipart 时，单张参考图写入 image 字符串外链，多张参考图写入 reference_images 字符串数组外链。"
+protocol = "openai"
+
+[compat]
+upstream_input_media = "json_url"
+single_image_field = "image"
+multi_image_field = "reference_images"
+image_object_key = ""
+size_mode = "passthrough"
+strip_fields = []
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "r2_url"
+
+[failover]
+retry_status = [408, 429, 500, 502, 503, 504, 520, 522, 524]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "audit"
+exclude_models = []
+max_retries = 2

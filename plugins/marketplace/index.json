@@ -1,0 +1,306 @@
+{
+  "indexVersion": 1,
+  "name": "AIGate Companion Plugins",
+  "plugins": [
+    {
+      "key": "aigate-async-image",
+      "name": "AIGate Async Image",
+      "icon": "Dalle.Color",
+      "iconFile": {
+        "path": "plugins/tasks/aigate-async-image/icon.svg",
+        "sha256": "c9c44ba5841f1931eef53311d087613be5f7a6a2529dadb0b8540a2e97444ed9"
+      },
+      "website": "https://github.com/yukkcat/aigate",
+      "description": {
+        "en": "Unified /v1/images/tasks async image generation and editing via AIGate",
+        "zh": "通过 AIGate 提供统一 /v1/images/tasks 异步生图、改图与失败自动退费"
+      },
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/v1/images/tasks",
+          "type": "submit",
+          "decode": "submitTask",
+          "render": "taskSubmitted"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/images/tasks/:task_id",
+          "type": "query",
+          "render": "taskStatus",
+          "taskIdParam": "task_id"
+        }
+      ],
+      "usageSchema": {
+        "image_count": {
+          "type": "number",
+          "unit": "count",
+          "unitLabel": {
+            "en": "image",
+            "zh": "张"
+          },
+          "description": {
+            "en": "Generated image count",
+            "zh": "生成图片张数"
+          }
+        },
+        "resolution_tier": {
+          "enum": [
+            "1k",
+            "2k",
+            "4k",
+            "8k"
+          ],
+          "description": {
+            "en": "Output resolution tier",
+            "zh": "输出图片分辨率档位"
+          },
+          "enumLabels": {
+            "1k": {
+              "en": "1K",
+              "zh": "1K"
+            },
+            "2k": {
+              "en": "2K",
+              "zh": "2K"
+            },
+            "4k": {
+              "en": "4K",
+              "zh": "4K"
+            },
+            "8k": {
+              "en": "8K",
+              "zh": "8K"
+            }
+          }
+        }
+      },
+      "usageExamples": null,
+      "usageProfiles": null,
+      "models": [
+        "gpt-image-1",
+        "gpt-image-1-mini",
+        "gpt-image-1.5",
+        "gpt-image-2",
+        "gemini-2.5-flash-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-3.1-flash-lite-image",
+        "gemini-3-pro-image-preview"
+      ],
+      "task": true,
+      "provider": false,
+      "transform": false,
+      "latest": "1.0.2",
+      "versions": [
+        {
+          "version": "1.0.2",
+          "path": "plugins/tasks/aigate-async-image/1.0.2/plugin.js",
+          "sha256": "4e46ed70451241a97f38dcffa58e6b67e4cc42ebd5f582938521d76a566c0232",
+          "minApiVersion": 1,
+          "kind": "task",
+          "allowedHosts": [
+            "127.0.0.1",
+            "127.0.0.1:18787"
+          ],
+          "baseUrl": "http://127.0.0.1:18787",
+          "auth": "api_key",
+          "readme": {
+            "path": "plugins/tasks/aigate-async-image/README.md",
+            "sha256": "669039c223f2a62bb62c65b968ff4cc0cdc4896fdcc0c3abcc14613f97139d5e",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-async-image/README.zh-CN.md",
+                "sha256": "dd403da5022a1ac1ce4b6891905a7801e56df773bc07c79e2383f1a1394eed43"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/aigate-async-image/1.0.2/CHANGELOG.md",
+            "sha256": "49301142308d485b0bfd942a692fe026a3894798dcb99a13ec350cdfc17ff747",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-async-image/1.0.2/CHANGELOG.zh-CN.md",
+                "sha256": "541fb94755d374c8c6675267aa69d77dd26d173a49f7f65d4e5f3bc90f6d58cd"
+              }
+            }
+          }
+        }
+      ],
+      "sha256": "4e46ed70451241a97f38dcffa58e6b67e4cc42ebd5f582938521d76a566c0232"
+    },
+    {
+      "key": "aigate-async-video",
+      "name": "AIGate Async Video",
+      "icon": "Sora.Color",
+      "iconFile": {
+        "path": "plugins/tasks/aigate-async-video/icon.svg",
+        "sha256": "c9c44ba5841f1931eef53311d087613be5f7a6a2529dadb0b8540a2e97444ed9"
+      },
+      "website": "https://github.com/yukkcat/aigate",
+      "description": {
+        "en": "Unified OpenAI /v1/videos async video tasks and media relay via AIGate",
+        "zh": "通过 AIGate 提供统一 OpenAI /v1/videos 异步视频、参考图直传与自动退费"
+      },
+      "routes": [
+        {
+          "method": "POST",
+          "path": "/v1/videos",
+          "type": "submit",
+          "decode": "submitTask",
+          "render": "taskSubmitted"
+        },
+        {
+          "method": "GET",
+          "path": "/v1/videos/:task_id",
+          "type": "query",
+          "render": "taskStatus",
+          "taskIdParam": "task_id"
+        }
+      ],
+      "protocols": [
+        {
+          "name": "openai_video"
+        }
+      ],
+      "usageSchema": {
+        "resolution": {
+          "enum": [
+            "480p",
+            "720p",
+            "1080p",
+            "4k"
+          ],
+          "description": {
+            "en": "Output video resolution",
+            "zh": "输出视频分辨率档位"
+          },
+          "enumLabels": {
+            "1080p": {
+              "en": "1080P",
+              "zh": "1080P"
+            },
+            "480p": {
+              "en": "480P",
+              "zh": "480P"
+            },
+            "4k": {
+              "en": "4K",
+              "zh": "4K"
+            },
+            "720p": {
+              "en": "720P",
+              "zh": "720P"
+            }
+          }
+        },
+        "seconds": {
+          "type": "number",
+          "unit": "second",
+          "description": {
+            "en": "Generated video duration in seconds",
+            "zh": "生成视频时长（秒）"
+          }
+        }
+      },
+      "usageExamples": null,
+      "usageProfiles": null,
+      "models": [
+        "sora-2",
+        "sora-2-pro",
+        "veo-3",
+        "veo-3-fast"
+      ],
+      "task": true,
+      "provider": false,
+      "transform": false,
+      "latest": "1.0.1",
+      "versions": [
+        {
+          "version": "1.0.1",
+          "path": "plugins/tasks/aigate-async-video/1.0.1/plugin.js",
+          "sha256": "1d4e0ed0ad2394e0996bf2af1c6c87af8608dbc8168f4a40aca23bd63590bf3e",
+          "minApiVersion": 1,
+          "kind": "task",
+          "allowedHosts": [
+            "127.0.0.1",
+            "127.0.0.1:18787"
+          ],
+          "baseUrl": "http://127.0.0.1:18787/openai",
+          "auth": "api_key",
+          "readme": {
+            "path": "plugins/tasks/aigate-async-video/README.md",
+            "sha256": "b2c67369dacb69ac0512f11b22d840c51a2510ca9e9060bc50a35f7d8e86f875",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-async-video/README.zh-CN.md",
+                "sha256": "ee1b28c7b5a97c3b0610fc5df8e28d7f46bf445c37a45e9adb18d048ab1c4a47"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/aigate-async-video/1.0.1/CHANGELOG.md",
+            "sha256": "94fa124ce6366e47f610cc1c15558c7f2111a1b9ebd7291ae874c6e4be7bdada",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-async-video/1.0.1/CHANGELOG.zh-CN.md",
+                "sha256": "4b32b9c2a19f3e90a9d0707b49b68e04f88f6a051a6c2639032949a676201774"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "key": "aigate-dual-protocol",
+      "name": "AIGate Dual Protocol",
+      "icon": "Gemini.Color",
+      "iconFile": {
+        "path": "plugins/tasks/aigate-dual-protocol/icon.svg",
+        "sha256": "c9c44ba5841f1931eef53311d087613be5f7a6a2529dadb0b8540a2e97444ed9"
+      },
+      "website": "https://github.com/yukkcat/aigate",
+      "description": {
+        "en": "Dual-protocol Go relay for Gemini and OpenAI image/chat endpoints via AIGate",
+        "zh": "通过 AIGate 单渠道同时透传 Gemini 原生与 OpenAI 画图/对话协议"
+      },
+      "routes": [],
+      "usageSchema": null,
+      "usageExamples": null,
+      "usageProfiles": null,
+      "task": false,
+      "provider": true,
+      "transform": false,
+      "latest": "1.0.1",
+      "versions": [
+        {
+          "version": "1.0.1",
+          "path": "plugins/tasks/aigate-dual-protocol/1.0.1/plugin.js",
+          "sha256": "2b995477607e13f83c4f4ef09db99bd1154c0f057fc4671addc7ea5cbf2d438d",
+          "minApiVersion": 1,
+          "kind": "task",
+          "baseUrl": "http://127.0.0.1:18787/gemini",
+          "readme": {
+            "path": "plugins/tasks/aigate-dual-protocol/README.md",
+            "sha256": "f4e5bd7b1083c0a0a49a47b1a350eb581e7d0f458394d5052d30aa53f37b6ec9",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-dual-protocol/README.zh-CN.md",
+                "sha256": "913d6a6b6ca32b2f6de41db266e964511562cf96644b5e1d3d6ecac60b935069"
+              }
+            }
+          },
+          "changelog": {
+            "path": "plugins/tasks/aigate-dual-protocol/1.0.1/CHANGELOG.md",
+            "sha256": "19f684b6379332707b617e5e4dd8af86fc83d62eaefe4b97de3d725b12bb55e8",
+            "translations": {
+              "zh-CN": {
+                "path": "plugins/tasks/aigate-dual-protocol/1.0.1/CHANGELOG.zh-CN.md",
+                "sha256": "e14f2d4b1bea4e61d37686aca70984b6f2a1d7959a481c2adf694f0f28221ec3"
+              }
+            }
+          }
+        }
+      ]
+    }
+  ]
+}

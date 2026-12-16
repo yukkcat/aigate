@@ -1,0 +1,135 @@
+# ==============================================================================
+# AIGate Protocol Compatibility & Custom Mapping Rule Template (English)
+# Chinese version: ./rule.example.zh-CN.toml
+#
+# Usage:
+# 1. Create a custom rule directly in the Web Console (Channel Management -> + New Rule), OR
+# 2. Copy this file to ./data/rules/<your-rule-id>.toml
+#    and bind a route to `rule = "<your-rule-id>"`.
+# ==============================================================================
+
+id = "my-custom-rule"
+name = "Custom Vendor JSON Mapping"
+description = "Declarative mapping example for non-standard upstream image APIs."
+
+# External protocol category:
+# - "openai"          : OpenAI Image full protocol (/v1/images/*, /v1/chat/completions, /v1/responses) + /v1/images/tasks async
+# - "gemini_dual"     : Simultaneous Gemini /v1beta native + OpenAI Image full protocol + /v1/images/tasks async
+# - "openai_video"    : OpenAI standard /v1/videos async video protocol
+# - "openai_standard" : OpenAI standard native passthrough (chat, responses, embeddings, etc.)
+# - "gemini_standard" : Google Gemini /v1beta native passthrough
+protocol = "openai"
+
+[compat]
+# 1. Input reference image conversion:
+# - "multipart"     : Convert external URLs / Base64 / data URIs into standard multipart/form-data
+# - "json_url"      : Host uploaded files / Base64 via R2 or local /f/* URLs and send application/json
+# - "inline_base64" : Fetch external URLs (with SSRF guard) and inline as Base64 for Gemini parts
+upstream_input_media = "json_url"
+
+# When upstream_input_media = "json_url", declaratively define any JSON structure for reference image URLs (supports nested dot-paths):
+# - single_image_field : Dot-path for a single reference image (e.g. "image" or "input.image_url"; leave empty "" to always write into multi_image_field)
+# - multi_image_field  : Dot-path for the reference image array (e.g. "images", "reference_images", "input.image_urls")
+# - image_object_key   : Array item format. Leave empty "" for string array ["https://..."]; set a key name (e.g. "image_url" or "url") for object array [{"image_url": "https://..."}]
+single_image_field = "image"
+multi_image_field = "reference_images"
+image_object_key = ""
+
+# 2. Base size & aspect-ratio mode:
+# - "passthrough"     : Preserve all client size / aspect_ratio / resolution fields
+# - "openai_standard" : Standard OpenAI dimensions (combine with strip_fields)
+# - "prompt_inject"   : Normalize to 1024x1024 / 1536x1024 / 1024x1536 and append composition instructions to prompt
+# - "gemini_nested"   : Map into Gemini generationConfig.imageConfig
+size_mode = "passthrough"
+
+# Optional prompt composition template when size_mode = "prompt_inject" (supports {prompt}, {aspect}, {size}, {tier}):
+prompt_template = ""
+
+# 3. Strip unsupported top-level fields before forwarding upstream:
+strip_fields = ["quality", "style"]
+
+# 4. Concurrent multi-image fanout when client requests `n > 1`:
+fanout_multi_n = true
+
+# 4b. Explicit Chat / Responses -> `/v1/images/*` conversion (for image-only OpenAI upstreams):
+# - true  : Convert `/v1/chat/completions` and `/v1/responses` directly to `/v1/images/*` (zero probing)
+# - false : Pass Chat and Responses straight through natively (for chat, Codex, or video channels)
+bridge_chat_to_images = true
+
+# 4c. Optional Gemini extended config & 64x dimension alignment (for self-hosted Gemini pools):
+gemini_extended_config = false
+
+# 5. Outbound image delivery format:
+# - "r2_url"            : Re-host generated images to R2 CDN or local /f/* URLs
+# - "protocol_adaptive" : Native inlineData for Gemini callers, URL/b64_json for OpenAI callers
+# - "base64"            : Always return Base64
+# - "passthrough"       : Return upstream external URLs untouched
+delivery_mode = "r2_url"
+
+# 5b. Outbound video delivery & 24h solidification mode:
+# - "r2_url"      : Stream-ingest external video URLs (8MB S3 Multipart / local chunked) into 24h R2 or /f/* while bypassing configured trusted_cdn_domains
+# - "force_r2"    : Force 100% R2 / local solidification even for trusted_cdn_domains
+# - "passthrough" : Keep upstream external video URLs untouched
+video_delivery_mode = "r2_url"
+
+# 6. Optional Declarative Custom Mappings (for bespoke / non-standard vendor APIs):
+# Override upstream endpoint path (leave empty to use standard /v1/images/*):
+custom_endpoint = ""
+
+# Extract image URLs or Base64 strings from non-standard JSON responses via dot-paths (`*` matches arrays/objects):
+# Example: ["output.results.*.url", "images.*.url"]
+response_image_paths = []
+response_video_paths = []
+
+# Model alias rewrite table (client_model = upstream_model):
+[compat.model_map]
+# "image-fast" = "gpt-image-1-mini"
+# "image-hd" = "gemini-3-pro-image-preview"
+
+# Value replacement table for `size`, `aspect_ratio`, `image_size`, or `resolution`:
+[compat.size_map]
+# "2K" = "2048x2048"
+# "16:9" = "landscape_16_9"
+
+# Rename or move request fields into nested objects via dot-paths:
+[compat.rename_fields]
+# "prompt" = "input.prompt"
+# "aspect_ratio" = "parameters.ratio"
+
+# Inject fixed static parameters (booleans, numbers, strings, or nested dot-paths):
+[compat.inject_fields]
+# "watermark" = false
+
+# Attach extra static HTTP headers when calling the upstream:
+[compat.extra_headers]
+# "X-Api-Version" = "2026-01"
+
+# 7. Optional Declarative Async Video Adapter (`[video_async]`):
+# Translates any non-standard submit + poll video API into standard OpenAI `/v1/videos`,
+# `GET /v1/videos/{id}`, and `GET /v1/videos/{id}/content` with reference URL materialization
+# and pinned-upstream multi-pool failover.
+[video_async]
+enabled = false
+submit_endpoint = "/v1/video/generations"
+i2v_submit_endpoint = ""
+poll_endpoint = "/v1/video/generations/{id}"
+poll_method = "GET"
+input_media_mode = "url_string"
+media_target_field = "image_url"
+media_object_key = "url"
+task_id_paths = ["id", "task_id", "data.id", "data.task_id", "request_id", "output.task_id"]
+status_paths = ["status", "state", "task_status", "data.status", "data.task_status", "output.task_status"]
+progress_paths = ["progress", "data.progress", "output.progress"]
+video_url_paths = ["video_url", "url", "data.video_url", "data.videos.*.url", "output.video_url"]
+error_paths = ["error.message", "error", "fail_reason", "message", "data.task_status_msg"]
+
+[video_async.status_map]
+# "CUSTOM_DONE" = "completed"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "blocklist"]
+shrink_policy = "audit"
+exclude_models = []
+max_retries = 2

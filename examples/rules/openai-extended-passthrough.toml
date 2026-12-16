@@ -1,0 +1,21 @@
+# 自定义规则参考示例 4：扩展参数原样透传（适合支持 aspect_ratio / image_size / frame_count 等自定义扩展字段的自建池）
+id = "custom-openai-extended"
+name = "OpenAI 扩展字段全量透传"
+description = "不剥离非官方扩展字段，原样保留客户端传入的全量扩展尺寸、比例与高清参数，并支持对话接口统一转标准 /v1/images/*。"
+protocol = "openai"
+
+[compat]
+upstream_input_media = "multipart"
+size_mode = "passthrough"
+strip_fields = []
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "r2_url"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

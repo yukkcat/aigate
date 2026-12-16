@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+target
+web
+docs
+plugins
+scripts
+data
+tasks
+storage
+*.md
+*.log
+*.tar.gz
+.DS_Store

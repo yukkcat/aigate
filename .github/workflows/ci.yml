@@ -1,0 +1,49 @@
+name: Rust Unit & E2E Tests
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "rules/**"
+      - "examples/**"
+      - "plugins/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+  pull_request:
+    paths:
+      - "src/**"
+      - "tests/**"
+      - "rules/**"
+      - "examples/**"
+      - "plugins/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Cargo Test (Unit & E2E)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit and E2E integration tests
+        run: cargo test --locked

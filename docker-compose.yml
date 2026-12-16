@@ -1,0 +1,19 @@
+services:
+  aigate:
+    image: ghcr.io/yukkcat/aigate:${AIGATE_IMAGE_TAG:-latest}
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aigate
+    restart: unless-stopped
+    stop_grace_period: 300s
+    network_mode: host
+    env_file:
+      - .env
+    volumes:
+      - ./data:/app/data
+      - ./tasks:/app/tasks
+      - ./storage:/app/storage
+      # Optional: uncomment below (and set SELF_UPDATE_ENABLED=true in .env)
+      # to enable 1-click SO_REUSEPORT zero-drop self-updates from the Web UI:
+      # - /var/run/docker.sock:/var/run/docker.sock

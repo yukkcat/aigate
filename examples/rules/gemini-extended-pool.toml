@@ -1,0 +1,26 @@
+# 自定义规则参考示例 6：Gemini 扩展画图池兼容（开启扩展 imageConfig 字段与模型别名映射）
+id = "custom-gemini-extended-pool"
+name = "Gemini 扩展号池双协议映射"
+description = "适用于支持扩展 imageConfig 参数（outputMimeType / background / task / responseFormat）的自建 Gemini 多模态号池，支持声明式模型名映射。"
+protocol = "gemini_dual"
+
+[compat]
+upstream_input_media = "inline_base64"
+size_mode = "gemini_nested"
+gemini_extended_config = true
+strip_fields = []
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "protocol_adaptive"
+
+[compat.model_map]
+# "gemini-3-pro-image-preview" = "gemini-3-pro-image"
+# "gemini-3.1-flash-image-preview" = "gemini-3.1-flash-image"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "audit"
+exclude_models = []
+max_retries = 2

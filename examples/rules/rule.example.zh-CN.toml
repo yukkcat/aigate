@@ -1,0 +1,144 @@
+# ==============================================================================
+# AIGate 协议兼容、奇葩接口映射与报错兜底规则全注释模板（简体中文）
+# English version: ./rule.example.toml
+#
+# 使用方式：
+# 1. 直接在 Web 监控台「设置 -> 渠道管理 -> + 新建规则」选择模板可视化创建；或
+# 2. 复制本文件为 ./data/rules/<规则ID>.toml，并在转发路由中绑定该 ID。
+# ==============================================================================
+
+id = "my-custom-rule"
+name = "自定义第三方接口兼容规则"
+description = "适用于非标准 JSON 生图接口的尺寸映射、字段改名与点路径取图示例。"
+
+# 对外协议类型：
+# - "openai"          : OpenAI 画图全协议 (/v1/images/*, /v1/chat/completions, /v1/responses) + /v1/images/tasks 异步
+# - "gemini_dual"     : 同一前缀同时支持 Gemini /v1beta 原生接口、OpenAI 画图全协议与 /v1/images/tasks 异步
+# - "openai_video"    : OpenAI 视频标准协议 (/v1/videos 异步提交、轮询与视频流拉取)
+# - "openai_standard" : OpenAI 标准协议原生直通 (对话、Responses、Embeddings 等不转画图)
+# - "gemini_standard" : Gemini 标准协议原生直通 (/v1beta 原生模态不强制改写)
+protocol = "openai"
+
+[compat]
+# 1. 参考图与多模态入站转换模式：
+# - "multipart"     : 将客户端传入的外链 URL / Base64 / DataURI 自动转换为标准 multipart/form-data 表单
+# - "json_url"      : 将客户端上传的文件流或 Base64 先落盘为公网外链（R2 或本地 /f/*），再以 JSON 提交给上游
+# - "inline_base64" : 自动抓取参考图（含 SSRF 内网防护）并转换为 Gemini inlineData Base64
+upstream_input_media = "json_url"
+
+# 当 upstream_input_media = "json_url" 时，通过声明式字段定义上游接收参考图外链的任意 JSON 结构（支持点路径嵌套）：
+# - single_image_field : 单张参考图写入的字段点路径（如 "image" 或 "input.image_url"；留空则单图也统一写入 multi_image_field 数组）
+# - multi_image_field  : 多张参考图写入的数组字段点路径（如 "images"、"reference_images"、"input.image_urls"）
+# - image_object_key   : 数组元素格式。留空 "" 表示纯 URL 字符串数组 ["https://..."]；填键名（如 "image_url" 或 "url"）表示对象数组 [{"image_url": "https://..."}]
+single_image_field = "image"
+multi_image_field = "reference_images"
+image_object_key = ""
+
+# 2. 尺寸与比例基础兼容模式：
+# - "passthrough"     : 原样保留客户端传入的所有尺寸与比例字段（适合自建满血号池）
+# - "openai_standard" : 保持标准 OpenAI 尺寸，配合 strip_fields 剔除非官方字段（适合严格官方 / 官转接口）
+# - "prompt_inject"   : 收敛为标准 1024x1024 / 1536x1024 / 1024x1536 并自动向 prompt 注入构图比例指令
+# - "gemini_nested"   : 自动映射至 Gemini generationConfig.imageConfig (imageSize / aspectRatio / background)
+size_mode = "passthrough"
+
+# 当 size_mode = "prompt_inject" 时，可自定义注入到 prompt 的构图指令模板（留空使用通用默认模板）：
+# 支持占位符：{prompt}、{aspect}、{size}、{tier}
+prompt_template = ""
+
+# 3. 转发上游前自动剔除的顶层字段列表：
+strip_fields = ["quality", "style"]
+
+# 4. 多图并发拆单（客户端请求 n > 1 而上游单次只出一张图时，网关自动并发拆单并合并响应）：
+fanout_multi_n = true
+
+# 4b. Chat / Responses 直接转生图显式开关（仅用于纯生图 OpenAI 上游）：
+# - true  : 将 /v1/chat/completions 与 /v1/responses 直接转换为 /v1/images/*，零试探不猜报错
+# - false : 原样透传对话与 Responses 端点（适合通用对话、Codex 或视频渠道）
+bridge_chat_to_images = true
+
+# 4c. Gemini 扩展画图参数与 64 倍数尺寸对齐（适配自建 Gemini 号池）：
+gemini_extended_config = false
+
+# 5. 出站成品图交付格式：
+# - "r2_url"            : 优先转存至 R2/S3 CDN 或网关本地 /f/* 外链交付
+# - "protocol_adaptive" : 按调用方协议自适应（Gemini 原生返回 inlineData，OpenAI 返回 url 或 b64_json）
+# - "base64"            : 统一转换为 Base64 返回
+# - "passthrough"       : 原样保留上游返回的外链
+delivery_mode = "r2_url"
+
+# 5b. 出站成品视频交付与 24h 脱敏固化模式：
+# - "r2_url"      : 零内存暴涨流式分片转存至 24h R2 或本地 /f/* 直链（自动放行设置中的官方免转存 CDN 白名单）
+# - "force_r2"    : 含官方白名单在内 100% 强制流式转存至 R2 / 本地
+# - "passthrough" : 原样保留上游视频链接
+video_delivery_mode = "r2_url"
+
+# 6. 声明式奇葩接口自定义映射（选填，留空不生效，填写后无需改代码即可适配任意非标 JSON 上游）：
+# 覆盖上游请求路径（例如 "/api/v1/services/aigc/text2image/image-synthesis"，留空走标准路径）：
+custom_endpoint = ""
+
+# 从非标上游 JSON 响应中提取图片 URL 或 Base64 的点路径列表（支持 `*` 通配数组或对象）：
+# 示例：["output.results.*.url", "images.*.url", "result.image_b64"]
+response_image_paths = []
+response_video_paths = []
+
+# 模型别名映射表（客户端模型名 = 上游实际模型名，不区分大小写）：
+[compat.model_map]
+# "image-fast" = "gpt-image-1-mini"
+# "image-hd" = "gemini-3-pro-image-preview"
+
+# 自定义尺寸与比例值替换表（匹配 size / aspect_ratio / image_size / resolution 字段值，不区分大小写）：
+[compat.size_map]
+# "2K" = "2048*2048"
+# "16:9" = "landscape_16_9"
+
+# 请求字段重命名或嵌套移动（目标字段支持点路径自动创建嵌套对象）：
+[compat.rename_fields]
+# "prompt" = "input.prompt"
+# "aspect_ratio" = "parameters.ratio"
+
+# 每次请求固定注入的默认字段（支持布尔、数字、字符串及点路径嵌套）：
+[compat.inject_fields]
+# "watermark" = false
+
+# 呼叫上游时附加的固定 HTTP 请求头：
+[compat.extra_headers]
+# "X-Api-Version" = "2026-01"
+
+# 7. 声明式异步视频映射（选填，默认关闭；开启后自动将非标异步视频接口统一为标准 OpenAI /v1/videos）：
+# 自动支持参考图转公网外链、提交阶段多号池兜底，并将任务 ID 钉死到中标上游，确保轮询与 /content 拉流零串台。
+[video_async]
+enabled = false
+submit_endpoint = "/v1/video/generations"
+i2v_submit_endpoint = ""
+poll_endpoint = "/v1/video/generations/{id}"
+poll_method = "GET"
+input_media_mode = "url_string"
+media_target_field = "image_url"
+media_object_key = "url"
+task_id_paths = ["id", "task_id", "data.id", "data.task_id", "request_id", "output.task_id"]
+status_paths = ["status", "state", "task_status", "data.status", "data.task_status", "output.task_status"]
+progress_paths = ["progress", "data.progress", "output.progress"]
+video_url_paths = ["video_url", "url", "data.video_url", "data.videos.*.url", "output.video_url"]
+error_paths = ["error.message", "error", "fail_reason", "message", "data.task_status_msg"]
+
+[video_async.status_map]
+# "CUSTOM_DONE" = "completed"
+
+[failover]
+# 触发自动切备用号池的上游 HTTP 状态码：
+retry_status = [429, 500, 502, 503, 504]
+
+# 绝不触发兜底的客户端参数或鉴权错误状态码：
+abort_status = [400, 401, 403, 413, 422, 451]
+
+# 内容安全拦截免重试关键词（即使上游返回 500/502，命中关键词也立即停止兜底并原样透传错误）：
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "blocklist", "违反了", "裸露", "色情"]
+
+# 像素缩水审计策略（分组级开关也可在监控台实时切换）：
+shrink_policy = "audit"
+
+# 免兜底模型通配符（如 ["*pro*"]）：
+exclude_models = []
+
+# 触发兜底后在备用号池上的最大尝试次数（1~5，默认 2；可在渠道设置中按渠道单独覆盖）：
+max_retries = 2

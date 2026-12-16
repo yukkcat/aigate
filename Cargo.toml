@@ -1,0 +1,46 @@
+[package]
+name = "aigate"
+version = "0.1.0"
+edition = "2021"
+description = "AIGate: Zero-DB high-concurrency Rust AI multi-protocol media gateway, declarative protocol adapter, multi-pool failover shield & real-time telemetry console"
+repository = "https://github.com/yukkcat/aigate"
+license = "Apache-2.0"
+
+[dependencies]
+anyhow = "1"
+aes = "0.8"
+axum = { version = "0.7", features = ["multipart"] }
+base64 = "0.22"
+bytes = "1"
+cbc = { version = "0.1", features = ["alloc"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dashmap = "6"
+dotenvy = "0.15"
+futures-util = "0.3"
+hex = "0.4"
+hmac = "0.12"
+parking_lot = "0.12"
+regex = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "multipart", "rustls-tls", "gzip", "http2"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.5", features = ["all"] }
+subtle = "2"
+tokio = { version = "1", features = ["full"] }
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors", "limit", "compression-gzip"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

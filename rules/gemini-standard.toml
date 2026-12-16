@@ -1,0 +1,21 @@
+# 内置标准基准 5：Gemini 标准协议原生直通默认规则
+id = "gemini-standard"
+name = "Gemini 标准直通默认"
+description = "Google Gemini /v1beta 原生接口标准直通（:generateContent 与 :streamGenerateContent，保留原生输入输出模态不强制改写），支持外部 fileUri 自动内联与多级故障转移。"
+protocol = "gemini_standard"
+
+[compat]
+upstream_input_media = "inline_base64"
+size_mode = "gemini_nested"
+strip_fields = []
+fanout_multi_n = false
+bridge_chat_to_images = false
+delivery_mode = "base64"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

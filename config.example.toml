@@ -1,0 +1,123 @@
+# ==============================================================================
+# AIGate Declarative Topology Template (English)
+# Chinese version: ./config.example.zh-CN.toml
+#
+# Notes:
+# - Forwarding routes, upstream nodes & account pools, protocol rules, and
+#   New-API monitor sites can all be managed live in the Web Console
+#   (/ops/dashboard -> Gateway / Settings) with instant hot reload.
+# - Protocol compatibility & custom JSON mapping options are documented in
+#   ./examples/rules/rule.example.toml (EN) and ./examples/rules/rule.example.zh-CN.toml (ZH).
+# ==============================================================================
+
+[auth]
+ops_password = "change_me_ops_password"
+bridge_secret = "change_me_bridge_secret"
+
+[branding]
+title = "AIGate"
+slug = "aigate"
+
+# ------------------------------------------------------------------------------
+# 1. Read-Only New-API Monitor Sites (polls /api/log/, /api/group/, and /api/task)
+# ------------------------------------------------------------------------------
+[monitor]
+
+[[monitor.sites]]
+id = "main"
+name = "Primary Site"
+origin = "http://127.0.0.1:3000"
+user_id = "1"
+access_token = ""
+
+# ------------------------------------------------------------------------------
+# 2. Global Failover & 2K/4K/8K Pixel-Shrink Detection Defaults
+# ------------------------------------------------------------------------------
+[fallback]
+enabled = true
+concurrency_limit = 60
+size_detect_enabled = true
+size_intercept_enabled = false
+
+# ------------------------------------------------------------------------------
+# 3. Upstream Nodes & Self-Hosted Account Pools
+# Supported providers:
+# - "new-api"       : Commercial / relay New-API upstream (live balance + health probe; supports Key quota or Personal Wallet via api_user_id + System Access Token)
+# - "sub2api"       : Sub2API upstream (live /v1/usage quota or wallet balance + probe)
+# - "relay-only"    : Generic OpenAI / Gemini upstream (health probe only, no balance query)
+# - "standard-json" : Self-hosted account pool implementing declarative `aigate-pool-v2` display schema
+# - "custom-json"   : Any custom JSON pool status API mapped via dot-path expressions
+# ------------------------------------------------------------------------------
+[[pools]]
+id = "upstream_newapi_main"
+name = "Commercial New-API Upstream"
+site = "shared"
+provider = "new-api"
+origin = "https://api.upstream-example.com"
+auth_key = "sk-your-upstream-key"
+low_balance_usd = 20.0
+priority = 10
+enabled = true
+
+[[pools]]
+id = "upstream_sub2api"
+name = "Sub2API Backup Upstream"
+site = "shared"
+provider = "sub2api"
+origin = "https://sub2.upstream-example.com"
+auth_key = "sk-your-sub2api-key"
+low_balance_usd = 15.0
+priority = 20
+allowed_models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]
+enabled = true
+
+[[pools]]
+id = "pool_self_a"
+name = "Self-Hosted Account Pool A"
+site = "shared"
+provider = "standard-json"
+origin = "http://127.0.0.1:3001/v1/pool/stats"
+relay_origin = "http://127.0.0.1:3001"
+auth_key = ""
+relay_key = ""
+enabled = true
+
+# ------------------------------------------------------------------------------
+# 4. Forwarding Routes (Each prefix exposes official sync endpoints + /v1/images/tasks async)
+# ------------------------------------------------------------------------------
+[[routes]]
+id = "openai"
+label = "OpenAI Official Route"
+prefix = "/openai"
+kind = "openai"
+# Built-in standard defaults: openai-image | gemini-dual | video-standard | openai-standard | gemini-standard (or any custom rule ID in ./data/rules/*.toml)
+rule = "openai-image"
+primary_origin = "https://api.openai.com"
+enable_fallback = true
+folder = "oai"
+
+[[routes.fallback_chain]]
+pools = ["pool_self_a", "upstream_newapi_main"]
+models = ["*"]
+
+[[routes]]
+id = "gemini"
+label = "Gemini Dual-Protocol Route"
+prefix = "/gemini"
+kind = "gemini_dual"
+rule = "gemini-dual"
+primary_origin = "https://generativelanguage.googleapis.com"
+enable_fallback = true
+size_intercept_enabled = true
+dual_protocol = true
+folder = "gem"
+
+# Ordered multi-tier failover chain (#1 -> #2):
+# Pools within the same tier load-balance by free concurrency slots; across tiers, AIGate cascades strictly in order.
+[[routes.fallback_chain]]
+pools = ["pool_self_a"]
+models = ["*"]
+
+[[routes.fallback_chain]]
+pools = ["upstream_sub2api"]
+models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]

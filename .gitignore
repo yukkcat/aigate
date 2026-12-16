@@ -1,0 +1,15 @@
+/target
+/aigate
+node_modules/
+web/node_modules/
+web/dist/
+.env
+.env.*
+!.env.example
+config.toml
+routes.toml
+/data
+/tasks
+/storage
+*.DS_Store
+*.log

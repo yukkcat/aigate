@@ -1,0 +1,25 @@
+# 自定义规则参考示例 1：JSON 对象数组外链传图（适合不接收 Multipart、要求传 [{"image_url": "https://..."}] 的生图上游）
+# 使用方式：复制到 ./data/rules/ 目录，或在管理台「协议规则 -> 新建规则」中配置保存。
+id = "custom-json-object-array"
+name = "JSON 对象数组外链生图"
+description = "自动将客户端上传的文件或 Base64 托管为公网 /f/{key} 链接，并以 images: [{\"image_url\": \"...\"}] JSON 格式发送给上游。"
+protocol = "openai"
+
+[compat]
+upstream_input_media = "json_url"
+single_image_field = ""
+multi_image_field = "images"
+image_object_key = "image_url"
+size_mode = "passthrough"
+strip_fields = []
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "r2_url"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

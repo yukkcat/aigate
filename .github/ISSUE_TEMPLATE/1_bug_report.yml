@@ -1,0 +1,42 @@
+name: "异常反馈 / Bug Report"
+description: "提交网关路由、协议转换、号池调度或控制台相关的异常反馈 / Report an unexpected gateway or console behavior"
+labels: ["bug"]
+type: Bug
+body:
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前核对 / Checklist"
+      options:
+        - label: "已查阅 [README](https://github.com/yukkcat/aigate#readme) 并检索现有 [Issues](https://github.com/yukkcat/aigate/issues?q=is%3Aissue)，确认未有相同反馈。"
+          required: true
+        - label: "已在当前最新版本复现，且下方贴出的报文、配置与日志均已抹除真实密钥及私有域名。"
+          required: true
+        - label: "若涉及接口转发失败，已先验证直连上游正常响应，排除上游渠道自身欠费、限流或停服。"
+          required: true
+
+  - type: input
+    id: runtime
+    attributes:
+      label: "运行版本与部署形态 / Version & Runtime"
+      description: "填写控制台左上角显示的具体版本号与运行环境（如 Docker Compose / 单二进制 / 反代环境）"
+      placeholder: "v0.1.0 / Docker Compose (Linux amd64)"
+    validations:
+      required: true
+
+  - type: textarea
+    id: behavior
+    attributes:
+      label: "异常现象与复现方式 / Behavior & Reproduction"
+      description: "说明调用的协议入口（如 /v1/images、/v1beta、/v1/videos）、实际响应与预期行为，建议附上最小脱敏 cURL 或 TOML 规则片段。"
+      placeholder: "描述触发路径、实际返回状态/报错与期望结果..."
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: "日志或截图补充 / Logs & Screenshots"
+      description: "选填：粘贴网关日志摘要或直接拖拽上传控制台截图。"
+    validations:
+      required: false

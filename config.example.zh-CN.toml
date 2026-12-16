@@ -1,0 +1,122 @@
+# ==============================================================================
+# AIGate 声明式拓扑配置模板（简体中文）
+# English version: ./config.example.toml
+#
+# 说明：
+# - 转发路由、上游节点与自建号池、协议规则与 New-API 监控站点既可通过本文件声明，
+#   也可直接在 Web 控制台（/ops/dashboard -> 路由网关 / 设置中心）在线管理并即时热生效。
+# - 协议兼容与非标接口自定义 JSON 映射模板见 ./examples/rules/rule.example.zh-CN.toml。
+# ==============================================================================
+
+[auth]
+# 监控台登录密码（保护 /ops/dashboard，留空且未设 OPS_PASSWORD 时启动自动生成随机密码）
+ops_password = "change_me_ops_password"
+bridge_secret = "change_me_bridge_secret"
+
+[branding]
+title = "AIGate"
+slug = "aigate"
+
+# ------------------------------------------------------------------------------
+# 1. 原版 New-API 监控站点（支持接入 1 个或多个站点，只读轮询 /api/log/、/api/group/ 与 /api/task）
+# ------------------------------------------------------------------------------
+[monitor]
+
+[[monitor.sites]]
+id = "main"
+name = "生产主站"
+origin = "http://127.0.0.1:3000"
+user_id = "1"
+# 建议在 New-API 后台签发只读系统访问令牌
+access_token = ""
+
+# ------------------------------------------------------------------------------
+# 2. 全局报错兜底与 2K/4K/8K 像素缩水检测默认策略
+# ------------------------------------------------------------------------------
+[fallback]
+enabled = true
+concurrency_limit = 60
+size_detect_enabled = true
+size_intercept_enabled = false
+
+# ------------------------------------------------------------------------------
+# 3. 上游节点与自建号池（统一管理余额监控、连通性探活与实时空闲槽位调度）
+# 支持的 provider 类型：
+# - "new-api"       : New-API 商业/中转上游（实时查余额 + 探活；支持直填 sk- 密钥查额度，或填系统访问令牌 + api_user_id 查账户个人总余额）
+# - "sub2api"       : Sub2API 上游（实时 /v1/usage 查配额或钱包余额 + 探活）
+# - "relay-only"    : 通用 OpenAI / Gemini 上游（仅探活与故障转移转发，不查余额）
+# - "standard-json" : 遵循 `aigate-pool-v2` 声明式规范的自建号池（直接渲染进度条、槽位并发与状态明细）
+# - "custom-json"   : 任意自定义 JSON 号池状态接口（通过点路径自由映射卡片文案、并发槽位与指标）
+# ------------------------------------------------------------------------------
+[[pools]]
+id = "upstream_newapi_main"
+name = "商业 New-API 主上游"
+site = "shared"
+provider = "new-api"
+origin = "https://api.upstream-example.com"
+auth_key = "sk-your-upstream-key"
+low_balance_usd = 20.0
+priority = 10
+enabled = true
+
+[[pools]]
+id = "upstream_sub2api"
+name = "Sub2API 备用上游"
+site = "shared"
+provider = "sub2api"
+origin = "https://sub2.upstream-example.com"
+auth_key = "sk-your-sub2api-key"
+low_balance_usd = 15.0
+priority = 20
+allowed_models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]
+enabled = true
+
+[[pools]]
+id = "pool_self_a"
+name = "自建一号主池"
+site = "shared"
+provider = "standard-json"
+origin = "http://127.0.0.1:3001/v1/pool/stats"
+relay_origin = "http://127.0.0.1:3001"
+auth_key = ""
+relay_key = ""
+enabled = true
+
+# ------------------------------------------------------------------------------
+# 4. 转发路由（每条路由前缀均自动同时暴露对应同步协议端点与 /v1/images/tasks 异步任务）
+# ------------------------------------------------------------------------------
+[[routes]]
+id = "openai"
+label = "OpenAI 官方协议路由"
+prefix = "/openai"
+kind = "openai"
+# 内置标准默认：openai-image | gemini-dual | video-standard | openai-standard | gemini-standard（或 ./data/rules/*.toml 中的任意自定义规则 ID）
+rule = "openai-image"
+primary_origin = "https://api.openai.com"
+enable_fallback = true
+folder = "oai"
+
+[[routes.fallback_chain]]
+pools = ["pool_self_a", "upstream_newapi_main"]
+models = ["*"]
+
+[[routes]]
+id = "gemini"
+label = "Gemini 原生双协议路由"
+prefix = "/gemini"
+kind = "gemini_dual"
+rule = "gemini-dual"
+primary_origin = "https://generativelanguage.googleapis.com"
+enable_fallback = true
+size_intercept_enabled = true
+dual_protocol = true
+folder = "gem"
+
+# 有序多级故障转移链（同一级内按空闲槽位负载均衡，跨级严格按 #1 -> #2 顺序逐级降级，每级可独立设置模型白名单 / 状态码过滤 / 节点模型映射）：
+[[routes.fallback_chain]]
+pools = ["pool_self_a"]
+models = ["*"]
+
+[[routes.fallback_chain]]
+pools = ["upstream_sub2api"]
+models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]

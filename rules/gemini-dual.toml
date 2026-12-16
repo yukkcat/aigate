@@ -1,0 +1,21 @@
+# 内置标准基准 2：Gemini + OpenAI 画图双协议标准默认规则
+id = "gemini-dual"
+name = "Gemini + OpenAI 画图标准默认"
+description = "对外同时兼容 Google Gemini /v1beta 原生接口与 OpenAI 画图全协议及异步任务；对上游发送标准 Gemini :generateContent 请求（标准 imageConfig），支持外部参考图自动内联、多图层分离与像素面积缩水重绘。"
+protocol = "gemini_dual"
+
+[compat]
+upstream_input_media = "inline_base64"
+size_mode = "gemini_nested"
+strip_fields = []
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "protocol_adaptive"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "audit"
+exclude_models = []
+max_retries = 2

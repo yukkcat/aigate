@@ -1,0 +1,36 @@
+name: "特性与适配建议 / Feature Proposal"
+description: "提议新功能、新协议规则/账务站点适配或控制台交互改进 / Propose a new capability, adapter, or UX improvement"
+labels: ["enhancement"]
+type: Feature
+body:
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: "提交前核对 / Checklist"
+      options:
+        - label: "已检索现有 [Issues](https://github.com/yukkcat/aigate/issues?q=is%3Aissue) 与 [examples/](https://github.com/yukkcat/aigate/tree/main/examples) 规则示例目录，确认尚无相同提议且现有声明式配置无法直接实现。"
+          required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: "当前版本 / Current Version"
+      placeholder: "v0.1.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: "场景背景与构想 / Motivation & Proposal"
+      description: "说明遇到的实际使用痛点，以及你希望 AIGate 如何支持或配置该能力（支持直接拖拽粘贴截图）。"
+    validations:
+      required: true
+
+  - type: textarea
+    id: sample
+    attributes:
+      label: "接口报文或参考资料 / API Payload or Reference"
+      description: "选填：若希望适配新的第三方画图/视频/余额接口，可附上脱敏后的请求与响应 JSON 示例或公开文档链接。"
+    validations:
+      required: false

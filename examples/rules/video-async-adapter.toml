@@ -1,0 +1,51 @@
+# 自定义规则参考示例 5：通用非标异步视频接口转标准 OpenAI /v1/videos
+id = "custom-video-async-adapter"
+name = "通用异步视频转 OpenAI /v1/videos"
+description = "将任意非标异步视频接口（提交任务 -> 轮询状态 -> 提取视频链接）声明式映射为标准 OpenAI /v1/videos 协议，支持参考图转公网外链与 24h 转存脱敏。"
+protocol = "openai_video"
+
+[compat]
+upstream_input_media = "json_url"
+size_mode = "passthrough"
+delivery_mode = "r2_url"
+video_delivery_mode = "r2_url"
+fanout_multi_n = false
+bridge_chat_to_images = false
+strip_fields = []
+
+[compat.rename_fields]
+seconds = "duration"
+size = "aspect_ratio"
+
+[video_async]
+enabled = true
+submit_endpoint = "/v1/video/generations"
+i2v_submit_endpoint = ""
+poll_endpoint = "/v1/video/generations/{id}"
+poll_method = "GET"
+input_media_mode = "url_string"
+media_target_field = "image_url"
+media_object_key = "url"
+task_id_paths = ["id", "task_id", "data.id", "data.task_id", "request_id", "output.task_id"]
+status_paths = ["status", "state", "task_status", "data.status", "data.task_status", "output.task_status"]
+progress_paths = ["progress", "data.progress", "output.progress"]
+video_url_paths = [
+  "video_url",
+  "url",
+  "data.video_url",
+  "data.url",
+  "data.videos.*.url",
+  "data.task_result.videos.*.url",
+  "output.video_url",
+  "content.video_url",
+  "result.video_url"
+]
+error_paths = ["error.message", "error", "fail_reason", "failure_reason", "message", "data.task_status_msg"]
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

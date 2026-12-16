@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 96 96" width="256" height="256" role="img" aria-label="AIGate">
+  <title>AIGate</title>
+  <style>
+    .tile { fill: #101B24; stroke: #223342; }
+    .big { fill: #F5FAF9; }
+    .small { fill: #47E7B3; }
+    @media (prefers-color-scheme: light) {
+      .tile { fill: #FFFFFF; stroke: #DFE6EC; }
+      .big { fill: #101B24; }
+      .small { fill: #10B981; }
+    }
+  </style>
+  <rect class="tile" x="1.5" y="1.5" width="93" height="93" rx="22" stroke-width="2.2"/>
+  <path class="big" d="M47.20 14.50 L56.91 34.94 L50.81 47.78 L47.20 40.18 L28.05 80.50 L15.85 80.50 Z"/>
+  <path class="small" d="M59.79 41.00 L78.55 80.50 L67.95 80.50 L59.79 63.32 L51.63 80.50 L41.03 80.50 Z"/>
+</svg>

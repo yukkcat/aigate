@@ -1,0 +1,23 @@
+# 自定义规则参考示例 3：画幅比例提示词注入（适合仅支持固定尺寸、需通过自然语言提示词控制画幅比例的上游）
+# 支持模板变量：{prompt}、{aspect}、{size}、{tier}
+id = "custom-prompt-ratio-inject"
+name = "画幅比例提示词自动注入"
+description = "将 16:9 / 21:9 / 2K / 4K 等画幅参数收敛为标准尺寸，并按自定义模板自动向 prompt 注入构图比例指令。"
+protocol = "openai"
+
+[compat]
+upstream_input_media = "multipart"
+size_mode = "prompt_inject"
+prompt_template = "目标画布宽高比为 {aspect}，参考分辨率档位 {tier}，请严格按该构图比例生成图片。"
+strip_fields = ["response_format", "aspect_ratio", "aspectRatio", "image_size", "imageSize", "resolution"]
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "r2_url"
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

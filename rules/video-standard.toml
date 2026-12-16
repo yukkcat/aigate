@@ -1,0 +1,25 @@
+# 内置标准基准 3：OpenAI 标准 /v1/videos 异步视频默认规则
+id = "video-standard"
+name = "OpenAI 视频标准默认 (/v1/videos)"
+description = "对外与对上游均采用标准 OpenAI /v1/videos 异步视频协议，支持多级故障转移与 /v1/videos/{id}/content 24h R2 或本地流式转存脱敏。"
+protocol = "openai_video"
+
+[compat]
+upstream_input_media = "multipart"
+size_mode = "passthrough"
+delivery_mode = "r2_url"
+video_delivery_mode = "r2_url"
+fanout_multi_n = false
+bridge_chat_to_images = false
+strip_fields = []
+
+[video_async]
+enabled = false
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

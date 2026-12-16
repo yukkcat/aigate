@@ -1,0 +1,227 @@
+name: Build, Publish Docker Image & Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    name: Rust Unit & E2E Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo registry and build artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run unit and E2E integration tests
+        run: cargo test --locked
+
+  build:
+    name: Build (${{ matrix.platform }})
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare platform metadata
+        id: prepare
+        shell: bash
+        run: |
+          platform_pair="${{ matrix.platform }}"
+          echo "platform_pair=${platform_pair//\//-}" >> "$GITHUB_OUTPUT"
+          repo_lc="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          echo "repo=${repo_lc}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.prepare.outputs.repo }}
+
+      - name: Build and push image by digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=ghcr.io/${{ steps.prepare.outputs.repo }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=${{ steps.prepare.outputs.platform_pair }}
+          cache-to: type=gha,mode=max,scope=${{ steps.prepare.outputs.platform_pair }}
+
+      - name: Export platform digest
+        shell: bash
+        run: |
+          mkdir -p /tmp/digests
+          digest="${{ steps.build.outputs.digest }}"
+          touch "/tmp/digests/${digest#sha256:}"
+
+      - name: Upload platform digest artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: digests-${{ steps.prepare.outputs.platform_pair }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  merge:
+    name: Merge Multi-Arch Manifest & Release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download platform digests
+        uses: actions/download-artifact@v4
+        with:
+          path: /tmp/digests
+          pattern: digests-*
+          merge-multiple: true
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Prepare lowercase repository name
+        id: repo
+        shell: bash
+        run: |
+          echo "name=$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
+
+      - name: Extract Docker release tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.repo.outputs.name }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') }}
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern=v{{version}}
+
+      - name: Create and push multi-arch manifest list
+        shell: bash
+        env:
+          META_TAGS: ${{ steps.meta.outputs.tags }}
+          REPO_LC: ${{ steps.repo.outputs.name }}
+        run: |
+          set -euo pipefail
+          TAG_ARGS=()
+          while IFS= read -r tag; do
+            [ -n "$tag" ] && TAG_ARGS+=("-t" "$tag")
+          done <<< "${META_TAGS}"
+
+          DIGEST_ARGS=()
+          for f in /tmp/digests/*; do
+            [ -f "$f" ] || continue
+            DIGEST_ARGS+=("ghcr.io/${REPO_LC}@sha256:$(basename "$f")")
+          done
+
+          if [ "${#TAG_ARGS[@]}" -eq 0 ] || [ "${#DIGEST_ARGS[@]}" -eq 0 ]; then
+            echo "ERROR: Missing tags or platform digests" >&2
+            exit 1
+          fi
+
+          docker buildx imagetools create "${TAG_ARGS[@]}" "${DIGEST_ARGS[@]}"
+          docker buildx imagetools inspect "${TAG_ARGS[1]}"
+
+      - name: Extract matching CHANGELOG.md section for tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        id: changelog
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          REPO_LC: ${{ steps.repo.outputs.name }}
+        run: |
+          set -euo pipefail
+          VER_CLEAN="${TAG_NAME#v}"
+          NOTES=""
+          if [ -f CHANGELOG.md ]; then
+            NOTES="$(awk -v ver="$VER_CLEAN" '
+              /^## \[/ || /^## v?[0-9]/ {
+                if (found) exit;
+                if (index($0, "[v" ver "]") || index($0, "[" ver "]") || $0 ~ ("^## v?" ver "([[:space:]-]|$)")) {
+                  found = 1;
+                  next;
+                }
+              }
+              found { print }
+            ' CHANGELOG.md)"
+          fi
+          if [ -n "$(printf '%s' "$NOTES" | tr -d '[:space:]')" ]; then
+            {
+              printf '%s\n\n' "$NOTES"
+              echo "### Docker Image (\`linux/amd64\` & \`linux/arm64\`)"
+              echo '```bash'
+              echo "docker pull ghcr.io/${REPO_LC}:${TAG_NAME}"
+              echo '```'
+              echo ""
+              echo "### Zero-Drop Upgrade (\`SO_REUSEPORT\`)"
+              echo "- **Web UI**: Click the version pill in the console top-left navbar -> **1-Click Zero-Drop Update** (when \`SELF_UPDATE_ENABLED=true\` and \`/var/run/docker.sock\` is mounted)."
+              echo "- **CLI**: \`CONTAINER_NAME=aigate SERVICE_NAME=aigate ./scripts/zero-drop-deploy.sh\`"
+            } > /tmp/release-body.md
+            echo "has_changelog=true" >> "$GITHUB_OUTPUT"
+          else
+            {
+              echo ""
+              echo "### Docker Image (\`linux/amd64\` & \`linux/arm64\`)"
+              echo '```bash'
+              echo "docker pull ghcr.io/${REPO_LC}:${TAG_NAME}"
+              echo '```'
+              echo ""
+              echo "### Zero-Drop Upgrade (\`SO_REUSEPORT\`)"
+              echo "- **Web UI**: Click the version pill in the console top-left navbar -> **1-Click Zero-Drop Update** (when \`SELF_UPDATE_ENABLED=true\` and \`/var/run/docker.sock\` is mounted)."
+              echo "- **CLI**: \`CONTAINER_NAME=aigate SERVICE_NAME=aigate ./scripts/zero-drop-deploy.sh\`"
+            } > /tmp/release-body.md
+            echo "has_changelog=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: ${{ steps.changelog.outputs.has_changelog != 'true' }}
+          append_body: true
+          body_path: /tmp/release-body.md

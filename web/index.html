@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <title>{{BRAND_TITLE}}</title>
+  <link rel="icon" type="image/svg+xml" href="/ops/logo.svg?v=__AIGATE_VERSION__" />
+  <link rel="alternate icon" type="image/png" href="/ops/logo.png?v=__AIGATE_VERSION__" />
+  <script>
+    window.__AIGATE_BOOT__ = {
+      brandTitle: "{{BRAND_TITLE}}",
+      opsToken: "__AIGATE_OPS_TOKEN__",
+      guestPage: "__AIGATE_GUEST_PAGE__" === "1",
+      version: "__AIGATE_VERSION__",
+      repoUrl: "__AIGATE_REPO_URL__",
+      imageRepo: "__AIGATE_IMAGE_REPO__"
+    };
+    try {
+      var pref = localStorage.getItem("aigate-ops-theme-pref");
+      var theme;
+      if (pref === "light" || pref === "dark") {
+        theme = pref;
+      } else {
+        theme = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+      }
+      document.documentElement.dataset.theme = theme;
+      document.documentElement.style.colorScheme = theme;
+      var savedLang = localStorage.getItem("aigate-locale");
+      function _matchLang(tag) {
+        if (!tag) return "";
+        var l = String(tag).trim().toLowerCase().replace(/_/g, "-");
+        if (l === "zh-tw" || l === "zh-hk" || l === "zh-mo" || l.indexOf("zh-hant") === 0) return "zh-TW";
+        if (l === "zh" || l.indexOf("zh-") === 0) return "zh-CN";
+        var p = l.split("-")[0];
+        return ({ en: 1, ja: 1, ko: 1, fr: 1, de: 1, ru: 1, vi: 1 })[p] ? p : "";
+      }
+      var effLang = _matchLang(savedLang);
+      if (!effLang) {
+        var navs = (navigator.languages && navigator.languages.length) ? navigator.languages : [navigator.language || ""];
+        for (var i = 0; i < navs.length; i++) {
+          effLang = _matchLang(navs[i]);
+          if (effLang) break;
+        }
+      }
+      document.documentElement.lang = effLang || "en";
+    } catch (e) {}
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

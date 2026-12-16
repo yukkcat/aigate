@@ -1,0 +1,61 @@
+[
+  {
+    "id": "cookie-pool",
+    "labelKey": "poolModal.presetCookie",
+    "mapping": {
+      "availableSlotsPath": "available_slots",
+      "badgeText": "Online",
+      "progressLabel": "Tokens",
+      "progressTotalPath": "total",
+      "progressSegments": [
+        { "label": "Active", "path": "active", "tone": "ok" },
+        { "label": "Cooling", "path": "cooling", "tone": "warn" },
+        { "label": "Invalid", "path": "invalid", "tone": "danger" }
+      ],
+      "footerLeft": "Token Pool",
+      "metrics": [
+        { "label": "Active", "path": "active", "tone": "ok" },
+        { "label": "Cooling", "path": "cooling", "tone": "warn" },
+        { "label": "Invalid", "path": "invalid", "tone": "danger" },
+        { "label": "Today", "path": "today_requests", "tone": "info" }
+      ]
+    }
+  },
+  {
+    "id": "multi-pool",
+    "labelKey": "poolModal.presetMulti",
+    "mapping": {
+      "healthyPath": "ok",
+      "availableSlotsPath": "slots.available",
+      "badgeText": "Running",
+      "progressLabel": "Accounts",
+      "progressTotalPath": "accounts.total",
+      "progressSegments": [
+        { "label": "Active", "path": "accounts.active", "tone": "ok" },
+        { "label": "Limited", "path": "accounts.limited", "tone": "warn" },
+        { "label": "Error", "path": "accounts.error", "tone": "danger" }
+      ],
+      "rowsPath": "pools",
+      "rowTitlePath": "name",
+      "rowRightPath": "status",
+      "footerLeft": "Multi-Pool Cluster",
+      "metrics": [
+        { "label": "Active", "path": "accounts.active", "tone": "ok" },
+        { "label": "Free Slots", "path": "slots.available", "tone": "info" },
+        { "label": "Today OK", "path": "stats.today_ok", "tone": "purple" }
+      ]
+    }
+  },
+  {
+    "id": "gpu-queue",
+    "labelKey": "poolModal.presetGpu",
+    "mapping": {
+      "badgeText": "Ready",
+      "footerLeft": "Inference Queue",
+      "metrics": [
+        { "label": "Running", "path": "queue_running.length", "tone": "ok" },
+        { "label": "Pending", "path": "queue_pending.length", "tone": "warn" }
+      ]
+    }
+  }
+]
