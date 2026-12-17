@@ -464,7 +464,8 @@ impl SiteLogAccumulator {
             };
             let chan_id = item.get("channel_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let event_ts = if finish_time > 0 { finish_time } else { bucket_ts };
-            if record_recent_errs && event_ts >= now_sec - 600 && st != 400 && st != 451 {
+            let is_local_rejection = is_newapi_local_client_or_quota_rejection(st, reason, None);
+            if record_recent_errs && event_ts >= now_sec - 600 && st != 400 && st != 451 && !is_local_rejection {
                 recent_err = Some(NewApiRecentError {
                     ts_ms: event_ts.saturating_mul(1000),
                     site_id: site_id.to_string(),
@@ -478,7 +479,7 @@ impl SiteLogAccumulator {
                     },
                 });
             }
-            if record_recent_errs && chan_id > 0 && event_ts >= now_sec - 300 {
+            if record_recent_errs && chan_id > 0 && event_ts >= now_sec - 300 && !is_local_rejection {
                 if let Some(fault) = crate::config::detect_upstream_ops_fault(st, reason) {
                     if !(st == 400 && fault.code == "upstream_quota_exhausted") {
                         detected_fault = Some(NewApiDetectedOpsFault {
@@ -597,7 +598,8 @@ impl SiteLogAccumulator {
             let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let st = parse_newapi_error_status_code(content, other_parsed.as_ref());
             let chan_id = item.get("channel").and_then(|v| v.as_i64()).unwrap_or(0);
-            if advance_tail_ts && created_at >= now_sec - 600 && st != 400 && st != 451 {
+            let is_local_rejection = is_newapi_local_client_or_quota_rejection(st, content, other_parsed.as_ref());
+            if advance_tail_ts && created_at >= now_sec - 600 && st != 400 && st != 451 && !is_local_rejection {
                 let trimmed_c = content.trim();
                 if !trimmed_c.is_empty() || st > 0 {
                     recent_err = Some(NewApiRecentError {
@@ -610,7 +612,7 @@ impl SiteLogAccumulator {
                     });
                 }
             }
-            if advance_tail_ts && chan_id > 0 && created_at >= now_sec - 300 {
+            if advance_tail_ts && chan_id > 0 && created_at >= now_sec - 300 && !is_local_rejection {
                 if let Some(fault) = crate::config::detect_upstream_ops_fault(st, content) {
                     if !(st == 400 && fault.code == "upstream_quota_exhausted") {
                         detected_fault = Some(NewApiDetectedOpsFault {
@@ -2213,6 +2215,77 @@ fn infer_family_from_group_and_models(group_name: &str, models: &HashSet<String>
     "custom".into()
 }
 
+/// Distinguishes New-API's own local downstream user/token quota & client request rejections
+/// (which New-API may log with a selected `channel` ID when `Distribute()` runs before `PreConsumeBilling`)
+/// from genuine upstream channel errors (`openai_error`, `upstream_error`, `channel:*`, etc.).
+pub fn is_newapi_local_client_or_quota_rejection(
+    status: u16,
+    content: &str,
+    other_json: Option<&Value>,
+) -> bool {
+    let mut err_type = "";
+    if let Some(op) = other_json {
+        err_type = op.get("error_type").and_then(|v| v.as_str()).unwrap_or("").trim();
+        let err_code = op.get("error_code").and_then(|v| v.as_str()).unwrap_or("").trim();
+        if err_type.eq_ignore_ascii_case("new_api_error") {
+            let ec_low = err_code.to_ascii_lowercase();
+            // In New-API (`relaykit/types/error.go`), `WithOpenAIError` / upstream vendor errors use
+            // `openai_error`, `claude_error`, `gemini_error`, `midjourney_error`, or `upstream_error`.
+            // Only `channel:*` and explicit upstream transport/response error codes under `new_api_error`
+            // represent upstream channel failures; all other `new_api_error` codes (such as
+            // `insufficient_user_quota`, `pre_consume_token_quota_failed`, `invalid_request`,
+            // `request_rejected`, `access_denied`) are local downstream rejections.
+            let is_upstream_newapi_code = ec_low.starts_with("channel:")
+                || matches!(
+                    ec_low.as_str(),
+                    "bad_response_status_code"
+                        | "bad_response"
+                        | "bad_response_body"
+                        | "empty_response"
+                        | "do_request_failed"
+                        | "read_response_body_failed"
+                        | "aws_invoke_error"
+                );
+            if !ec_low.is_empty() && !is_upstream_newapi_code {
+                return true;
+            }
+        }
+    }
+
+    // If `other.error_type` explicitly marks an upstream vendor error (`openai_error`, `upstream_error`, etc.),
+    // do not treat quota phrases returned by a commercial upstream New-API vendor as local customer errors.
+    let explicitly_upstream_vendor = !err_type.is_empty()
+        && !err_type.eq_ignore_ascii_case("new_api_error");
+    if explicitly_upstream_vendor {
+        return false;
+    }
+
+    let low = content.to_lowercase();
+    // Local New-API user/token wallet & pre-consume rejections (HTTP 401/403) when `other` metadata is absent:
+    if (status == 401 || status == 403)
+        && !low.contains("\"error\"")
+        && (low.contains("not enough quota to pre-consume")
+            || low.contains("insufficient user quota")
+            || low.contains("subscription quota is insufficient")
+            || low.contains("token quota is not enough")
+            || low.contains("token is expired")
+            || low.contains("token is disabled")
+            || content.contains("预扣费额度失败")
+            || content.contains("预扣费额度不足")
+            || content.contains("預扣費額度失敗")
+            || content.contains("用户额度不足")
+            || content.contains("使用者額度不足")
+            || content.contains("订阅额度不足")
+            || content.contains("令牌额度已用尽")
+            || content.contains("该令牌状态不可用")
+            || content.contains("该令牌已过期"))
+    {
+        return true;
+    }
+
+    false
+}
+
 pub fn parse_newapi_error_status_code(content: &str, other_json: Option<&Value>) -> u16 {
     if let Some(op) = other_json {
         if let Some(sc) = op
@@ -2433,5 +2506,59 @@ mod tests {
         assert_eq!(end4, min_24h);
         assert_eq!(page4, 1);
         assert!(done4);
+    }
+
+    #[test]
+    fn test_downstream_customer_quota_exhaustion_never_triggers_upstream_fault_alert() {
+        use serde_json::json;
+
+        let mut acc = SiteLogAccumulator::default();
+        let now_sec = 1_797_440_500i64;
+        let min_allowed = now_sec.div_euclid(60) - 60;
+
+        // 1. Exact production reproduction: downstream user fails pre-consume after channel #46 selection
+        let user_preconsume_item = json!({
+            "id": 88001,
+            "type": 5,
+            "created_at": now_sec - 10,
+            "channel": 46,
+            "group": "gpt-image",
+            "model_name": "gpt-image-2.5",
+            "content": "status_code=403, Not enough quota to pre-consume for this request: $ 0.002374 remaining, $ 0.010000 required",
+            "other": "{\"error_type\":\"new_api_error\",\"error_code\":\"insufficient_user_quota\",\"status_code\":403}"
+        });
+        let (fault1, err1) = acc.ingest_log_item("api", &user_preconsume_item, min_allowed, true, now_sec);
+        assert!(fault1.is_none(), "downstream pre-consume 403 must never emit upstream quota alert");
+        assert!(err1.is_none(), "downstream pre-consume 403 must not pollute recent ops error audit");
+
+        // 2. Fallback without `other` metadata (legacy New-API log row / zh-CN locale)
+        let user_zh_item = json!({
+            "id": 88002,
+            "type": 5,
+            "created_at": now_sec - 8,
+            "channel": 46,
+            "group": "gpt-image",
+            "model_name": "gpt-image-2.5",
+            "content": "status_code=403, 预扣费额度失败, 用户剩余额度: $0.002374, 需要预扣费额度: $0.010000"
+        });
+        let (fault2, err2) = acc.ingest_log_item("api", &user_zh_item, min_allowed, true, now_sec);
+        assert!(fault2.is_none());
+        assert!(err2.is_none());
+
+        // 3. Genuine commercial upstream New-API channel out of balance (`error_type = openai_error`) MUST still alert
+        let upstream_exhausted_item = json!({
+            "id": 88003,
+            "type": 5,
+            "created_at": now_sec - 5,
+            "channel": 99,
+            "group": "画图分组",
+            "model_name": "nano-banana-2",
+            "content": "status_code=403, Not enough quota to pre-consume for this request: $ 0.000100 remaining, $ 0.050000 required",
+            "other": "{\"error_type\":\"openai_error\",\"error_code\":\"insufficient_user_quota\",\"status_code\":403}"
+        });
+        let (fault3, err3) = acc.ingest_log_item("api", &upstream_exhausted_item, min_allowed, true, now_sec);
+        assert!(fault3.is_some(), "genuine upstream commercial channel quota exhaustion must still alert");
+        assert_eq!(fault3.unwrap().fault.code, "upstream_quota_exhausted");
+        assert!(err3.is_some());
     }
 }
