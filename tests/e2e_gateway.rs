@@ -10303,3 +10303,378 @@ fn test_self_pool_model_map() -> std::collections::HashMap<String, String> {
         ("gemini-2.5-flash-image-preview".into(), "gemini-2.5-flash-image".into()),
     ])
 }
+
+#[tokio::test]
+async fn e2e_sub2api_site_crud_polling_and_public_status() {
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_sub2site_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let now_sec = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let ts_iso = chrono::DateTime::from_timestamp(now_sec - 15, 0)
+        .unwrap()
+        .to_rfc3339();
+    let ts_usage = ts_iso.clone();
+    let ts_err = ts_iso.clone();
+
+    let sub2_app = Router::new()
+        .route(
+            "/api/v1/admin/groups/all",
+            get(|headers: axum::http::HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("adm_sc_live_test_token") {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "code": 401, "message": "unauthorized" })));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "code": 0,
+                        "message": "success",
+                        "data": [
+                            { "id": 10, "name": "claude-max", "platform": "anthropic", "status": "active" },
+                            { "id": 20, "name": "gemini-image", "platform": "gemini", "status": "active" }
+                        ]
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/admin/ops/concurrency",
+            get(|headers: axum::http::HeaderMap| async move {
+                if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("adm_sc_live_test_token") {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "code": 401, "message": "unauthorized" })));
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "code": 0,
+                        "message": "success",
+                        "data": {
+                            "enabled": true,
+                            "group": {
+                                "10": { "group_id": 10, "group_name": "claude-max", "current_in_use": 4 },
+                                "20": { "group_id": 20, "group_name": "gemini-image", "current_in_use": 3 }
+                            }
+                        }
+                    })),
+                )
+            }),
+        )
+        .route(
+            "/api/v1/admin/usage",
+            get(move |headers: axum::http::HeaderMap| {
+                let tu = ts_usage.clone();
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("adm_sc_live_test_token") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": 401, "message": "unauthorized" })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "code": 0,
+                            "message": "success",
+                            "data": {
+                                "items": [
+                                    {
+                                        "id": 501,
+                                        "model": "claude-sonnet-4-5",
+                                        "group_id": 10,
+                                        "duration_ms": 2200,
+                                        "created_at": tu
+                                    },
+                                    {
+                                        "id": 502,
+                                        "model": "gemini-3-pro-image-preview",
+                                        "group_id": 20,
+                                        "group": { "id": 20, "name": "gemini-image" },
+                                        "image_count": 1,
+                                        "media_type": "image",
+                                        "duration_ms": 15000,
+                                        "created_at": tu
+                                    }
+                                ],
+                                "page": 1,
+                                "page_size": 100,
+                                "total": 2
+                            }
+                        })),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/v1/admin/ops/errors",
+            get(move |headers: axum::http::HeaderMap| {
+                let te = ts_err.clone();
+                async move {
+                    if headers.get("x-api-key").and_then(|v| v.to_str().ok()) != Some("adm_sc_live_test_token") {
+                        return (StatusCode::UNAUTHORIZED, Json(json!({ "code": 401, "message": "unauthorized" })));
+                    }
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "code": 0,
+                            "message": "success",
+                            "data": {
+                                "items": [
+                                    {
+                                        "id": 901,
+                                        "created_at": te,
+                                        "phase": "upstream",
+                                        "error_owner": "provider",
+                                        "status_code": 451,
+                                        "group_id": 20,
+                                        "group_name": "gemini-image",
+                                        "requested_model": "gemini-3-pro-image-preview",
+                                        "message": "prompt or image unsafe"
+                                    },
+                                    {
+                                        "id": 902,
+                                        "created_at": te,
+                                        "phase": "auth",
+                                        "error_owner": "client",
+                                        "status_code": 402,
+                                        "group_id": 10,
+                                        "group_name": "claude-max",
+                                        "requested_model": "claude-sonnet-4-5",
+                                        "message": "Insufficient user balance"
+                                    }
+                                ],
+                                "page": 1,
+                                "page_size": 200,
+                                "total": 2
+                            }
+                        })),
+                    )
+                }
+            }),
+        );
+
+    let sub2_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let sub2_origin = format!("http://127.0.0.1:{}", sub2_listener.local_addr().unwrap().port());
+    tokio::spawn(async move {
+        let _ = axum::serve(sub2_listener, sub2_app).await;
+    });
+
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_base = format!("http://127.0.0.1:{}", gw_port);
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_port,
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_sub2site".into(),
+        ops_token: "test_ops_sub2site".into(),
+        internal_ops_key: "test_internal_sub2site".into(),
+        tasks_dir: tmp_dir.join("data/tasks"),
+        data_dir: tmp_dir.join("data"),
+        local_storage_dir: tmp_dir.join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: String::new(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes: Vec::new(),
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::new(),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            guest_mode_enabled: true,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // 1. Add Sub2API site via POST /ops/settings (same payload as SiteEditorModal.vue)
+    let add_res: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "test_ops_sub2site")
+        .json(&json!({
+            "section": "sources",
+            "siteAction": "add",
+            "siteProvider": "sub2api",
+            "siteName": "Sub2API 核心站",
+            "siteOrigin": sub2_origin,
+            "siteAccessToken": "adm_sc_live_test_token"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(add_res["ok"], true);
+    let site_id = add_res["monitorSites"][0]["id"].as_str().unwrap().to_string();
+    assert_eq!(add_res["monitorSites"][0]["provider"], "sub2api");
+
+    // 2. Wait until immediate background poll completes
+    let mut connected = false;
+    for _ in 0..25 {
+        let st: Value = http
+            .get(format!("{}/ops/settings", gw_base))
+            .header("X-Ops-Token", "test_ops_sub2site")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if st["monitorSites"][0]["connected"] == true {
+            connected = true;
+            let disc = st["monitorSites"][0]["discoveredSiteGroups"].as_array().unwrap();
+            assert_eq!(disc.len(), 2);
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+    assert!(connected, "Sub2API site must connect automatically after POST /ops/settings");
+
+    // 3. Verify /ops/stats includes Sub2API groups, models, live concurrency, and 451 exclusion
+    let stats: Value = http
+        .get(format!("{}/ops/stats?site={}", gw_base, site_id))
+        .header("X-Ops-Token", "test_ops_sub2site")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats["ok"], true);
+    let routes_h24 = stats["windows"]["h24"]["routes"].as_object().unwrap();
+    assert_eq!(routes_h24.len(), 2);
+
+    let catalog = stats["routeCatalog"].as_array().unwrap();
+    let img_key = catalog
+        .iter()
+        .find(|c| c["label"] == "gemini-image")
+        .and_then(|c| c["id"].as_str())
+        .expect("gemini-image in routeCatalog");
+    let claude_key = catalog
+        .iter()
+        .find(|c| c["label"] == "claude-max")
+        .and_then(|c| c["id"].as_str())
+        .expect("claude-max in routeCatalog");
+
+    let img_route = routes_h24.get(img_key).expect("gemini-image route present in /ops/stats");
+    assert_eq!(img_route["ok2xx"], 1);
+    assert_eq!(img_route["s451"], 1);
+    assert_eq!(img_route["validSuccessPct"], 100.0);
+
+    let claude_route = routes_h24.get(claude_key).expect("claude-max route present in /ops/stats");
+    assert_eq!(claude_route["ok2xx"], 1);
+    assert_eq!(claude_route["s400"], 1);
+    assert_eq!(claude_route["validSuccessPct"], 100.0);
+    assert_eq!(stats["concurrency"]["byRoute"][claude_key], 4);
+
+    // 4. Verify isolated guest status endpoint (/ops/stats?guest=1) exposes zero secrets
+    let pub_raw = http
+        .get(format!("{}/ops/stats?guest=1", gw_base))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(
+        !pub_raw.contains("adm_sc_live_test_token"),
+        "public status must never leak Sub2API admin token"
+    );
+    let pub_json: Value = serde_json::from_str(&pub_raw).unwrap();
+    assert_eq!(pub_json["monitorSites"][0]["provider"], "sub2api");
+    assert_eq!(pub_json["monitorSites"][0]["connected"], true);
+
+    // 5. Toggle group visibility (`toggle_group`) for Sub2API site and verify immediate rebuild
+    let tog_res: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "test_ops_sub2site")
+        .json(&json!({
+            "section": "sources",
+            "siteAction": "toggle_group",
+            "siteId": site_id,
+            "groupName": "claude-max",
+            "visible": false
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(tog_res["ok"], true);
+    let stats_after: Value = http
+        .get(format!("{}/ops/stats?site={}", gw_base, site_id))
+        .header("X-Ops-Token", "test_ops_sub2site")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let routes_after = stats_after["windows"]["h24"]["routes"].as_object().unwrap();
+    assert_eq!(routes_after.len(), 1, "hidden Sub2API group must disappear immediately");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

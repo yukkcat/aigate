@@ -578,6 +578,19 @@ impl Default for RuntimeControls {
     }
 }
 
+fn default_site_provider() -> String {
+    "new-api".to_string()
+}
+
+pub fn normalize_site_provider(raw: &str) -> &'static str {
+    let clean = raw.trim();
+    if clean.eq_ignore_ascii_case("sub2api") || clean.eq_ignore_ascii_case("sub2-api") {
+        "sub2api"
+    } else {
+        "new-api"
+    }
+}
+
 fn default_site_user_id() -> String {
     "1".to_string()
 }
@@ -591,6 +604,8 @@ fn default_site_enabled() -> bool {
 pub struct MonitorSiteEntry {
     pub id: String,
     pub name: String,
+    #[serde(default = "default_site_provider", alias = "site_provider", alias = "type")]
+    pub provider: String,
     pub origin: String,
     #[serde(default = "default_site_user_id", alias = "user_id")]
     pub user_id: String,
@@ -607,6 +622,13 @@ pub struct MonitorSiteEntry {
 }
 
 impl MonitorSiteEntry {
+    pub fn effective_provider(&self) -> &'static str {
+        normalize_site_provider(&self.provider)
+    }
+
+    pub fn is_sub2api(&self) -> bool {
+        self.effective_provider() == "sub2api"
+    }
     pub fn is_group_visible(&self, group_name: &str, default_visible: bool) -> bool {
         let g = group_name.trim();
         if g.is_empty() {
@@ -2494,6 +2516,7 @@ impl AppConfig {
             out.push(MonitorSiteEntry {
                 id: "dedicated".into(),
                 name: "默认主站".into(),
+                provider: "new-api".into(),
                 origin: ded_orig,
                 user_id: if ded_uid.trim().is_empty() { "1".into() } else { ded_uid },
                 access_token: ded_tok,
@@ -2507,6 +2530,7 @@ impl AppConfig {
             out.push(MonitorSiteEntry {
                 id: "api".into(),
                 name: "扩展站点".into(),
+                provider: "new-api".into(),
                 origin: api_orig,
                 user_id: if api_uid.trim().is_empty() { "1".into() } else { api_uid },
                 access_token: api_tok,

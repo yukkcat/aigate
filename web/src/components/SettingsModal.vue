@@ -1094,11 +1094,12 @@ const feishuReady = computed(() => {
                   <div style="display:flex;flex-direction:column;gap:3px;min-width:0;flex:1">
                     <div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
                       <strong style="font-size:13px;color:var(--st-text)">{{ s.name || s.id }}</strong>
+                      <span class="ka-badge mono" :class="s.provider === 'sub2api' ? 'purple' : 'info'" style="height:20px;padding:0 7px;font-size:10.5px">{{ s.provider === "sub2api" ? "Sub2API" : "New-API" }}</span>
                       <span v-if="s.connected" class="ka-badge ok" style="height:20px;padding:0 8px;font-size:11px"><span class="tag-dot"></span>{{ t("settings.siteConnected") }}</span>
                       <span v-else-if="s.hasAccessToken" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:11px"><span class="tag-dot"></span>{{ t("settings.sitePending") }}</span>
                       <span v-else class="ka-badge danger" style="height:20px;padding:0 8px;font-size:11px"><span class="tag-dot"></span>{{ t("settings.siteNoToken") }}</span>
                     </div>
-                    <span class="mono site-origin-txt">{{ s.origin || "" }} | UID {{ s.userId || "1" }}</span>
+                    <span class="mono site-origin-txt">{{ s.origin || "" }}<template v-if="s.provider !== 'sub2api'"> | UID {{ s.userId || "1" }}</template></span>
                     <span v-if="!s.connected && s.lastError" style="font-size:11px;color:var(--st-warn);word-break:break-word">{{ s.lastError }}</span>
                   </div>
                   <div class="site-item-acts">

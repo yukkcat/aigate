@@ -1,9 +1,11 @@
 <script setup>
-import { ref, watch } from "vue";
+import { ref, computed, watch } from "vue";
+import SegmentedTabs from "./SegmentedTabs.vue";
 import { store, toast, postSettingsSection } from "../state/store";
 import { t } from "../i18n";
 
 const editId = ref("");
+const siteProvider = ref("new-api");
 const siteName = ref("");
 const siteUid = ref("1");
 const siteOrigin = ref("");
@@ -11,11 +13,18 @@ const siteToken = ref("");
 const hasExistingToken = ref(false);
 const saving = ref(false);
 
+const providerOptions = [
+  { value: "new-api", label: "New-API" },
+  { value: "sub2api", label: "Sub2API" },
+];
+const isSub2Api = computed(() => siteProvider.value === "sub2api");
+
 watch(() => [store.modals.siteEditor, store.settings.editingSite], ([isOpen, s]) => {
   if (!isOpen) return;
   saving.value = false;
   if (s) {
     editId.value = s.id || "";
+    siteProvider.value = s.provider === "sub2api" ? "sub2api" : "new-api";
     siteName.value = s.name || "";
     siteUid.value = s.userId || "1";
     siteOrigin.value = s.origin || "";
@@ -23,6 +32,7 @@ watch(() => [store.modals.siteEditor, store.settings.editingSite], ([isOpen, s])
     hasExistingToken.value = Boolean(s.hasAccessToken);
   } else {
     editId.value = "";
+    siteProvider.value = "new-api";
     siteName.value = "";
     siteUid.value = "1";
     siteOrigin.value = "";
@@ -36,6 +46,7 @@ async function submit() {
   const origin = siteOrigin.value.trim();
   const uid = siteUid.value.trim() || "1";
   const tok = siteToken.value.trim();
+  const prov = siteProvider.value === "sub2api" ? "sub2api" : "new-api";
   if (!name) {
     toast(t("siteModal.errNameRequired"), "warn");
     return;
@@ -46,8 +57,8 @@ async function submit() {
   }
   saving.value = true;
   const payload = editId.value
-    ? { section: "sources", siteAction: "update", siteId: editId.value, siteName: name, siteOrigin: origin, siteUserId: uid, siteAccessToken: tok }
-    : { section: "sources", siteAction: "add", siteName: name, siteOrigin: origin, siteUserId: uid, siteAccessToken: tok };
+    ? { section: "sources", siteAction: "update", siteId: editId.value, siteProvider: prov, siteName: name, siteOrigin: origin, siteUserId: uid, siteAccessToken: tok }
+    : { section: "sources", siteAction: "add", siteProvider: prov, siteName: name, siteOrigin: origin, siteUserId: uid, siteAccessToken: tok };
   const ok = await postSettingsSection(payload, t("common.saved"));
   saving.value = false;
   if (ok) {
@@ -66,30 +77,37 @@ async function submit() {
         </button>
       </header>
       <div v-if="store.modals.siteEditor" class="ka-modal-body-scroll">
-        <div style="font-size:12px;color:var(--st-text-3);line-height:1.5">
+        <div class="ka-field">
+          <label>{{ t("siteModal.providerLabel") }}</label>
+          <SegmentedTabs v-model="siteProvider" :options="providerOptions" size="sm" block />
+        </div>
+        <div v-if="isSub2Api" style="font-size:12px;color:var(--st-text-3);line-height:1.5">
+          {{ t("siteModal.sub2IntroPrefix") }} <code class="mono">usage.read</code>, <code class="mono">groups.read</code>, <code class="mono">ops.read</code> &amp; <code class="mono">ops.errors.read</code>{{ t("siteModal.sub2IntroSuffix") }}
+        </div>
+        <div v-else style="font-size:12px;color:var(--st-text-3);line-height:1.5">
           {{ t("siteModal.introPrefix") }} <code class="mono">log:read</code> &amp; <code class="mono">group:read</code>{{ t("siteModal.introSuffix") }}
         </div>
         <div class="ka-form-grid">
-          <div class="ka-field">
+          <div class="ka-field" :class="{ full: isSub2Api }">
             <label>{{ t("siteModal.nameLabel") }}</label>
             <input v-model="siteName" class="ka-input" type="text" :placeholder="t('siteModal.namePh')" />
           </div>
-          <div class="ka-field">
+          <div v-if="!isSub2Api" class="ka-field">
             <label>{{ t("siteModal.uidLabel") }}</label>
             <input v-model="siteUid" class="ka-input mono" type="text" placeholder="1" />
           </div>
           <div class="ka-field full">
             <label>{{ t("siteModal.originLabel") }}</label>
-            <input v-model="siteOrigin" class="ka-input mono" type="text" :placeholder="t('siteModal.originPh')" />
+            <input v-model="siteOrigin" class="ka-input mono" type="text" :placeholder="isSub2Api ? t('siteModal.sub2OriginPh') : t('siteModal.originPh')" />
           </div>
           <div class="ka-field full">
-            <label>{{ t("siteModal.tokenLabel") }}</label>
+            <label>{{ isSub2Api ? t("siteModal.sub2TokenLabel") : t("siteModal.tokenLabel") }}</label>
             <input
               v-model="siteToken"
               class="ka-input mono"
               type="password"
               autocomplete="new-password"
-              :placeholder="hasExistingToken ? t('settings.feishuWebhookConfigured') : t('siteModal.tokenPh')"
+              :placeholder="hasExistingToken ? t('settings.feishuWebhookConfigured') : (isSub2Api ? t('siteModal.sub2TokenPh') : t('siteModal.tokenPh'))"
             />
           </div>
         </div>

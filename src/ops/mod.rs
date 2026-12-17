@@ -2575,6 +2575,7 @@ impl OpsState {
                     json!({
                         "id": ms.id,
                         "name": ms.name,
+                        "provider": ms.effective_provider(),
                         "origin": ms.origin,
                         "userId": if ms.user_id.trim().is_empty() { "1" } else { ms.user_id.trim() },
                         "hasAccessToken": !ms.access_token.trim().is_empty(),
@@ -2875,8 +2876,14 @@ impl OpsState {
                             if name.is_empty() {
                                 return Err("请输入站点名称（如：生产主站、海外站）".into());
                             }
+                            let provider = body
+                                .get("siteProvider")
+                                .and_then(|v| v.as_str())
+                                .map(crate::config::normalize_site_provider)
+                                .unwrap_or("new-api")
+                                .to_string();
                             let raw_orig = body.get("siteOrigin").and_then(|v| v.as_str()).unwrap_or("").trim();
-                            let origin = validate_pool_origin_url(raw_orig).map_err(|e| format!("New-API 地址无效: {}", e))?;
+                            let origin = validate_pool_origin_url(raw_orig).map_err(|e| format!("站点地址无效: {}", e))?;
                             let uid = body.get("siteUserId").and_then(|v| v.as_str()).unwrap_or("1").trim();
                             let tok = body.get("siteAccessToken").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                             let new_id = if !sites.iter().any(|s| s.id == "dedicated") {
@@ -2889,6 +2896,7 @@ impl OpsState {
                             sites.push(crate::config::MonitorSiteEntry {
                                 id: new_id,
                                 name,
+                                provider,
                                 origin,
                                 user_id: if uid.is_empty() { "1".into() } else { uid.to_string() },
                                 access_token: tok,
@@ -2901,11 +2909,15 @@ impl OpsState {
                         "update" => {
                             let sid = body.get("siteId").and_then(|v| v.as_str()).unwrap_or("").trim();
                             let entry = sites.iter_mut().find(|s| s.id == sid).ok_or_else(|| "未找到该监控站点".to_string())?;
+                            let prev_provider = entry.effective_provider().to_string();
+                            if let Some(p) = body.get("siteProvider").and_then(|v| v.as_str()) {
+                                entry.provider = crate::config::normalize_site_provider(p).to_string();
+                            }
                             if let Some(n) = body.get("siteName").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                                 entry.name = n.to_string();
                             }
                             if let Some(o) = body.get("siteOrigin").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                                entry.origin = validate_pool_origin_url(o).map_err(|e| format!("New-API 地址无效: {}", e))?;
+                                entry.origin = validate_pool_origin_url(o).map_err(|e| format!("站点地址无效: {}", e))?;
                             }
                             if let Some(u) = body.get("siteUserId").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                                 entry.user_id = u.to_string();
@@ -2914,6 +2926,10 @@ impl OpsState {
                                 entry.access_token.clear();
                             } else if let Some(t) = body.get("siteAccessToken").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                                 entry.access_token = t.to_string();
+                            }
+                            if entry.effective_provider() != prev_provider {
+                                self.newapi_poller.reset_site(sid);
+                                self.native_sites.write().remove(sid);
                             }
                         }
                         "toggle_group" => {
@@ -2939,6 +2955,7 @@ impl OpsState {
                         "delete" => {
                             let sid = body.get("siteId").and_then(|v| v.as_str()).unwrap_or("").trim();
                             sites.retain(|s| s.id != sid);
+                            self.newapi_poller.reset_site(sid);
                             self.native_sites.write().remove(sid);
                         }
                         _ => return Err("未知的站点操作类型".into()),
@@ -3647,15 +3664,26 @@ impl OpsState {
             let act = calc_site_active(&ms.id);
             sum_cfg_act += act;
             let st_opt = native_guard.get(&ms.id);
+            let native_act: u64 = st_opt
+                .map(|n| {
+                    n.groups
+                        .iter()
+                        .filter_map(|g| g.get("active").and_then(|v| v.as_u64()))
+                        .sum()
+                })
+                .unwrap_or(0);
+            let eff_act = act.max(native_act);
+            sum_cfg_act = sum_cfg_act.saturating_sub(act).saturating_add(eff_act);
             let conn = st_opt.map_or(false, |n| n.connected);
             let last_err = st_opt.map(|n| n.last_error.clone()).unwrap_or_default();
             monitor_sites_summary.push(json!({
                 "id": ms.id,
                 "name": ms.name,
+                "provider": ms.effective_provider(),
                 "connected": conn,
                 "hasAccessToken": !ms.access_token.trim().is_empty(),
                 "lastError": last_err,
-                "activeGen": act,
+                "activeGen": eff_act,
             }));
         }
         let all_act = if use_native || use_hybrid {
@@ -4879,6 +4907,7 @@ impl OpsState {
                         json!({
                             "id": s.get("id").and_then(|x| x.as_str()).unwrap_or(""),
                             "name": s.get("name").and_then(|x| x.as_str()).unwrap_or(""),
+                            "provider": s.get("provider").and_then(|x| x.as_str()).unwrap_or("new-api"),
                             "connected": s.get("connected").and_then(|x| x.as_bool()).unwrap_or(false),
                         })
                     })
