@@ -11,7 +11,7 @@
 
 **English** | [简体中文](./README.zh-CN.md) | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.0](https://img.shields.io/badge/version-v0.1.0-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.0)
+[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#core-capabilities--architecture)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">Changelog</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.md">Documentation</a>
 </p>
@@ -116,7 +116,7 @@ flowchart LR
 
 ### 1. Unified Gateway Workspace (`Routes | Upstreams & Pools | Protocol Rules`)
 
-- **Forwarding Routes**: Bind any route prefix (such as `/openai` or `/gemini`) to a primary upstream or account pool, toggle failover and **2K/4K/8K pixel-shrink redraw** in one click, and chain `#1 -> #2 -> #3` backup tiers with model allowlists, status triggers, and per-node model remapping.
+- **Forwarding Routes**: Bind any route prefix (such as `/openai` or `/gemini`) to a primary upstream or account pool, toggle failover and **2K/4K/8K pixel-shrink redraw** in one click, and chain `#1 -> #2 -> #3` backup tiers with model allowlists, custom retry/abort status codes & error keywords, and per-node model remapping.
 - **Upstream Balance & Health Telemetry**:
   - **`new-api`**: Monitors commercial or relay New-API nodes via API key quota (`/v1/dashboard/billing/*` or `/v1/token/usage`) or **Personal Account Wallet** (`System Access Token` + `New-Api-User` via `/api/user/self`), with configurable low-balance alert thresholds.
   - **`sub2api`**: Monitors Sub2API nodes across both quota-limited and wallet modes (`/v1/usage`), tracking remaining balance, today's spend, and total usage.
@@ -130,11 +130,11 @@ flowchart LR
 | Surface | Supported Capabilities |
 | :--- | :--- |
 | **OpenAI Full `/v1/*`** | Covers `/v1/images/*` (JSON & zero-copy Multipart), `/v1/chat/completions`, `/v1/responses` (SSE & non-streaming), `/v1/videos` (zero-copy `/content` HTTP `206` range streaming), `/v1/audio/*`, `/v1/embeddings`, and `/v1/moderations`. Rules with `bridge_chat_to_images = true` deterministically convert Chat/Responses into image calls; `false` passes native multimodal chat/Codex traffic straight through |
-| **Gemini Native & Veo** | Covers `:generateContent`, `:streamGenerateContent` (multi-image, PDF, MP4, YouTube URLs, native 1K-8K `imageConfig`, transparent multi-layer PNG/SVG), `/upload/v1beta/files`, and Veo long-running operations. `gemini-dual` unifies Gemini Native, OpenAI `/v1/images/*`, `/v1/chat/completions`, `/v1/responses`, and async `/v1/images/tasks` on a single prefix |
+| **Gemini Native, Interactions & Video** | Covers `:generateContent`, `:streamGenerateContent` (multi-image, PDF, MP4, YouTube URLs, native 1K-8K `imageConfig`, transparent multi-layer PNG/SVG), `/v1beta/interactions` (with multi-pool sticky session binding), `/upload/v1beta/files`, and `:predictLongRunning` + `/v1beta/operations/{id}` video operations (with bidirectional OpenAI `/v1/videos` conversion). `gemini-dual` unifies Gemini Native, OpenAI `/v1/images/*`, `/v1/chat/completions`, `/v1/responses`, `/v1/videos`, and async `/v1/images/tasks` on a single prefix |
 | **Thought-Draft Filter & `n`-Cap** | Automatically excludes Gemini `"thought": true` intermediate scratchpad images (preventing both over-billing and false 2K/4K shrink alerts) and caps returned `data[]` to `requested_n` (keeping final rendered outputs while preserving explicit `svg_layering` / `background=transparent` multi-layer outputs) |
 | **Zero-Leak Media Rehosting** | Rehosts generated images (`b64_json`, `inlineData`, `fileData`, Markdown image links, and trailing Gemini `text` mirror URLs) to your own R2/S3 bucket or local `/f/{key}` CDN so upstream storage domains never leak to downstream clients |
 | **Async Tasks & New-API Plugins** | Built-in disk-backed async task engine (`POST /v1/images/tasks`, `GET /v1/images/tasks/{id}`) plus 3 companion New-API plugins ([Plugin Setup Guide](./plugins/new-api/README.md)) |
-| **Declarative TOML Rules** | 5 pure standard rules in `./rules/*.toml` (`openai-image`, `gemini-dual`, `video-standard`, `openai-standard`, `gemini-standard`) + vendor examples in `./examples/rules/*.toml`, with live custom rule cloning & editing in the Web UI |
+| **Declarative TOML Rules** | 6 pure standard rules in `./rules/*.toml` (`openai-image`, `gemini-dual`, `video-standard`, `gemini-video`, `openai-standard`, `gemini-standard`) + third-party JSON, `[image_async]`, and `[video_async]` templates in `./examples/rules/*.toml`, with live custom rule cloning & editing in the Web UI |
 
 <details>
 <summary><strong>Engineering Implementation Details (For Developers)</strong></summary>
@@ -190,7 +190,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSION=0.1.0 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
 ```
 
 The script verifies live container overlap (`old_running=true, new_running=true`), confirms `reuseport=true` and `/healthz`, rolls back automatically on failure, and drains in-flight requests for up to `300s`.

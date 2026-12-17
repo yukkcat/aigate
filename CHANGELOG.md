@@ -2,6 +2,17 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.1] - 2026-12-17
+
+### 多协议引擎扩展与声明式规则增强
+
+- **新增 Google Gemini 官方异步视频协议（`:predictLongRunning`）与 OpenAI `/v1/videos` 双向无损互转**：新增内置标准规则 `gemini-video`（共 6 套官方标准规则）；视频路由对外同时兼容 OpenAI `/v1/videos`（提交、轮询、`/v1/videos/{id}/content` HTTP Range 分片流）与 Google Gemini `:predictLongRunning` + `/v1beta/operations/{id}`（含 `/v1beta/models/{model}/operations/{id}`），上游可自由选用标准 OpenAI `/v1/videos`、Gemini `:predictLongRunning` 或自定义 `[video_async]` 非标异步接口，跨协议请求由网关自动完成画幅、分辨率、时长、参考图与鉴权头互转。
+- **新增 Google 官方 `/v1beta/interactions`（及 `/v1/interactions`）多号池粘性会话支持**：在多号池负载均衡与容灾场景下自动绑定 `interaction` 资源 ID 与 `previous_interaction_id` 前序会话上下文，确保后台交互轮询、取消及多轮状态续接精准命中原所属节点，并原生识别 `agent` 字段模型归因与 Gemini 标准错误结构。
+- **新增声明式 `[image_async]` 异步轮询生图转全协议引擎与 `size_mode = "aspect_ratio"`**：支持仅通过 TOML 配置文件将任意“提交任务 ID + 轮询结果”的第三方异步生图接口零代码转换为统一的 OpenAI `/v1/images/*`、`/v1/chat/completions`、`/v1/responses`、`/v1/images/tasks` 与 Google Gemini `:generateContent` 接口，自动并发转存单图及宫格合集图；新增 `size_mode = "aspect_ratio"` 自动将标准像素尺寸（如 `1792x1024`）折算为 `W:H` 画幅比例（如 `16:9`）。
+- **统一「状态码 + 报错关键词」自定义重试与中止规则引擎**：在协议规则 `[failover]` 与路由故障转移链的每一级步骤中均新增 `abort_status`、`retry_keywords`、`abort_keywords` 配置（优先级：`中止关键词 > 重试关键词 > 中止状态码 > 重试状态码`），支持在线热编辑，彻底避免 `451` 等安全/参数拒绝误触发备用池重试。
+- **异步视频多号池任务粘性绑池与免落盘流式反代脱敏**：为异步视频任务与 Gemini `operations` 引入跨进程持久化、零明文密钥落盘的任务路由绑定，彻底消除多池轮询 `404`；`video_delivery_mode` 支持 `r2_url` / `force_r2`（24h R2 或本地固化）与 `passthrough`（免落盘流式反代上游视频流并自动脱敏源站地址），同时修复标准 `/v1/videos` 响应携带 `"error": null` 被误判为上游异常的问题。
+- **修复飞书告警误报下游用户余额不足**：在 New-API 日志巡检中精准区分上游渠道欠费与本地下游用户/令牌额度不足拦截（`insufficient_user_quota` HTTP 401/403），杜绝因下游客户自身余额耗尽误触发上游渠道欠费告警。
+
 ## [v0.1.0] - 2026-12-16
 
 ### 核心架构与零掉单运维

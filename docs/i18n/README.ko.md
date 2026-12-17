@@ -16,11 +16,11 @@
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#핵심-기능-및-아키텍처)
 [![Zero-Drop](https://img.shields.io/badge/Hot%20Swap-Zero--Drop-3b82f6)](#무중단-업그레이드-so_reuseport)
 [![i18n](https://img.shields.io/badge/i18n-9%20Langs-6366f1)](#ui-미리보기)
-[![Version v0.1.0](https://img.shields.io/badge/version-v0.1.0-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.0)
+[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](../../LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">Changelog</a>
 </p>
 
@@ -96,7 +96,7 @@ docker compose pull && docker compose up -d
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSION=0.1.0 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
 ```
 
 자세한 아키텍처와 TOML 규칙 작성법은 [English README](../../README.md) 및 [Development Guide](../DEVELOPMENT.md)를 참고하세요. [Apache-2.0 License](../../LICENSE)로 배포됩니다.

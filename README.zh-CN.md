@@ -11,7 +11,7 @@
 
 [English](./README.md) | **简体中文** | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.0](https://img.shields.io/badge/version-v0.1.0-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.0)
+[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/架构-零数据库-10b981)](#核心能力与架构原理)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">更新日志</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.zh-CN.md">开发文档</a>
 </p>
@@ -117,7 +117,7 @@ flowchart LR
 
 ### 1. 统一路由网关工作台（`转发路由 | 上游节点 | 协议规则`）
 
-- **转发路由（Forwarding Routes）**：为任意前缀（如 `/openai`、`/gemini`）绑定主上游或主号池，卡片上一键热切报错兜底与 **2K/4K/8K 缩水拦截重绘**；支持按 `#1 -> #2 -> #3` 顺序配置多级故障转移链（同级多节点按实时空闲槽位负载均衡，跨级严格按序降级，每级独立支持模型白名单、触发状态码与单节点模型名映射）。
+- **转发路由（Forwarding Routes）**：为任意前缀（如 `/openai`、`/gemini`）绑定主上游或主号池，卡片上一键热切报错兜底与 **2K/4K/8K 缩水拦截重绘**；支持按 `#1 -> #2 -> #3` 顺序配置多级故障转移链（同级多节点按实时空闲槽位负载均衡，跨级严格按序降级，每级独立支持模型白名单、自定义重试/中止状态码与报错关键词及单节点模型名映射）。
 - **商业上游查余额与实时健康度**：
   - **`new-api`**：同时支持直接填写 `sk-` 密钥查询令牌额度，或填写 **系统访问令牌 + 用户 ID（`New-Api-User`）** 通过 `/api/user/self` 实时监控账户个人总余额，支持自定义低余额告警阈值。
   - **`sub2api`**：原生兼容 Sub2API 配额模式与钱包余额模式（`/v1/usage`），实时展示剩余额度、今日消耗与累计消耗。
@@ -131,11 +131,11 @@ flowchart LR
 | 协议与模块 | 支持能力与说明 |
 | :--- | :--- |
 | **OpenAI 全量 `/v1/*`** | 完整覆盖 `/v1/images/*`（JSON 与零拷贝 Multipart）、`/v1/chat/completions`、`/v1/responses`（含 SSE）、`/v1/videos`（含 `/content` `206` 断点分片流）、`/v1/audio/*`、`/v1/embeddings`、`/v1/moderations`。规则显式开关 `bridge_chat_to_images = true` 时将 Chat / Responses 直接无损桥接为生图；`false` 时原样透传原生多模态对话与 Codex 流量 |
-| **Gemini 原生与 Veo** | 覆盖 `:generateContent`、`:streamGenerateContent`（多图、PDF、MP4、YouTube 链接、原生 1K-8K `imageConfig`、透明背景分层 PNG/SVG）、`/upload/v1beta/files` 与 Veo 长任务轮询。`gemini-dual` 规则让单一路由前缀同时通吃 Gemini 原生、OpenAI 全套生图/对话接口与 `/v1/images/tasks` 异步任务 |
+| **Gemini 原生与 Interactions / 视频** | 覆盖 `:generateContent`、`:streamGenerateContent`（多图、PDF、MP4、YouTube 链接、原生 1K-8K `imageConfig`、透明背景分层 PNG/SVG）、`/v1beta/interactions`（多号池会话粘性续接）、`/upload/v1beta/files` 以及 `:predictLongRunning` + `/v1beta/operations/{id}` 视频长任务（与 OpenAI `/v1/videos` 双向无损互转）。`gemini-dual` 规则让单一路由前缀同时通吃 Gemini 原生、OpenAI 全套生图/对话/视频接口与 `/v1/images/tasks` 异步任务 |
 | **思考草图过滤与 `n` 截断** | 自动跳过 Gemini 思考模型的 `"thought": true` 中间过程草图（既不上传存储也不参与像素缩水判定），并对所有生图响应按请求 `n` 严格保留末尾成品图（显式 `svg_layering` / `background=transparent` 多图层分解除外），彻底解决 `n=1` 出多图导致下游多倍扣费 |
 | **零漏链媒体转存清洗** | 自动将上游返回的 `b64_json`、`inlineData`、`fileData`、Markdown 图片链接以及 Gemini `text` 字段附带的上游镜像外链统一去重转存为自有 R2/S3 或本地 `/f/{key}` 链接，绝不向下游暴露上游存储域名 |
 | **异步任务与 New-API 插件** | 内置无数据库磁盘持久化异步任务队列（`POST /v1/images/tasks`、`GET /v1/images/tasks/{id}`），配套提供 3 款 New-API 原生插件与一键插件市场源（[插件接入指南](./plugins/new-api/README.md)） |
-| **声明式 TOML 规则引擎** | `./rules/*.toml` 内置 5 套纯官方标准规则（`openai-image`、`gemini-dual`、`video-standard`、`openai-standard`、`gemini-standard`），`./examples/rules/*.toml` 附带第三方非标 JSON 与异步视频映射示例，支持在控制台直接克隆与在线热编辑 |
+| **声明式 TOML 规则引擎** | `./rules/*.toml` 内置 6 套纯官方标准规则（`openai-image`、`gemini-dual`、`video-standard`、`gemini-video`、`openai-standard`、`gemini-standard`），`./examples/rules/*.toml` 附带第三方非标 JSON、异步生图 `[image_async]` 与异步视频 `[video_async]` 映射示例，支持在控制台直接克隆与在线热编辑 |
 
 <details>
 <summary><strong>展开底层工程实现细节（面向开发者）</strong></summary>
@@ -191,7 +191,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSION=0.1.0 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
 ```
 
 脚本会自动校验新旧容器双活重叠（`old_running=true, new_running=true`）、`reuseport=true` 与目标版本 `/healthz`，异常自动回滚，确认接管后优雅排空旧容器在途请求（最长 `300s`）。

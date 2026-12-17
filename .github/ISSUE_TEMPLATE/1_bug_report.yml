@@ -20,7 +20,7 @@ body:
     attributes:
       label: "运行版本与部署形态 / Version & Runtime"
       description: "填写控制台左上角显示的具体版本号与运行环境（如 Docker Compose / 单二进制 / 反代环境）"
-      placeholder: "v0.1.0 / Docker Compose (Linux amd64)"
+      placeholder: "v0.1.1 / Docker Compose (Linux amd64)"
     validations:
       required: true
 

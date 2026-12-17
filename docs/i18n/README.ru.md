@@ -16,11 +16,11 @@
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#быстрый-старт)
 [![Zero-Drop](https://img.shields.io/badge/Hot%20Swap-Zero--Drop-3b82f6)](#обновление-без-простоя-so_reuseport)
 [![i18n](https://img.shields.io/badge/i18n-9%20Langs-6366f1)](#обзор-интерфейса)
-[![Version v0.1.0](https://img.shields.io/badge/version-v0.1.0-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.0)
+[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](../../LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.0">v0.1.0 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">Changelog</a>
 </p>
 
@@ -96,7 +96,7 @@ docker compose pull && docker compose up -d
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.0 EXPECTED_VERSION=0.1.0 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
 ```
 
 Подробная документация доступна в [English README](../../README.md) и [Development Guide](../DEVELOPMENT.md). Лицензия: [Apache-2.0](../../LICENSE).
