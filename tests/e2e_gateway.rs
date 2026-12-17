@@ -2691,7 +2691,12 @@ async fn test_custom_rule_crud_declarative_json_mapping_and_native_async_local_s
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -3795,7 +3800,12 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[up_origin.clone()], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -5471,7 +5481,12 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[up_origin.clone()], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -5850,7 +5865,12 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[up_origin.clone()], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -7062,7 +7082,12 @@ async fn e2e_v018_custom_json_pool_declarative_rendering_and_v2_protocol() {
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -8110,7 +8135,12 @@ async fn e2e_v0274_gemini_text_upstream_url_scrub_and_rehost() {
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -8804,7 +8834,7 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
         .unwrap(),
     ];
     let mut reg = aigate::rules::load_rule_registry_multi(&[]);
-    assert_eq!(reg.len(), 5, "only the 5 standard protocol base rules must be built-in");
+    assert_eq!(reg.len(), 6, "only the 6 standard protocol base rules must be built-in");
     let mig_dir = tmp.path().join("mig_rules");
     let mut mig_routes = vec![
         serde_json::from_value::<RouteConfig>(json!({
@@ -8873,7 +8903,12 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
         gemini_primary_model_map: HashMap::new(),
         oai_primary_model_map: HashMap::new(),
         self_pool_model_map: HashMap::new(),
-        controls: RwLock::new(RuntimeControls::default()),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
         scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
         feishu: FeishuConfig {
             app_id: String::new(),
@@ -8900,11 +8935,12 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
-    // Custom rule upsert must preserve all 5 protocol strings
+    // Custom rule upsert must preserve all 6 protocol strings
     for (cid, cproto) in [
         ("custom-oai-img", "openai"),
         ("custom-gem-dual", "gemini_dual"),
         ("custom-vid", "openai_video"),
+        ("custom-gem-vid", "gemini_video"),
         ("custom-oai-std", "openai_standard"),
         ("custom-gem-std", "gemini_standard"),
     ] {
@@ -8977,6 +9013,1230 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
         gem_res["candidates"][0]["content"]["parts"][0]["text"],
         "native gemini standard text ok"
     );
+}
+
+#[tokio::test]
+async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
+    let fake_mp4: Vec<u8> = vec![
+        0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p', b'm', b'p', b'4', b'2',
+        0x00, 0x00, 0x00, 0x00, b'm', b'p', b'4', b'2', b'i', b's', b'o', b'm',
+    ];
+
+    // Primary mock: returns 429 on POST submit; returns 404 if accidentally polled!
+    let pri_fail = Arc::new(Mutex::new(true));
+    let pri_poll_hits = Arc::new(AtomicUsize::new(0));
+    let pri_fail_cl = pri_fail.clone();
+    let pri_poll_cl = pri_poll_hits.clone();
+    let pri_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let f_lock = pri_fail_cl.clone();
+        let p_cnt = pri_poll_cl.clone();
+        async move {
+            if req.method() == axum::http::Method::GET {
+                p_cnt.fetch_add(1, Ordering::SeqCst);
+                return (StatusCode::NOT_FOUND, Json(json!({ "error": { "message": "wrong pool polled" } }))).into_response();
+            }
+            if *f_lock.lock() {
+                return (StatusCode::TOO_MANY_REQUESTS, Json(json!({ "error": { "message": "primary quota exhausted" } }))).into_response();
+            }
+            Json(json!({ "id": "pri_unexpected" })).into_response()
+        }
+    })))
+    .await;
+
+    // Backup Gemini Video Pool mock (`:predictLongRunning` + `/v1beta/.../operations/...` + `/v1beta/files/...:download`)
+    let gem_submit_body = Arc::new(Mutex::new(Value::Null));
+    let gem_submit_path = Arc::new(Mutex::new(String::new()));
+    let gem_poll_hits = Arc::new(AtomicUsize::new(0));
+    let gem_sb_cl = gem_submit_body.clone();
+    let gem_sp_cl = gem_submit_path.clone();
+    let gem_ph_cl = gem_poll_hits.clone();
+    let mp4_for_gem = fake_mp4.clone();
+    let gem_holder_origin = Arc::new(Mutex::new(String::new()));
+    let gem_orig_cl = gem_holder_origin.clone();
+    let gem_bak_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let sb = gem_sb_cl.clone();
+        let sp = gem_sp_cl.clone();
+        let ph = gem_ph_cl.clone();
+        let mp4 = mp4_for_gem.clone();
+        let orig_ref = gem_orig_cl.clone();
+        async move {
+            let gk = req
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let auth = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            assert!(
+                gk == "gem-pool2-secret" || auth == "Bearer gem-pool2-secret",
+                "backup Gemini pool must receive pinned pool2 key, got gk={} auth={}",
+                gk,
+                auth
+            );
+            let path = req.uri().path().to_string();
+            if req.method() == axum::http::Method::POST && path.ends_with(":predictLongRunning") {
+                *sp.lock() = path;
+                let b = to_bytes(req.into_body(), 4 * 1024 * 1024).await.unwrap_or_default();
+                *sb.lock() = serde_json::from_slice(&b).unwrap_or(Value::Null);
+                return Json(json!({
+                    "name": "models/gemini-omni-1.2-flash/operations/omni-1~omni-2",
+                    "done": false
+                }))
+                .into_response();
+            }
+            if req.method() == axum::http::Method::GET && path.contains("/operations/") {
+                ph.fetch_add(1, Ordering::SeqCst);
+                let self_orig = orig_ref.lock().clone();
+                return Json(json!({
+                    "name": "models/gemini-omni-1.2-flash/operations/omni-1~omni-2",
+                    "done": true,
+                    "billing_quota": 999,
+                    "response": {
+                        "@type": "type.googleapis.com/google.ai.generativelanguage.v1beta.PredictLongRunningResponse",
+                        "generateVideoResponse": {
+                            "generatedSamples": [{
+                                "video": {
+                                    "uri": format!("{}/v1beta/files/file_omni_mp4:download?alt=media", self_orig),
+                                    "mimeType": "video/mp4"
+                                }
+                            }]
+                        }
+                    }
+                }))
+                .into_response();
+            }
+            if req.method() == axum::http::Method::GET && path.contains("/v1beta/files/file_omni_mp4:download") {
+                return (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "video/mp4")],
+                    mp4,
+                )
+                    .into_response();
+            }
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        }
+    })))
+    .await;
+    let gem_bak_origin = format!("http://{}", gem_bak_addr);
+    *gem_holder_origin.lock() = gem_bak_origin.clone();
+
+    // Backup OpenAI `/v1/videos` Pool mock (returns `"error": null` on queued & completed, serves MP4 at `/v1/videos/{id}/content`)
+    let oai_poll_hits = Arc::new(AtomicUsize::new(0));
+    let oai_ph_cl = oai_poll_hits.clone();
+    let mp4_for_oai = fake_mp4.clone();
+    let oai_bak_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let ph = oai_ph_cl.clone();
+        let mp4 = mp4_for_oai.clone();
+        async move {
+            let auth = req
+                .headers()
+                .get(header::AUTHORIZATION)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("");
+            assert_eq!(auth, "Bearer oai-pool2-secret", "backup OpenAI pool must receive pinned pool2 Bearer token");
+            let path = req.uri().path().to_string();
+            if req.method() == axum::http::Method::POST && path == "/v1/videos" {
+                return Json(json!({
+                    "id": "video_oai_888",
+                    "object": "video",
+                    "model": "sora-2",
+                    "status": "queued",
+                    "progress": 0,
+                    "created_at": 1765900000,
+                    "error": null
+                }))
+                .into_response();
+            }
+            if req.method() == axum::http::Method::GET && path == "/v1/videos/video_oai_888" {
+                ph.fetch_add(1, Ordering::SeqCst);
+                return Json(json!({
+                    "id": "video_oai_888",
+                    "object": "video",
+                    "model": "sora-2",
+                    "status": "completed",
+                    "progress": 100,
+                    "created_at": 1765900000,
+                    "error": null
+                }))
+                .into_response();
+            }
+            if req.method() == axum::http::Method::GET && path == "/v1/videos/video_oai_888/content" {
+                return (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "video/mp4")],
+                    mp4,
+                )
+                    .into_response();
+            }
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        }
+    })))
+    .await;
+    let oai_bak_origin = format!("http://{}", oai_bak_addr);
+    let pri_origin = format!("http://{}", pri_addr);
+
+    let tmp = TempDir::new().unwrap();
+    let gw_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_base = format!("http://127.0.0.1:{}", gw_port);
+
+    let reg = aigate::rules::load_rule_registry_multi(&[]);
+    let mut routes = vec![
+        serde_json::from_value::<RouteConfig>(json!({
+            "id": "gem_vid_route",
+            "label": "Gemini Video Route",
+            "prefix": "/gem-vid",
+            "rule": "gemini-video",
+            "primary_origin": pri_origin,
+            "folder": "vid",
+            "enable_fallback": true,
+            "fallback_chain": [{
+                "origin": gem_bak_origin,
+                "api_key": "gem-pool2-secret",
+                "model_map": { "veo-alias": "gemini-omni-1.2-flash" },
+                "enabled": true
+            }]
+        }))
+        .unwrap(),
+        serde_json::from_value::<RouteConfig>(json!({
+            "id": "oai_vid_route",
+            "label": "OpenAI Video Route",
+            "prefix": "/oai-vid",
+            "rule": "video-standard",
+            "primary_origin": pri_origin,
+            "folder": "vid",
+            "enable_fallback": true,
+            "fallback_chain": [{
+                "origin": oai_bak_origin,
+                "api_key": "oai-pool2-secret",
+                "enabled": true
+            }]
+        }))
+        .unwrap(),
+    ];
+    aigate::config::apply_rule_defaults_to_routes(&mut routes, &reg);
+
+    let cfg = AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_port,
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_vid".into(),
+        ops_token: "test_ops_vid".into(),
+        internal_ops_key: "test_internal_vid".into(),
+        tasks_dir: tmp.path().join("data/tasks"),
+        data_dir: tmp.path().join("data"),
+        local_storage_dir: tmp.path().join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: pri_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([pri_origin.clone(), gem_bak_origin.clone(), oai_bak_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            video_rehost_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[pri_origin.clone(), gem_bak_origin.clone(), oai_bak_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    };
+    std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
+    let cfg_arc = Arc::new(cfg);
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc,
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_listener, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // =========================================================================
+    // Case A: OpenAI `/v1/videos` Client -> Gemini `:predictLongRunning` Upstream (`gemini-video` rule)
+    // =========================================================================
+    let png_data_uri = format!("data:image/png;base64,{}", B64.encode(make_fake_png(64, 64)));
+    let oai_sub: Value = http
+        .post(format!("{}/gem-vid/v1/videos", gw_base))
+        .header("Authorization", "Bearer sk-client-1")
+        .json(&json!({
+            "model": "veo-alias",
+            "prompt": "cyberpunk rain street",
+            "size": "1080x1920",
+            "seconds": "6",
+            "input_reference": png_data_uri
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let vid_a = oai_sub["id"].as_str().expect("vid_ id");
+    assert!(vid_a.starts_with("vid_"));
+    assert_eq!(oai_sub["object"], "video");
+    assert_eq!(
+        gem_submit_path.lock().as_str(),
+        "/v1beta/models/gemini-omni-1.2-flash:predictLongRunning",
+        "step model_map must rewrite fallback Gemini model path"
+    );
+    {
+        let sent = gem_submit_body.lock();
+        assert_eq!(sent["instances"][0]["prompt"], "cyberpunk rain street");
+        assert!(sent["instances"][0]["image"]["inlineData"]["data"].as_str().unwrap().len() > 20);
+        assert_eq!(sent["parameters"]["aspectRatio"], "9:16");
+        assert_eq!(sent["parameters"]["resolution"], "1080p");
+        assert_eq!(sent["parameters"]["durationSeconds"], 6);
+    }
+
+    let oai_poll: Value = http
+        .get(format!("{}/gem-vid/v1/videos/{}", gw_base, vid_a))
+        .header("Authorization", "Bearer sk-client-1")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(oai_poll["status"], "completed");
+    let rehosted_a = oai_poll["video_url"].as_str().unwrap();
+    assert!(
+        rehosted_a.starts_with(&format!("{}/f/", gw_base)),
+        "Gemini fileUri must be solidified to gateway /f/ URL without leaking backup pool: {}",
+        rehosted_a
+    );
+    assert!(!rehosted_a.contains(&gem_bak_origin));
+
+    // Byte-range streaming via `/v1/videos/{id}/content`
+    let range_resp = http
+        .get(format!("{}/gem-vid/v1/videos/{}/content", gw_base, vid_a))
+        .header("Authorization", "Bearer sk-client-1")
+        .header("Range", "bytes=4-7")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(range_resp.status(), reqwest::StatusCode::PARTIAL_CONTENT);
+    assert_eq!(range_resp.bytes().await.unwrap().as_ref(), b"ftyp");
+
+    // =========================================================================
+    // Case B: Gemini `:predictLongRunning` Client (`?key=`) -> OpenAI `/v1/videos` Upstream (`video-standard`)
+    // =========================================================================
+    let gem_sub: Value = http
+        .post(format!("{}/oai-vid/v1beta/models/sora-2:predictLongRunning?key=sk-gem-caller", gw_base))
+        .json(&json!({
+            "instances": [{ "prompt": "sunrise over snowy peaks" }],
+            "parameters": { "aspectRatio": "16:9", "resolution": "720p", "durationSeconds": 5 }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let op_name_b = gem_sub["name"].as_str().expect("operations/vid_...");
+    assert!(op_name_b.starts_with("operations/vid_"));
+    assert_eq!(gem_sub["done"], false);
+
+    let gem_poll_b: Value = http
+        .get(format!("{}/oai-vid/v1beta/{}?key=sk-gem-caller", gw_base, op_name_b))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(gem_poll_b["done"], true);
+    let sample_uri_b = gem_poll_b["response"]["generateVideoResponse"]["generatedSamples"][0]["video"]["uri"]
+        .as_str()
+        .expect("generatedSamples[0].video.uri");
+    assert!(
+        sample_uri_b.starts_with(&format!("{}/f/", gw_base)),
+        "OpenAI /content stream must be solidified into anonymized /f/ URL for Gemini client: {}",
+        sample_uri_b
+    );
+    assert!(!sample_uri_b.contains(&oai_bak_origin));
+
+    // =========================================================================
+    // Case C: Native Passthrough Sticky Pool Pinning (`POST /v1/videos` & `POST :predictLongRunning`)
+    // =========================================================================
+    let nat_oai_sub: Value = http
+        .post(format!("{}/oai-vid/v1/videos", gw_base))
+        .header("Authorization", "Bearer sk-nat")
+        .json(&json!({ "model": "sora-2", "prompt": "native passthrough sticky test" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nat_oai_sub["id"], "video_oai_888");
+
+    let nat_gem_sub: Value = http
+        .post(format!("{}/gem-vid/v1beta/models/veo-alias:predictLongRunning", gw_base))
+        .header("x-goog-api-key", "sk-nat-gem")
+        .json(&json!({ "instances": [{ "prompt": "native gemini sticky test" }] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nat_gem_sub["name"], "models/gemini-omni-1.2-flash/operations/omni-1~omni-2");
+
+    // Even if primary comes back online, polling existing task IDs MUST hit the pinned backup pools (0 primary poll hits!)
+    *pri_fail.lock() = false;
+
+    let nat_oai_poll: Value = http
+        .get(format!("{}/oai-vid/v1/videos/video_oai_888", gw_base))
+        .header("Authorization", "Bearer sk-nat")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nat_oai_poll["status"], "completed");
+
+    let nat_gem_poll: Value = http
+        .get(format!("{}/gem-vid/v1beta/operations/omni-1~omni-2", gw_base))
+        .header("x-goog-api-key", "sk-nat-gem")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(nat_gem_poll["done"], true);
+    assert!(nat_gem_poll.get("billing_quota").is_none(), "internal billing_quota leak key must be stripped");
+    let nat_gem_uri = nat_gem_poll["response"]["generateVideoResponse"]["generatedSamples"][0]["video"]["uri"]
+        .as_str()
+        .unwrap();
+    assert!(nat_gem_uri.starts_with(&format!("{}/f/", gw_base)));
+
+    assert_eq!(
+        pri_poll_hits.load(Ordering::SeqCst),
+        0,
+        "zero polls may hit primary when tasks were created on failover backup pools"
+    );
+    assert!(gem_poll_hits.load(Ordering::SeqCst) >= 2);
+    assert!(oai_poll_hits.load(Ordering::SeqCst) >= 2);
+}
+
+#[tokio::test]
+async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
+    let pri_mode = Arc::new(Mutex::new("ok".to_string()));
+    let bak_mode = Arc::new(Mutex::new("ok".to_string()));
+    let bak_hits = Arc::new(AtomicUsize::new(0));
+
+    let pm_cl = pri_mode.clone();
+    let pri_addr = spawn_router(Router::new().fallback(any(move |_req: Request| {
+        let pm = pm_cl.clone();
+        async move {
+            let mode = pm.lock().clone();
+            match mode.as_str() {
+                "busy_400_kw" => (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": { "message": "upstream queue temporarily full, try again" } })),
+                )
+                    .into_response(),
+                "service_busy_429" => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": { "message": "Service is busy right now" } })),
+                )
+                    .into_response(),
+                "rate_limit_429" => (
+                    StatusCode::TOO_MANY_REQUESTS,
+                    Json(json!({ "error": { "message": "rate limit exceeded" } })),
+                )
+                    .into_response(),
+                "unsafe_503" => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": { "message": "prompt or image unsafe" } })),
+                )
+                    .into_response(),
+                "prompt_feedback_200" => (
+                    StatusCode::OK,
+                    Json(json!({
+                        "promptFeedback": { "blockReason": "PROHIBITED_CONTENT" }
+                    })),
+                )
+                    .into_response(),
+                "text_refusal_200" => (
+                    StatusCode::OK,
+                    Json(json!({
+                        "candidates": [{
+                            "finishReason": "STOP",
+                            "content": {
+                                "parts": [{
+                                    "text": "I'm sorry, I cannot generate this image because it violates our content policy and safety guidelines."
+                                }]
+                            }
+                        }]
+                    })),
+                )
+                    .into_response(),
+                _ => {
+                    let b64 = B64.encode(make_fake_png(1024, 1024));
+                    Json(json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [{ "inlineData": { "mimeType": "image/png", "data": b64 } }]
+                            }
+                        }]
+                    }))
+                    .into_response()
+                }
+            }
+        }
+    })))
+    .await;
+
+    let bm_cl = bak_mode.clone();
+    let bh_cl = bak_hits.clone();
+    let bak_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let bm = bm_cl.clone();
+        let bh = bh_cl.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            if req.method() == axum::http::Method::GET && path == "/v1/models" {
+                return Json(json!({ "object": "list", "data": [] })).into_response();
+            }
+            bh.fetch_add(1, Ordering::SeqCst);
+            let mode = bm.lock().clone();
+            if mode == "safety_451" {
+                return (
+                    StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+                    Json(json!({ "error": { "message": "unsafe content blocked by backup pool" } })),
+                )
+                    .into_response();
+            }
+            let b64 = B64.encode(make_fake_png(1024, 1024));
+            if path.contains("/images/") {
+                return Json(json!({ "created": 1700000000, "data": [{ "b64_json": b64 }] })).into_response();
+            }
+            Json(json!({
+                "candidates": [{
+                    "content": {
+                        "parts": [{ "inlineData": { "mimeType": "image/png", "data": b64 } }]
+                    }
+                }]
+            }))
+            .into_response()
+        }
+    })))
+    .await;
+
+    let pri_origin = format!("http://{}", pri_addr);
+    let bak_origin = format!("http://{}", bak_addr);
+
+    let tmp = TempDir::new().unwrap();
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_base = format!("http://127.0.0.1:{}", gw_port);
+
+    let reg = aigate::rules::load_rule_registry_multi(&[]);
+    let mut routes = vec![
+        serde_json::from_value::<RouteConfig>(json!({
+            "id": "gem_kw_route",
+            "label": "Gemini Keyword Failover",
+            "prefix": "/gem-kw",
+            "rule": "gemini-dual",
+            "primary_origin": pri_origin,
+            "folder": "gkw",
+            "enable_fallback": true,
+            "fallback_chain": [{
+                "origin": bak_origin,
+                "api_key": "bak-secret",
+                "retry_keywords": ["queue temporarily full"],
+                "abort_keywords": ["service is busy"],
+                "enabled": true
+            }]
+        }))
+        .unwrap(),
+        serde_json::from_value::<RouteConfig>(json!({
+            "id": "oai_kw_route",
+            "label": "OpenAI Keyword Failover",
+            "prefix": "/oai-kw",
+            "rule": "openai-image",
+            "primary_origin": pri_origin,
+            "folder": "okw",
+            "enable_fallback": true,
+            "fallback_chain": [{
+                "origin": bak_origin,
+                "api_key": "bak-secret",
+                "retry_keywords": ["queue temporarily full"],
+                "abort_keywords": ["service is busy"],
+                "enabled": true
+            }]
+        }))
+        .unwrap(),
+    ];
+    aigate::config::apply_rule_defaults_to_routes(&mut routes, &reg);
+
+    let cfg = AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_port,
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_kw".into(),
+        ops_token: "test_ops_kw".into(),
+        internal_ops_key: "test_internal_kw".into(),
+        tasks_dir: tmp.path().join("data/tasks"),
+        data_dir: tmp.path().join("data"),
+        local_storage_dir: tmp.path().join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: pri_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([pri_origin.clone(), bak_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[pri_origin.clone(), bak_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    };
+    std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
+    let cfg_arc = Arc::new(cfg);
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc,
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        axum::serve(gw_listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .unwrap();
+    });
+
+    // 1. Disguised safety blocks on primary (`503 prompt or image unsafe`, `200 promptFeedback`, `200 text-only refusal`)
+    // MUST return 451 immediately across BOTH OpenAI Images and native Gemini `:generateContent` with ZERO hits to backup pool!
+    for disguised_mode in ["unsafe_503", "prompt_feedback_200", "text_refusal_200"] {
+        *pri_mode.lock() = disguised_mode.into();
+        let resp_oai = http
+            .post(format!("{}/gem-kw/v1/images/generations", gw_base))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gemini-3-pro-image", "prompt": "blocked test" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp_oai.status(),
+            reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            "OpenAI->Gemini mode {} must return 451",
+            disguised_mode
+        );
+
+        let resp_gem = http
+            .post(format!("{}/gem-kw/v1beta/models/gemini-3-pro-image:generateContent?key=sk-user", gw_base))
+            .json(&json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "blocked test" }] }]
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(
+            resp_gem.status(),
+            reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS,
+            "Native Gemini mode {} must return 451",
+            disguised_mode
+        );
+    }
+    assert_eq!(bak_hits.load(Ordering::SeqCst), 0, "disguised primary safety blocks must never touch backup pool");
+
+    // 2. Per-step `abort_keywords = ["service is busy"]` on HTTP 429 skips backup failover on both Gemini & OpenAI routes!
+    *pri_mode.lock() = "service_busy_429".into();
+    let busy_gem = http
+        .post(format!("{}/gem-kw/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gemini-3-pro-image", "prompt": "busy skip test" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy_gem.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+
+    let busy_oai = http
+        .post(format!("{}/oai-kw/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "busy skip test" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(busy_oai.status(), reqwest::StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(bak_hits.load(Ordering::SeqCst), 0, "abort_keywords match must skip backup pool completely");
+
+    // 3. Per-step `retry_keywords = ["queue temporarily full"]` overrides HTTP 400 and rescues via backup pool!
+    *pri_mode.lock() = "busy_400_kw".into();
+    *bak_mode.lock() = "ok".into();
+    let rescued_gem = http
+        .post(format!("{}/gem-kw/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gemini-3-pro-image", "prompt": "queue full rescue" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rescued_gem.status(), reqwest::StatusCode::OK);
+
+    let rescued_oai = http
+        .post(format!("{}/oai-kw/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "queue full rescue" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rescued_oai.status(), reqwest::StatusCode::OK);
+    assert_eq!(bak_hits.load(Ordering::SeqCst), 2);
+
+    // 4. Primary `rate_limit_429` -> Backup `safety_451` emits `fallback_safety` audit event without counting `fbFailed`!
+    *pri_mode.lock() = "rate_limit_429".into();
+    *bak_mode.lock() = "safety_451".into();
+    let fb_safety_resp = http
+        .post(format!("{}/gem-kw/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gemini-3-pro-image", "prompt": "primary 429 then backup 451" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fb_safety_resp.status(), reqwest::StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS);
+    assert_eq!(bak_hits.load(Ordering::SeqCst), 3);
+
+    let stats: Value = http
+        .get(format!("{}/ops/stats?tail=6&site=all", gw_base))
+        .header("X-Ops-Token", "test_ops_kw")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats["windows"]["m5"]["fbFailed"].as_u64().unwrap_or(99), 0, "backup 451 must not count as fbFailed");
+    assert_eq!(stats["windows"]["m5"]["fbRescued"].as_u64().unwrap_or(0), 2);
+    let events = stats["recentEvents"].as_array().expect("recentEvents array");
+    let has_fb_safety = events.iter().any(|ev| {
+        ev["kind"].as_str() == Some("fallback_safety")
+            && ev["summary"].as_str().unwrap_or("").contains("主渠道")
+            && ev["summary"].as_str().unwrap_or("").contains("451")
+    });
+    assert!(has_fb_safety, "expected fallback_safety event in recentEvents, got: {}", stats["recentEvents"]);
+}
+
+#[tokio::test]
+async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
+    // External asset server simulating upstream's raw image CDN (e.g. third-party image bucket)
+    let fake_quad = Bytes::from(make_fake_png(1024, 1024));
+    let fake_grid = Bytes::from(make_fake_png(2048, 2048));
+    let fq_cl = fake_quad.clone();
+    let fg_cl = fake_grid.clone();
+    let ext_cdn_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let fq = fq_cl.clone();
+        let fg = fg_cl.clone();
+        async move {
+            let p = req.uri().path().to_string();
+            if p.contains("grid") {
+                return (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], fg).into_response();
+            }
+            (StatusCode::OK, [(header::CONTENT_TYPE, "image/png")], fq).into_response()
+        }
+    })))
+    .await;
+    let ext_cdn_origin = format!("http://{}", ext_cdn_addr);
+
+    // Mock Async Midjourney Upstream (`POST /v1/midjourney/generations` + `GET /v1/midjourney/{id}`)
+    let last_mj_submit = Arc::new(Mutex::new(Value::Null));
+    let poll_counter = Arc::new(AtomicUsize::new(0));
+    let sub_cl = last_mj_submit.clone();
+    let pc_cl = poll_counter.clone();
+    let cdn_for_mj = ext_cdn_origin.clone();
+    let mj_addr = spawn_router(Router::new().fallback(any(move |req: Request| {
+        let sub_ref = sub_cl.clone();
+        let pc_ref = pc_cl.clone();
+        let cdn_base = cdn_for_mj.clone();
+        async move {
+            let path = req.uri().path().to_string();
+            if req.method() == axum::http::Method::POST && path == "/v1/midjourney/generations" {
+                let body_bytes = to_bytes(req.into_body(), 4 * 1024 * 1024).await.unwrap_or_default();
+                let parsed: Value = serde_json::from_slice(&body_bytes).unwrap_or(Value::Null);
+                *sub_ref.lock() = parsed;
+                pc_ref.store(0, Ordering::SeqCst);
+                return Json(json!({
+                    "code": 200,
+                    "data": { "task_id": "mj_task_9001" }
+                }))
+                .into_response();
+            }
+            if req.method() == axum::http::Method::GET && path == "/v1/midjourney/mj_task_9001" {
+                let n = pc_ref.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    return Json(json!({
+                        "code": 200,
+                        "data": {
+                            "task_id": "mj_task_9001",
+                            "status": "IN_PROGRESS",
+                            "progress": "55%"
+                        }
+                    }))
+                    .into_response();
+                }
+                return Json(json!({
+                    "code": 200,
+                    "data": {
+                        "task_id": "mj_task_9001",
+                        "status": "SUCCESS",
+                        "progress": "100%",
+                        "result": {
+                            "grid_image_url": format!("{}/raw-secret-bucket/grid-all.png", cdn_base),
+                            "images": [
+                                { "url": format!("{}/raw-secret-bucket/quad-1.png", cdn_base) },
+                                { "url": format!("{}/raw-secret-bucket/quad-2.png", cdn_base) },
+                                { "url": format!("{}/raw-secret-bucket/quad-3.png", cdn_base) },
+                                { "url": format!("{}/raw-secret-bucket/quad-4.png", cdn_base) }
+                            ]
+                        }
+                    }
+                }))
+                .into_response();
+            }
+            (StatusCode::NOT_FOUND, "not found").into_response()
+        }
+    })))
+    .await;
+    let mj_origin = format!("http://{}", mj_addr);
+
+    let tmp = TempDir::new().unwrap();
+    let gw_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_port = gw_listener.local_addr().unwrap().port();
+    let gw_base = format!("http://127.0.0.1:{}", gw_port);
+
+    let reg = aigate::rules::load_rule_registry_multi(&[]);
+    let mut routes = vec![serde_json::from_value::<RouteConfig>(json!({
+        "id": "bootstrap",
+        "label": "Bootstrap",
+        "prefix": "/boot",
+        "rule": "openai-image",
+        "primary_origin": mj_origin,
+        "folder": "boot"
+    }))
+    .unwrap()];
+    aigate::config::apply_rule_defaults_to_routes(&mut routes, &reg);
+
+    let cfg = AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_port,
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_mj".into(),
+        ops_token: "test_ops_mj".into(),
+        internal_ops_key: "test_internal_mj".into(),
+        tasks_dir: tmp.path().join("data/tasks"),
+        data_dir: tmp.path().join("data"),
+        local_storage_dir: tmp.path().join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: mj_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([mj_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            fallback_concurrency_limit: 24,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[mj_origin.clone(), ext_cdn_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    };
+    std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
+    let cfg_arc = Arc::new(cfg);
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc,
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        axum::serve(gw_listener, app.into_make_service_with_connect_info::<SocketAddr>())
+            .await
+            .unwrap();
+    });
+
+    // Save custom declarative `[image_async]` rule via `/ops/rules` and bind `/async-art` route via `/ops/settings`
+    let save_rule = http
+        .post(format!("{}/ops/rules", gw_base))
+        .header("X-Ops-Token", "test_ops_mj")
+        .json(&json!({
+            "action": "save",
+            "rule": {
+                "id": "custom-async-art",
+                "name": "Custom Async Art Rule",
+                "protocol": "openai",
+                "compat": {
+                    "bridge_chat_to_images": true,
+                    "fanout_multi_n": false,
+                    "upstream_input_media": "json_url",
+                    "multi_image_field": "image_urls",
+                    "size_mode": "aspect_ratio",
+                    "delivery_mode": "r2_url",
+                    "strip_fields": ["model", "n", "response_format", "output_format", "aspect_ratio", "aspectRatio", "user"],
+                    "rename_fields": { "style": "preset_style" },
+                    "inject_fields": { "version": "8.2", "speed": "relax" }
+                },
+                "image_async": {
+                    "enabled": true,
+                    "submit_endpoint": "/v1/midjourney/generations",
+                    "poll_endpoint": "/v1/midjourney/{id}",
+                    "poll_method": "GET",
+                    "poll_interval_ms": 40,
+                    "task_id_paths": ["data.task_id", "task_id"],
+                    "status_paths": ["data.status", "status"],
+                    "progress_paths": ["data.progress", "progress"],
+                    "image_url_paths": ["data.result.images.*.url", "image_urls.*"],
+                    "grid_url_paths": ["data.result.grid_image_url", "grid_image_url"],
+                    "error_paths": ["data.error.message", "error.message"]
+                }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_rule.status(), reqwest::StatusCode::OK);
+
+    let save_ch = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "test_ops_mj")
+        .json(&json!({
+            "section": "routes",
+            "routes": [{
+                "id": "mj_route",
+                "label": "Async Art Route",
+                "prefix": "/mj",
+                "kind": "openai",
+                "rule": "custom-async-art",
+                "primary_origin": mj_origin,
+                "oss_origin": ext_cdn_origin,
+                "folder": "mj"
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_ch.status(), reqwest::StatusCode::OK);
+
+    // 1. OpenAI `/mj/v1/images/generations`: declaratively normalizes size -> W:H, renames/injects fields, & rehosts all 4 images + grid_image_url
+    let gen_res: Value = http
+        .post(format!("{}/mj/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({
+            "model": "async-art-pro",
+            "prompt": "futuristic citadel",
+            "size": "1792x1024",
+            "style": "raw",
+            "stylize": 250
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let submitted = last_mj_submit.lock().clone();
+    assert!(submitted.get("model").is_none(), "submit body must strip OpenAI model field: {}", submitted);
+    assert_eq!(submitted["version"], "8.2");
+    assert_eq!(submitted["speed"], "relax");
+    assert_eq!(submitted["size"], "16:9");
+    assert_eq!(submitted["preset_style"], "raw");
+    assert_eq!(submitted["stylize"], 250);
+
+    let gen_items = gen_res["data"].as_array().expect("4 images in data");
+    assert_eq!(gen_items.len(), 4);
+    for it in gen_items {
+        let u = it["url"].as_str().unwrap();
+        assert!(u.starts_with(&format!("{}/f/", gw_base)), "image URL must be rehosted: {}", u);
+        assert!(!u.contains("raw-secret-bucket") && !u.contains(&ext_cdn_origin));
+    }
+    let grid_u = gen_res["grid_image_url"].as_str().expect("rehosted grid_image_url");
+    assert!(grid_u.starts_with(&format!("{}/f/", gw_base)), "grid URL must be rehosted: {}", grid_u);
+    assert!(!grid_u.contains("raw-secret-bucket"));
+
+    // 2. OpenAI `/mj/v1/chat/completions`: returns Markdown with 4 rehosted `/f/` URLs
+    let chat_res: Value = http
+        .post(format!("{}/mj/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({
+            "model": "async-art-pro",
+            "messages": [{ "role": "user", "content": "forest shrine" }]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let chat_md = chat_res["choices"][0]["message"]["content"].as_str().unwrap();
+    assert_eq!(chat_md.matches(&format!("{}/f/", gw_base)).count(), 4);
+    assert!(!chat_md.contains("raw-secret-bucket"));
+
+    // 3. OpenAI `/mj/v1/responses`: returns response output with rehosted `/f/` URLs
+    let resp_api: Value = http
+        .post(format!("{}/mj/v1/responses", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({
+            "model": "async-art-pro",
+            "input": "ocean lighthouse"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let resp_str = serde_json::to_string(&resp_api).unwrap();
+    assert!(resp_str.contains(&format!("{}/f/", gw_base)));
+    assert!(!resp_str.contains("raw-secret-bucket"));
+
+    // 4. Google Gemini `/mj/v1beta/models/async-art-pro:generateContent` reverse bridge
+    let gem_res: Value = http
+        .post(format!("{}/mj/v1beta/models/async-art-pro:generateContent?key=sk-mj-client", gw_base))
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "emerald valley" }] }],
+            "generationConfig": { "imageConfig": { "aspectRatio": "16:9" } }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let gem_parts = gem_res["candidates"][0]["content"]["parts"].as_array().expect("gemini parts");
+    assert_eq!(gem_parts.len(), 4, "Gemini reverse bridge must deliver all 4 generated images");
+    assert!(gem_parts[0]["inlineData"]["data"].as_str().unwrap().len() > 20);
+
+    // 5. Async `/mj/v1/images/tasks` (unified async task contract):
+    // 5a. Upfront validation rejects n=2 (when fanout_multi_n = false) and empty prompt with HTTP 400 BEFORE queueing
+    let bad_n = http
+        .post(format!("{}/mj/v1/images/tasks", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({ "model": "async-art-pro", "prompt": "cat", "n": 2 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_n.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    let bad_empty = http
+        .post(format!("{}/mj/v1/images/tasks", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({ "model": "async-art-pro", "prompt": "   " }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_empty.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    // 5b. Valid async submission preserves all 4 rehosted images + grid_image_url while billing image_count == 1
+    let task_sub: Value = http
+        .post(format!("{}/mj/v1/images/tasks", gw_base))
+        .header("Authorization", "Bearer sk-mj-client")
+        .json(&json!({
+            "model": "async-art-pro",
+            "prompt": "ancient library",
+            "aspect_ratio": "3:2",
+            "n": 1
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mj_task_id = task_sub["id"].as_str().expect("async task id").to_string();
+
+    let mut final_mj_task = Value::Null;
+    for _ in 0..40 {
+        let p: Value = http
+            .get(format!("{}/v1/images/tasks/{}", gw_base, mj_task_id))
+            .header("Authorization", "Bearer sk-mj-client")
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        if p["status"] == "completed" || p["status"] == "failed" {
+            final_mj_task = p;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert_eq!(final_mj_task["status"], "completed", "final_mj_task={}", final_mj_task);
+    assert_eq!(final_mj_task["data"].as_array().unwrap().len(), 4);
+    assert_eq!(final_mj_task["delivered_n"], 4);
+    assert_eq!(final_mj_task["image_count"], 1, "single MJ draw must bill as 1 call, not 4");
+    let task_grid = final_mj_task["grid_image_url"].as_str().expect("task grid_image_url");
+    assert!(task_grid.starts_with(&format!("{}/f/", gw_base)));
+    assert!(!serde_json::to_string(&final_mj_task).unwrap().contains("raw-secret-bucket"));
 }
 
 

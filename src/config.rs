@@ -95,6 +95,12 @@ pub struct FallbackChainStep {
     pub model_map: HashMap<String, String>,
     #[serde(default)]
     pub retry_status: Vec<u16>,
+    #[serde(default)]
+    pub abort_status: Vec<u16>,
+    #[serde(default)]
+    pub retry_keywords: Vec<String>,
+    #[serde(default)]
+    pub abort_keywords: Vec<String>,
     #[serde(default = "default_true_bool")]
     pub self_pool_semantics: bool,
     #[serde(default = "default_true_bool")]
@@ -112,6 +118,9 @@ impl Default for FallbackChainStep {
             models: Vec::new(),
             model_map: HashMap::new(),
             retry_status: Vec::new(),
+            abort_status: Vec::new(),
+            retry_keywords: Vec::new(),
+            abort_keywords: Vec::new(),
             self_pool_semantics: true,
             enabled: true,
         }
@@ -165,13 +174,72 @@ impl FallbackChainStep {
     }
 
     pub fn allows_trigger_status(&self, status_code: Option<u16>) -> bool {
-        if self.retry_status.is_empty() {
-            return true;
+        self.allows_trigger(status_code, "")
+    }
+
+    /// Evaluates per-step custom status & keyword trigger overrides (`abort_keywords` -> `retry_keywords` -> `abort_status` -> `retry_status`).
+    pub fn allows_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
+        let lower_reason = if !reason_text.trim().is_empty()
+            && (!self.abort_keywords.is_empty() || !self.retry_keywords.is_empty())
+        {
+            reason_text.to_lowercase()
+        } else {
+            String::new()
+        };
+
+        if !self.abort_keywords.is_empty() && !lower_reason.is_empty() {
+            for kw in &self.abort_keywords {
+                let k = kw.trim().to_lowercase();
+                if !k.is_empty() && lower_reason.contains(&k) {
+                    return false;
+                }
+            }
         }
-        match status_code {
-            Some(code) => self.retry_status.contains(&code),
-            None => true,
+
+        if !self.retry_keywords.is_empty() && !lower_reason.is_empty() {
+            for kw in &self.retry_keywords {
+                let k = kw.trim().to_lowercase();
+                if !k.is_empty() && lower_reason.contains(&k) {
+                    return true;
+                }
+            }
         }
+
+        if let Some(code) = status_code {
+            if self.abort_status.contains(&code) {
+                return false;
+            }
+            if !self.retry_status.is_empty() {
+                return self.retry_status.contains(&code);
+            }
+        }
+        true
+    }
+
+    /// Returns `true` when this step explicitly opts into retrying `(status_code, reason_text)` via a custom
+    /// `retry_keywords` or `retry_status` override even if the route's base `FailoverRule` did not include it.
+    pub fn explicitly_matches_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
+        if !self.enabled || self.is_empty_target() {
+            return false;
+        }
+        if !self.allows_trigger(status_code, reason_text) {
+            return false;
+        }
+        if !self.retry_keywords.is_empty() && !reason_text.trim().is_empty() {
+            let low = reason_text.to_lowercase();
+            if self.retry_keywords.iter().any(|kw| {
+                let k = kw.trim().to_lowercase();
+                !k.is_empty() && low.contains(&k)
+            }) {
+                return true;
+            }
+        }
+        if let Some(code) = status_code {
+            if !self.retry_status.is_empty() && self.retry_status.contains(&code) {
+                return true;
+            }
+        }
+        false
     }
 
     pub fn resolve_mapped_model(&self, model_name: &str) -> Option<String> {
@@ -1152,6 +1220,7 @@ pub fn detect_upstream_ops_fault(status: u16, raw_text: &str) -> Option<Upstream
 pub struct UpstreamScrubber {
     url_patterns: Vec<Regex>,
     word_patterns: Vec<Regex>,
+    extra_keywords: Vec<String>,
     replacement_slug: String,
 }
 
@@ -1202,6 +1271,7 @@ impl UpstreamScrubber {
         Self {
             url_patterns,
             word_patterns,
+            extra_keywords: extra_keywords.to_vec(),
             replacement_slug: if replacement_slug.trim().is_empty() {
                 "aigate".to_string()
             } else {
@@ -1362,6 +1432,51 @@ fn env_usize(keys: &[&str], default: usize) -> usize {
 
 fn trim_slash(s: &str) -> String {
     s.trim().trim_end_matches('/').to_string()
+}
+
+fn collect_route_and_disk_pool_origins(
+    data_dir: &Path,
+    routes: &[RouteConfig],
+    allowed: &mut HashSet<String>,
+    scrub_list: &mut Vec<String>,
+) {
+    for r in routes {
+        for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
+            let clean = trim_slash(orig);
+            if !clean.is_empty() {
+                allowed.insert(clean.clone());
+                scrub_list.push(clean);
+            }
+        }
+        for step in &r.fallback_chain {
+            let clean = trim_slash(&step.origin);
+            if !clean.is_empty() {
+                allowed.insert(clean.clone());
+                scrub_list.push(clean);
+            }
+        }
+    }
+    for candidate in [
+        data_dir.join("ops-pools-config.json"),
+        data_dir.join("ops-pools-config-v44.json"),
+    ] {
+        if candidate.exists() {
+            if let Ok(raw) = fs::read_to_string(&candidate) {
+                if let Ok(parsed) = serde_json::from_str::<Vec<PoolConfigEntry>>(&raw) {
+                    for p in parsed {
+                        for orig in [p.origin.clone(), p.effective_relay_origin()] {
+                            let clean = trim_slash(&orig);
+                            if !clean.is_empty() {
+                                allowed.insert(clean.clone());
+                                scrub_list.push(clean);
+                            }
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
 }
 
 pub fn resolve_effective_storage(
@@ -1747,15 +1862,7 @@ impl AppConfig {
 
         let mut allowed_origins = HashSet::new();
         let mut all_origins_for_scrub = Vec::new();
-        for r in &routes {
-            for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-                let clean = trim_slash(orig);
-                if !clean.is_empty() {
-                    allowed_origins.insert(clean.clone());
-                    all_origins_for_scrub.push(clean);
-                }
-            }
-        }
+        collect_route_and_disk_pool_origins(&data_dir, &routes, &mut allowed_origins, &mut all_origins_for_scrub);
         for p in &toml_cfg.pools {
             for orig in [p.origin.clone(), p.effective_relay_origin()] {
                 let clean = trim_slash(&orig);
@@ -1799,15 +1906,7 @@ impl AppConfig {
                 ov_routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
                 materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut ov_routes, &mut rule_registry);
                 apply_rule_defaults_to_routes(&mut ov_routes, &rule_registry);
-                for r in &ov_routes {
-                    for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-                        let clean = trim_slash(orig);
-                        if !clean.is_empty() {
-                            allowed_origins.insert(clean.clone());
-                            all_origins_for_scrub.push(clean);
-                        }
-                    }
-                }
+                collect_route_and_disk_pool_origins(&data_dir, &ov_routes, &mut allowed_origins, &mut all_origins_for_scrub);
                 routes = ov_routes;
             }
         }
@@ -2135,15 +2234,7 @@ impl AppConfig {
 
         let mut allowed_origins = HashSet::new();
         let mut all_origins_for_scrub = Vec::new();
-        for r in &routes {
-            for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-                let clean = trim_slash(orig);
-                if !clean.is_empty() {
-                    allowed_origins.insert(clean.clone());
-                    all_origins_for_scrub.push(clean);
-                }
-            }
-        }
+        collect_route_and_disk_pool_origins(&self.data_dir, &routes, &mut allowed_origins, &mut all_origins_for_scrub);
         for p in &toml_cfg.pools {
             for orig in [p.origin.clone(), p.effective_relay_origin()] {
                 let clean = trim_slash(&orig);
@@ -2229,15 +2320,7 @@ impl AppConfig {
                 ov_routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
                 materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut ov_routes, &mut rule_registry);
                 apply_rule_defaults_to_routes(&mut ov_routes, &rule_registry);
-                for r in &ov_routes {
-                    for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-                        let clean = trim_slash(orig);
-                        if !clean.is_empty() {
-                            allowed_origins.insert(clean.clone());
-                            all_origins_for_scrub.push(clean);
-                        }
-                    }
-                }
+                collect_route_and_disk_pool_origins(&self.data_dir, &ov_routes, &mut allowed_origins, &mut all_origins_for_scrub);
                 routes = ov_routes;
             }
         }
@@ -2480,6 +2563,7 @@ impl AppConfig {
                 protocol: "openai".into(),
                 builtin: false,
                 compat: Default::default(),
+                image_async: Default::default(),
                 video_async: Default::default(),
                 failover: Default::default(),
             })
@@ -2823,8 +2907,9 @@ impl AppConfig {
                 "openai-image" => 0,
                 "gemini-dual" => 1,
                 "video-standard" => 2,
-                "openai-standard" => 3,
-                "gemini-standard" => 4,
+                "gemini-video" => 3,
+                "openai-standard" => 4,
+                "gemini-standard" => 5,
                 _ => 20,
             }
         };
@@ -2857,6 +2942,7 @@ impl AppConfig {
             "gemini_standard" | "gemini-standard" => "gemini_standard".into(),
             "openai_standard" | "openai-standard" => "openai_standard".into(),
             "openai_video" | "openai-video" | "video" => "openai_video".into(),
+            "gemini_video" | "gemini-video" => "gemini_video".into(),
             _ => "openai".into(),
         };
         rule.builtin = false;
@@ -2916,7 +3002,7 @@ impl AppConfig {
                 allowed_upstream_origins: cur.allowed_upstream_origins.clone(),
                 scrubber: UpstreamScrubber::new(
                     &cur.allowed_upstream_origins.iter().cloned().collect::<Vec<_>>(),
-                    &[],
+                    &self.scrubber.extra_keywords,
                     &self.brand_slug,
                 ),
                 dedicated_site_origin: cur.dedicated_site_origin.clone(),
@@ -2958,7 +3044,7 @@ impl AppConfig {
                 rule_registry: load_rule_registry_multi(&[Path::new("./rules"), data_rules_dir.as_path()]),
                 toml_pools: Vec::new(),
                 allowed_upstream_origins: self.allowed_upstream_origins.clone(),
-                scrubber: UpstreamScrubber::new(&[], &[], &self.brand_slug),
+                scrubber: UpstreamScrubber::new(&[], &self.scrubber.extra_keywords, &self.brand_slug),
                 dedicated_site_origin: self.dedicated_site_origin.clone(),
                 dedicated_site_ops_key: self.dedicated_site_ops_key.clone(),
                 dedicated_site_access_token: String::new(),
@@ -2986,16 +3072,8 @@ impl AppConfig {
 
         let mut allowed = cur.allowed_upstream_origins.clone();
         let mut scrub_list: Vec<String> = allowed.iter().cloned().collect();
-        for r in &next_routes {
-            for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-                let clean = trim_slash(orig);
-                if !clean.is_empty() {
-                    allowed.insert(clean.clone());
-                    scrub_list.push(clean);
-                }
-            }
-        }
-        let next_scrubber = UpstreamScrubber::new(&scrub_list, &[], &self.brand_slug);
+        collect_route_and_disk_pool_origins(&self.data_dir, &next_routes, &mut allowed, &mut scrub_list);
+        let next_scrubber = UpstreamScrubber::new(&scrub_list, &self.scrubber.extra_keywords, &self.brand_slug);
         let base_ttl = env_usize(&["LOCAL_MEDIA_TTL_HOURS"], 48) as u64;
         let base_max_mb = env_usize(&["MAX_VIDEO_INGEST_MB"], 300).clamp(16, 1024) as u64;
         let (eff_r2, eff_pub_img, eff_pub_media, eff_ttl_hours, eff_max_video_bytes) = resolve_effective_storage(

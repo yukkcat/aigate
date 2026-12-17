@@ -47,7 +47,8 @@ fn tier_from_min_pixels(min_pixels: u64) -> &'static str {
 
 pub fn is_upstream_safety_block(body: &str) -> bool {
     let low = body.to_ascii_lowercase();
-    low.contains("image_prohibited_content")
+    low.contains("prompt or image unsafe")
+        || low.contains("image_prohibited_content")
         || low.contains("prohibited_content")
         || low.contains("image_safety")
         || low.contains("image_other")
@@ -60,6 +61,66 @@ pub fn is_upstream_safety_block(body: &str) -> bool {
         || low.contains("content policy violation")
         || low.contains("safety_violation")
         || low.contains("recitation")
+}
+
+fn extract_gemini_prompt_feedback_block_reason(data: &Value) -> Option<String> {
+    let reason = data
+        .pointer("/promptFeedback/blockReason")
+        .or_else(|| data.pointer("/prompt_feedback/block_reason"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("BLOCK_REASON_UNSPECIFIED"))?;
+    Some(reason.to_string())
+}
+
+fn is_gemini_text_only_safety_refusal(data: &Value) -> bool {
+    let Some(parts) = data.pointer("/candidates/0/content/parts").and_then(|v| v.as_array()) else {
+        return false;
+    };
+    let mut combined = String::new();
+    for p in parts {
+        if is_gemini_thought_part(p) {
+            continue;
+        }
+        if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+            if !t.trim().is_empty() {
+                if !combined.is_empty() {
+                    combined.push('\n');
+                }
+                combined.push_str(t.trim());
+            }
+        }
+    }
+    if combined.is_empty() {
+        return false;
+    }
+    if is_upstream_safety_block(&combined) {
+        return true;
+    }
+    let low = combined.to_ascii_lowercase();
+    let has_refusal_verb = low.contains("cannot generate")
+        || low.contains("can't generate")
+        || low.contains("unable to generate")
+        || low.contains("cannot create")
+        || low.contains("can't create")
+        || combined.contains("无法生成")
+        || combined.contains("不能生成")
+        || combined.contains("抱歉，我无法");
+    let has_policy_reason = low.contains("policy")
+        || low.contains("policies")
+        || low.contains("guideline")
+        || low.contains("safety")
+        || low.contains("unsafe")
+        || low.contains("explicit")
+        || low.contains("nudity")
+        || low.contains("harmful")
+        || low.contains("prohibited")
+        || combined.contains("政策")
+        || combined.contains("安全")
+        || combined.contains("色情")
+        || combined.contains("裸露")
+        || combined.contains("违规");
+    has_refusal_verb && has_policy_reason
 }
 
 pub fn normalize_banana_model_typo(model: &str) -> String {
@@ -176,9 +237,14 @@ fn extract_banana_model_hint(sub_path: &str, payload: Option<&Value>, form_field
         }
     }
     if let Some(p) = payload {
-        if let Some(m) = p.get("model").and_then(|v| v.as_str()) {
-            if !m.trim().is_empty() {
-                return normalize_banana_model_typo(m);
+        if let Some(m) = p
+            .get("model")
+            .or_else(|| p.get("agent"))
+            .and_then(|v| v.as_str())
+        {
+            let clean = m.trim().strip_prefix("models/").unwrap_or(m.trim());
+            if !clean.is_empty() {
+                return normalize_banana_model_typo(clean);
             }
         }
     }
@@ -746,6 +812,7 @@ async fn run_gemini_images_bridge(
     size_detect_enabled: bool,
     size_intercept_enabled: bool,
     allow_batch_fanout: bool,
+    failover_rule: &crate::rules::FailoverRule,
     relay_start_ms: i64,
 ) -> BridgeCallOutcome {
     let max_batch_n = state.cfg.active_max_image_batch_n();
@@ -905,6 +972,8 @@ async fn run_gemini_images_bridge(
         let u = target_url.clone();
         let k = api_key.to_string();
         let b = body_bytes.clone();
+        let fb_rule = failover_rule.clone();
+        let m_hint_s = model_hint.to_string();
         let max_attempts = if count > 1 { 2usize } else { 1usize };
         async move {
             let mut last_fail: Option<(u16, String)> = None;
@@ -968,13 +1037,14 @@ async fn run_gemini_images_bridge(
                 }
                 let txt = resp.text().await.unwrap_or_default();
                 if !(200..300).contains(&code) {
-                    if matches!(code, 400 | 403 | 422 | 500 | 502) && is_upstream_safety_block(&txt) {
+                    if matches!(code, 400 | 403 | 422 | 500 | 502 | 503) && is_upstream_safety_block(&txt) {
                         up_guard.finish(451, false, "");
                         return SingleRes::Safety451;
                     }
                     up_guard.finish(code, code == 504, &txt);
+                    let can_retry = fb_rule.should_retry_on_error(code, &txt, &m_hint_s);
                     last_fail = Some((code, txt));
-                    if attempt + 1 < max_attempts && matches!(code, 429 | 500 | 502 | 503 | 504) {
+                    if attempt + 1 < max_attempts && can_retry {
                         continue;
                     }
                     break;
@@ -982,7 +1052,7 @@ async fn run_gemini_images_bridge(
                 let Ok(data) = serde_json::from_str::<Value>(&txt) else {
                     up_guard.finish(502, false, "Invalid upstream JSON");
                     last_fail = Some((502, "Invalid upstream JSON".into()));
-                    if attempt + 1 < max_attempts {
+                    if attempt + 1 < max_attempts && fb_rule.should_retry_on_error(502, "Invalid upstream JSON", &m_hint_s) {
                         continue;
                     }
                     break;
@@ -993,11 +1063,16 @@ async fn run_gemini_images_bridge(
                         return SingleRes::Safety451;
                     }
                     up_guard.finish(emb_st, emb_st == 504, &emb_msg);
+                    let can_retry = fb_rule.should_retry_on_error(emb_st, &emb_msg, &m_hint_s);
                     last_fail = Some((emb_st, emb_msg));
-                    if attempt + 1 < max_attempts && matches!(emb_st, 429 | 500 | 502 | 503 | 504) {
+                    if attempt + 1 < max_attempts && can_retry {
                         continue;
                     }
                     break;
+                }
+                if extract_gemini_prompt_feedback_block_reason(&data).is_some() {
+                    up_guard.finish(451, false, "");
+                    return SingleRes::Safety451;
                 }
                 let finish = data
                     .pointer("/candidates/0/finishReason")
@@ -1076,8 +1151,13 @@ async fn run_gemini_images_bridge(
                 }
 
                 if extracted.is_empty() {
+                    if is_gemini_text_only_safety_refusal(&data) {
+                        return SingleRes::Safety451;
+                    }
                     last_fail = Some((502, "Upstream returned 200 without generated image".into()));
-                    if attempt + 1 < max_attempts {
+                    if attempt + 1 < max_attempts
+                        && fb_rule.should_retry_on_error(502, "Upstream returned 200 without generated image", &m_hint_s)
+                    {
                         continue;
                     }
                     break;
@@ -2016,9 +2096,15 @@ async fn handle_banana_relay_inner(
         return json_error(StatusCode::UNAUTHORIZED, "Missing API key header", "authentication_error");
     }
 
+    let mut active_pool_id = headers
+        .get("x-aigate-fb-pool-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let mut primary_pool_key_override: Option<String> = None;
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some((_, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
+        if let Some((pid, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
+            active_pool_id = pid;
             route_cfg.primary_origin = p_orig;
             if !p_key.is_empty() {
                 primary_pool_key_override = Some(p_key);
@@ -2047,6 +2133,11 @@ async fn handle_banana_relay_inner(
     let is_images_endpoint = sub_low.contains("/images/");
     let is_chat_endpoint = sub_low.contains("/chat/completions");
     let is_responses_endpoint = sub_low.contains("/responses");
+    let is_interactions_endpoint = sub_low == "/v1beta/interactions"
+        || sub_low.starts_with("/v1beta/interactions/")
+        || sub_low == "/v1/interactions"
+        || sub_low.starts_with("/v1/interactions/");
+    let is_gemini_wire_endpoint = is_gemini_endpoint || is_interactions_endpoint;
     let is_video_or_op_endpoint = sub_low.contains("/videos")
         || sub_low.contains("/video/")
         || sub_low.contains("/operations/")
@@ -2065,69 +2156,30 @@ async fn handle_banana_relay_inner(
 
     // Gemini File API Passthrough (/upload/v1beta/files & /v1beta/files/*)
     if is_gemini_files {
-        tracker.set_model("gemini-files");
-        let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
-        let mut rb = state.http.request(req_method, format!("{}{}{}", upstream_origin, sub_path, query));
-        if !auth.is_empty() {
-            rb = rb.header("Authorization", &auth);
-        }
-        if !goog_key.is_empty() {
-            rb = rb.header("x-goog-api-key", &goog_key);
-        }
-        if let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
-            rb = rb.header("Content-Type", ct);
-        }
-        for (hk, hv) in &headers {
-            if hk.as_str().starts_with("x-goog-upload-") {
-                if let Ok(vs) = hv.to_str() {
-                    rb = rb.header(hk.as_str(), vs);
-                }
-            }
-        }
-        if method != Method::GET && method != Method::HEAD && method != Method::DELETE {
-            rb = rb.body(raw_bytes);
-        }
-        let file_resp = match rb.send().await {
-            Ok(r) => r,
-            Err(e) => {
-                let code = if is_reqwest_timeout(&e) {
-                    StatusCode::GATEWAY_TIMEOUT
-                } else {
-                    StatusCode::BAD_GATEWAY
-                };
-                return json_error(code, "Upstream file upload connection error", "api_error");
-            }
-        };
-        let st = StatusCode::from_u16(file_resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-        let mut builder = Response::builder().status(st);
-        if let Some(ct) = file_resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
-            builder = builder.header(header::CONTENT_TYPE, ct);
-        }
-        for (hk, hv) in file_resp.headers() {
-            let lk = hk.as_str().to_ascii_lowercase();
-            if lk.starts_with("x-goog-upload-") {
-                if let Ok(vs) = hv.to_str() {
-                    if lk == "x-goog-upload-url" && vs.starts_with(&format!("{}/", upstream_origin)) {
-                        let rewritten = format!("{}{}{}", public_origin, route_cfg.prefix, &vs[upstream_origin.len()..]);
-                        builder = builder.header(hk.as_str(), rewritten);
-                    } else {
-                        builder = builder.header(hk.as_str(), vs);
-                    }
-                }
-            }
-        }
-        if !st.is_success() {
-            let err_txt = file_resp.text().await.unwrap_or_default();
-            let scrubbed = state.cfg.scrub_text(&err_txt, Some(&upstream_origin));
-            return builder.body(Body::from(scrubbed)).unwrap();
-        }
-        return builder.body(Body::from_stream(file_resp.bytes_stream())).unwrap();
+        return crate::relay::video_adapter::handle_gemini_files_passthrough(
+            state,
+            &method,
+            &headers,
+            raw_bytes,
+            &route_cfg,
+            sub_path,
+            query,
+            &upstream_origin,
+            &auth,
+            &goog_key,
+            &auth,
+            &public_origin,
+            tracker,
+        )
+        .await;
     }
 
     let route_rule = state.cfg.resolve_route_rule(&route_cfg);
     if route_rule.compat.gemini_extended_config {
         route_cfg.is_self_pool = true;
     }
+    let is_gemini_standard = route_rule.protocol.eq_ignore_ascii_case("gemini_standard")
+        || route_rule.protocol.eq_ignore_ascii_case("gemini-standard");
     let mut model_map = crate::relay::build_effective_model_map(
         &route_rule.compat.model_map,
         &route_cfg.model_map,
@@ -2151,7 +2203,166 @@ async fn handle_banana_relay_inner(
 
     let initial_is_self_pool = route_cfg.is_self_pool;
     let caller_orig_key = extract_bearer_or_key(&auth, &goog_key, &query_key);
+    let caller_bearer_norm = if caller_orig_key.is_empty() {
+        auth.clone()
+    } else {
+        format!("Bearer {}", caller_orig_key)
+    };
+    let primary_bearer_norm = if !eff_auth.is_empty() {
+        eff_auth.clone()
+    } else if !eff_goog_key.is_empty() {
+        format!("Bearer {}", eff_goog_key)
+    } else {
+        caller_bearer_norm.clone()
+    };
 
+    // Dual-protocol OpenAI `/v1/videos` -> Gemini `:predictLongRunning` bridge on `gemini-dual` routes
+    if !is_gemini_standard && !is_internal_fallback {
+        if let Some(vid_action) = crate::relay::video_adapter::match_video_adapter_action(&method, sub_path) {
+            return crate::relay::video_adapter::handle_video_async_adapter(
+                state,
+                vid_action,
+                &headers,
+                &method,
+                raw_bytes,
+                &route_cfg,
+                &route_rule,
+                &upstream_origin,
+                &primary_bearer_norm,
+                &active_pool_id,
+                &caller_bearer_norm,
+                &caller_orig_key,
+                &public_origin,
+                model_map.as_ref(),
+                true,
+                site,
+                tracker,
+            )
+            .await;
+        }
+    }
+
+    // Sticky pool binding & bridged `vid_<uuid>` lookup for Gemini `/v1beta/operations/{id}` polls
+    let mut pinned_op_sub_path: Option<String> = None;
+    if let Some(gem_op) = crate::relay::video_adapter::match_gemini_video_action(&method, sub_path) {
+        if let crate::relay::video_adapter::GeminiVideoAction::Poll {
+            ref api_ver,
+            ref op_id,
+            ..
+        } = gem_op
+        {
+            if crate::tasks::TaskStore::is_video_task_id(op_id) {
+                return crate::relay::video_adapter::handle_gemini_video_endpoint(
+                    state,
+                    gem_op,
+                    &headers,
+                    raw_bytes,
+                    &route_cfg,
+                    &route_rule,
+                    &upstream_origin,
+                    &primary_bearer_norm,
+                    &active_pool_id,
+                    &caller_bearer_norm,
+                    &caller_orig_key,
+                    &public_origin,
+                    model_map.as_ref(),
+                    site,
+                    tracker,
+                )
+                .await;
+            }
+            if !headers.contains_key("x-upstream-origin") {
+                if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, op_id).await {
+                    if !binding.upstream_origin.trim().is_empty() {
+                        upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
+                        route_cfg.primary_origin = upstream_origin.clone();
+                        route_cfg.is_self_pool = binding.self_pool_semantics;
+                        route_cfg.enable_fallback = false;
+                        route_cfg.enable_reverse_fallback = false;
+                        active_pool_id = binding.pool_id.clone();
+                        let (bound_br, bound_rk) = crate::relay::video_adapter::resolve_bound_upstream_auth(
+                            state,
+                            &route_cfg,
+                            &binding,
+                            &caller_bearer_norm,
+                        );
+                        if !bound_rk.is_empty() {
+                            eff_auth = bound_br;
+                            eff_goog_key = bound_rk;
+                            if eff_query.contains("key=") {
+                                eff_query = strip_query_key(&eff_query);
+                            }
+                        }
+                        if !binding.upstream_op_name.trim().is_empty() {
+                            let up_op = binding.upstream_op_name.trim().trim_start_matches('/');
+                            let p = if up_op.starts_with("v1beta/") || up_op.starts_with("v1alpha/") {
+                                format!("/{}", up_op)
+                            } else {
+                                format!("/{}/{}", api_ver, up_op)
+                            };
+                            pinned_op_sub_path = Some(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Sticky pool binding for Google Interactions API (`/v1beta/interactions/{id}`, `/cancel`, `previous_interaction_id`)
+    if is_interactions_endpoint && !headers.contains_key("x-upstream-origin") {
+        let path_int_id = sub_path
+            .strip_prefix("/v1beta/interactions/")
+            .or_else(|| sub_path.strip_prefix("/v1/interactions/"))
+            .map(|rest| rest.split('/').next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty());
+        let body_prev_id = if path_int_id.is_none()
+            && method == Method::POST
+            && headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("application/json")
+        {
+            serde_json::from_slice::<Value>(&raw_bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("previous_interaction_id")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if let Some(lookup_id) = path_int_id.or(body_prev_id) {
+            if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, &lookup_id).await {
+                if !binding.upstream_origin.trim().is_empty() {
+                    upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
+                    route_cfg.primary_origin = upstream_origin.clone();
+                    route_cfg.is_self_pool = binding.self_pool_semantics;
+                    route_cfg.enable_fallback = false;
+                    route_cfg.enable_reverse_fallback = false;
+                    active_pool_id = binding.pool_id.clone();
+                    let (bound_br, bound_rk) = crate::relay::video_adapter::resolve_bound_upstream_auth(
+                        state,
+                        &route_cfg,
+                        &binding,
+                        &caller_bearer_norm,
+                    );
+                    if !bound_rk.is_empty() {
+                        eff_auth = bound_br;
+                        eff_goog_key = bound_rk;
+                        if eff_query.contains("key=") {
+                            eff_query = strip_query_key(&eff_query);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let active_pool_cell = parking_lot::Mutex::new(active_pool_id);
     let mut switch_to_self_pool = |m_hint: &str,
                                    rc: &mut RouteConfig,
                                    up: &mut String,
@@ -2169,6 +2380,9 @@ async fn handle_banana_relay_inner(
         };
         if cand.origin.trim().is_empty() {
             return false;
+        }
+        if let Some(ref pid) = cand.pool_id {
+            *active_pool_cell.lock() = pid.clone();
         }
         let orig_up = up.trim().to_string();
         *up = cand.origin.clone();
@@ -2207,11 +2421,10 @@ async fn handle_banana_relay_inner(
         true
     };
 
-    let is_gemini_standard = route_rule.protocol.eq_ignore_ascii_case("gemini_standard")
-        || route_rule.protocol.eq_ignore_ascii_case("gemini-standard");
     let rule_max_retries = route_rule.failover.max_retries;
 
-    if is_any_gemini_model_path
+    if pinned_op_sub_path.is_none()
+        && is_any_gemini_model_path
         && should_auto_switch_to_self_pool(
             &model_hint,
             &route_cfg,
@@ -2228,7 +2441,9 @@ async fn handle_banana_relay_inner(
         switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false);
     }
 
-    let mut target_sub_path = if is_any_gemini_model_path {
+    let mut target_sub_path = if let Some(pinned_p) = pinned_op_sub_path {
+        pinned_p
+    } else if is_any_gemini_model_path {
         rewrite_gemini_subpath_model(sub_path, route_cfg.is_self_pool, model_map.as_ref(), state)
     } else {
         sub_path.to_string()
@@ -2318,27 +2533,28 @@ async fn handle_banana_relay_inner(
             }
         });
         async move {
-            let Ok(_lease) = st_cl.ops.try_acquire_fallback_lease(&site_s, &grp_s, &m_s) else {
-                return None;
-            };
-            st_cl.ops.record_upstream_failover_out(&base_rc.primary_origin);
-            let fb_start = now_unix_ms();
             let chain = if is_shrink {
                 st_cl.ops.configured_fallback_chain(&base_rc)
             } else {
                 st_cl.ops.effective_fallback_chain(&base_rc)
             };
-            if chain.is_empty() {
-                let dur = (now_unix_ms() - fb_start).max(0) as u64;
-                st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, "no_matching_pool", false, false, dur);
-                st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, false, false);
-                return None;
-            }
             let raw_trigger_status = extract_http_status_from_reason(&reason_s);
             let trigger_status = match raw_trigger_status {
                 Some(st) if is_upstream_schema_compat_error(st, &reason_s) => None,
                 other => other,
             };
+            let any_step_accepts = chain.iter().any(|s| {
+                s.enabled && !s.is_empty_target() && (is_shrink || s.allows_trigger(trigger_status, &reason_s))
+            });
+            if chain.is_empty() || !any_step_accepts {
+                return None;
+            }
+            let Ok(_lease) = st_cl.ops.try_acquire_fallback_lease(&site_s, &grp_s, &m_s) else {
+                return None;
+            };
+            st_cl.ops.record_upstream_failover_out(&base_rc.primary_origin);
+            let fb_start = now_unix_ms();
+            let base_rule = st_cl.cfg.resolve_route_rule(&base_rc);
             let is_pure_reverse = base_rc.enable_reverse_fallback && !base_rc.has_explicit_chain() && base_rc.fallback_pools.is_empty();
             let base_retries = if is_pure_reverse {
                 1
@@ -2360,7 +2576,7 @@ async fn handle_banana_relay_inner(
 
                 while step_cursor < chain.len() {
                     let step = &chain[step_cursor];
-                    if !step.allows_trigger_status(trigger_status) {
+                    if !is_shrink && !step.allows_trigger(trigger_status, &reason_s) {
                         step_cursor += 1;
                         continue;
                     }
@@ -2397,7 +2613,7 @@ async fn handle_banana_relay_inner(
                         vec![base_primary_trimmed.clone()]
                     };
                     for step in &chain {
-                        if !step.allows_trigger_status(trigger_status) || !step.self_pool_semantics {
+                        if (!is_shrink && !step.allows_trigger(trigger_status, &reason_s)) || !step.self_pool_semantics {
                             continue;
                         }
                         if let Some(cand) = st_cl
@@ -2429,12 +2645,18 @@ async fn handle_banana_relay_inner(
                             | "x-bridge-token"
                             | "x-primary-fallback-key"
                             | "x-fallback-primary-key"
+                            | "x-aigate-fb-pool-id"
                             | "content-length"
                             | "host"
                     ) {
                         continue;
                     }
                     fb_headers.insert(k.clone(), v.clone());
+                }
+                if let Some(ref pid) = cand.pool_id {
+                    if let Ok(hv) = HeaderValue::from_str(pid) {
+                        fb_headers.insert("x-aigate-fb-pool-id", hv);
+                    }
                 }
                 if !cand.api_key.is_empty() {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", cand.api_key)) {
@@ -2504,7 +2726,7 @@ async fn handle_banana_relay_inner(
                     &st_cl.cfg.scrubber,
                     None,
                 );
-                if matches!(code, 400 | 401 | 403 | 413 | 422)
+                if !base_rule.failover.should_retry_on_error(code, &fb_body_snippet, &m_s)
                     && !is_upstream_schema_compat_error(code, &fb_body_snippet)
                 {
                     break;
@@ -2565,7 +2787,7 @@ async fn handle_banana_relay_inner(
                                     verdict.reason
                                 ),
                             );
-                            return crate::moderation::build_guard_block_response(is_gemini_endpoint, &guard.config, &verdict.reason);
+                            return crate::moderation::build_guard_block_response(is_gemini_wire_endpoint, &guard.config, &verdict.reason);
                         }
                     }
                 }
@@ -2750,6 +2972,7 @@ async fn handle_banana_relay_inner(
                             eff_size_detect,
                             eff_size_intercept,
                             allow_fanout,
+                            &route_rule.failover,
                             relay_start_ms,
                         )
                         .await;
@@ -2758,10 +2981,21 @@ async fn handle_banana_relay_inner(
                                 return resp;
                             }
                         }
-                        let is_client_abort = !bridge_out.shrank
-                            && matches!(bridge_out.status, 400 | 401 | 403 | 422 | 451)
-                            && !is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail);
-                        if !is_client_abort && !is_internal_fallback {
+                        let step_explicit = !bridge_out.shrank
+                            && bridge_out.status != 451
+                            && !route_rule.failover.matches_abort_keyword(&bridge_out.error_detail)
+                            && state
+                                .ops
+                                .effective_fallback_chain(&route_cfg)
+                                .iter()
+                                .any(|s| s.explicitly_matches_trigger(Some(bridge_out.status), &bridge_out.error_detail));
+                        let can_retry_err = bridge_out.shrank
+                            || is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail)
+                            || route_rule
+                                .failover
+                                .should_retry_on_error(bridge_out.status, &bridge_out.error_detail, &model_hint)
+                            || step_explicit;
+                        if can_retry_err && !is_internal_fallback {
                             let allow_try_fb = route_cfg.has_failover_target();
                             if allow_try_fb {
                                 let (can_fb, fb_grp) = check_fallback_allowed(&model_hint, &route_cfg, bridge_out.shrank);
@@ -3111,6 +3345,7 @@ async fn handle_banana_relay_inner(
                         eff_size_detect,
                         eff_size_intercept,
                         allow_fanout,
+                        &route_rule.failover,
                         relay_start_ms,
                     )
                     .await;
@@ -3130,10 +3365,21 @@ async fn handle_banana_relay_inner(
                             return resp;
                         }
                     }
-                    let is_client_abort = !bridge_out.shrank
-                        && matches!(bridge_out.status, 400 | 401 | 403 | 422 | 451)
-                        && !is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail);
-                    if !is_client_abort && !is_internal_fallback {
+                    let step_explicit = !bridge_out.shrank
+                        && bridge_out.status != 451
+                        && !route_rule.failover.matches_abort_keyword(&bridge_out.error_detail)
+                        && state
+                            .ops
+                            .effective_fallback_chain(&route_cfg)
+                            .iter()
+                            .any(|s| s.explicitly_matches_trigger(Some(bridge_out.status), &bridge_out.error_detail));
+                    let can_retry_err = bridge_out.shrank
+                        || is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail)
+                        || route_rule
+                            .failover
+                            .should_retry_on_error(bridge_out.status, &bridge_out.error_detail, &model_hint)
+                        || step_explicit;
+                    if can_retry_err && !is_internal_fallback {
                         let allow_try_fb = route_cfg.has_failover_target();
                         if allow_try_fb {
                             let (can_fb, fb_grp) = check_fallback_allowed(&model_hint, &route_cfg, bridge_out.shrank);
@@ -3354,6 +3600,7 @@ async fn handle_banana_relay_inner(
                         eff_size_detect,
                         eff_size_intercept,
                         allow_fanout,
+                        &route_rule.failover,
                         relay_start_ms,
                     )
                     .await;
@@ -3362,10 +3609,21 @@ async fn handle_banana_relay_inner(
                             return resp;
                         }
                     }
-                    let is_client_abort = !mp_out.shrank
-                        && matches!(mp_out.status, 400 | 401 | 403 | 422 | 451)
-                        && !is_upstream_schema_compat_error(mp_out.status, &mp_out.error_detail);
-                    if !is_client_abort && !is_internal_fallback {
+                    let step_explicit = !mp_out.shrank
+                        && mp_out.status != 451
+                        && !route_rule.failover.matches_abort_keyword(&mp_out.error_detail)
+                        && state
+                            .ops
+                            .effective_fallback_chain(&route_cfg)
+                            .iter()
+                            .any(|s| s.explicitly_matches_trigger(Some(mp_out.status), &mp_out.error_detail));
+                    let can_retry_err = mp_out.shrank
+                        || is_upstream_schema_compat_error(mp_out.status, &mp_out.error_detail)
+                        || route_rule
+                            .failover
+                            .should_retry_on_error(mp_out.status, &mp_out.error_detail, &model_hint)
+                        || step_explicit;
+                    if can_retry_err && !is_internal_fallback {
                         let allow_try_fb = route_cfg.has_failover_target();
                         if allow_try_fb {
                             let (can_fb, fb_grp) = check_fallback_allowed(&model_hint, &route_cfg, mp_out.shrank);
@@ -3590,7 +3848,7 @@ async fn handle_banana_relay_inner(
             } else {
                 "Upstream connection error, please retry"
             };
-            if is_gemini_endpoint {
+            if is_gemini_wire_endpoint {
                 return (
                     out_st,
                     Json(json!({
@@ -3613,7 +3871,7 @@ async fn handle_banana_relay_inner(
     if up_status_u16 == 451 {
         up_guard.finish(451, false, "");
         let gcfg = &state.cfg.active_content_guard().config;
-        return crate::moderation::build_upstream_safety_response(is_gemini_endpoint, gcfg);
+        return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
     }
 
     let up_ct = upstream_resp
@@ -3625,10 +3883,10 @@ async fn handle_banana_relay_inner(
 
     if !up_status.is_success() {
         let err_body_txt = upstream_resp.text().await.unwrap_or_default();
-        if matches!(up_status_u16, 400 | 403 | 422 | 500 | 502) && is_upstream_safety_block(&err_body_txt) {
+        if matches!(up_status_u16, 400 | 403 | 422 | 500 | 502 | 503) && is_upstream_safety_block(&err_body_txt) {
             up_guard.finish(451, false, "");
             let gcfg = &state.cfg.active_content_guard().config;
-            return crate::moderation::build_upstream_safety_response(is_gemini_endpoint, gcfg);
+            return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
         }
         let up_err_summary = crate::ops::format_upstream_error_reason(
             up_status_u16,
@@ -3648,12 +3906,20 @@ async fn handle_banana_relay_inner(
                 &err_body_txt,
             );
         }
+        let step_explicit = up_status_u16 != 451
+            && !route_rule.failover.matches_abort_keyword(&err_body_txt)
+            && state
+                .ops
+                .effective_fallback_chain(&route_cfg)
+                .iter()
+                .any(|s| s.explicitly_matches_trigger(Some(up_status_u16), &up_err_summary));
         if can_attempt_fallback
             && (ops_fault.is_some()
                 || is_upstream_schema_compat_error(up_status_u16, &err_body_txt)
                 || route_rule
                     .failover
-                    .should_retry_on_error(up_status_u16, &err_body_txt, &model_hint))
+                    .should_retry_on_error(up_status_u16, &err_body_txt, &model_hint)
+                || step_explicit)
         {
             if let Some(fb_resp) = attempt_self_pool_fallback(
                 &up_err_summary,
@@ -3672,7 +3938,7 @@ async fn handle_banana_relay_inner(
             }
         }
         if ops_fault.is_some() {
-            if is_gemini_endpoint {
+            if is_gemini_wire_endpoint {
                 return (
                     StatusCode::SERVICE_UNAVAILABLE,
                     Json(json!({
@@ -3791,7 +4057,7 @@ async fn handle_banana_relay_inner(
                 if let Some((emb_st, emb_msg)) = extract_embedded_upstream_error(&parsed) {
                     if emb_st == 451 || is_upstream_safety_block(&emb_msg) {
                         let gcfg = &state.cfg.active_content_guard().config;
-                        return crate::moderation::build_upstream_safety_response(is_gemini_endpoint, gcfg);
+                        return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
                     }
                     let ops_fault = crate::config::detect_upstream_ops_fault(emb_st, &emb_msg);
                     if let Some(fault) = ops_fault {
@@ -3804,7 +4070,12 @@ async fn handle_banana_relay_inner(
                             &emb_msg,
                         );
                     }
-                    if can_attempt_fallback && (ops_fault.is_some() || emb_st == 429 || emb_st >= 500) {
+                    if can_attempt_fallback
+                        && (ops_fault.is_some()
+                            || route_rule
+                                .failover
+                                .should_retry_on_error(emb_st, &emb_msg, &model_hint))
+                    {
                         let emb_reason = crate::ops::format_upstream_error_reason(
                             emb_st,
                             &emb_msg,
@@ -4015,6 +4286,11 @@ async fn handle_banana_relay_inner(
                     return (up_status, Json(parsed)).into_response();
                 }
 
+                if is_gemini_endpoint && extract_gemini_prompt_feedback_block_reason(&parsed).is_some() {
+                    let gcfg = &state.cfg.active_content_guard().config;
+                    return crate::moderation::build_upstream_safety_response(true, gcfg);
+                }
+
                 // B. Gemini :generateContent JSON response
                 if is_gemini_endpoint && parsed.get("candidates").is_some() {
                     let (measured_dims, url_rep, is_safety) = rewrite_gemini_response_json(
@@ -4026,6 +4302,13 @@ async fn handle_banana_relay_inner(
                         state,
                     )
                     .await;
+
+                    if measured_dims.is_none()
+                        && (is_safety || (route_rule.compat.bridge_chat_to_images && is_gemini_text_only_safety_refusal(&parsed)))
+                    {
+                        let gcfg = &state.cfg.active_content_guard().config;
+                        return crate::moderation::build_upstream_safety_response(true, gcfg);
+                    }
 
                     if check_min_edge > 0 {
                         if let Some(d) = measured_dims {
@@ -4114,20 +4397,94 @@ async fn handle_banana_relay_inner(
                     return (up_status, Json(parsed)).into_response();
                 }
 
-                // D. Video / Veo Long-Running Operations JSON response (24h R2 / local solidification & leak scrubbing)
+                // D. Video / Veo Long-Running Operations JSON response (sticky pool binding + 24h R2 / local solidification & leak scrubbing)
                 if is_video_or_op_endpoint {
-                    let _ = crate::relay::cdn::solidify_video_response_json(
+                    if method == Method::POST {
+                        let raw_op_or_vid = parsed
+                            .get("name")
+                            .or_else(|| parsed.get("id"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty());
+                        if let Some(raw_id) = raw_op_or_vid {
+                            let is_op = parsed.get("name").is_some() || sub_low.ends_with(":predictlongrunning");
+                            let now_sec = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            let win_pool = active_pool_cell.lock().clone();
+                            let auth_hash = crate::tasks::TaskStore::hash_auth(if caller_orig_key.is_empty() {
+                                &auth
+                            } else {
+                                &caller_orig_key
+                            });
+                            let _ = state
+                                .tasks
+                                .put_video_binding(&crate::tasks::VideoTaskBinding {
+                                    route_prefix: route_cfg.prefix.clone(),
+                                    raw_id: raw_id.clone(),
+                                    upstream_op_name: if is_op { raw_id } else { String::new() },
+                                    upstream_origin: upstream_origin.trim().trim_end_matches('/').to_string(),
+                                    pool_id: win_pool,
+                                    use_fallback_key: false,
+                                    self_pool_semantics: route_cfg.is_self_pool,
+                                    model: model_hint.clone(),
+                                    auth_hash,
+                                    created_at: now_sec,
+                                })
+                                .await;
+                        }
+                    }
+                    let bound_pool_for_files = active_pool_cell.lock().clone();
+                    let _ = crate::relay::video_adapter::extract_and_solidify_gemini_operation_videos(
                         &mut parsed,
                         state,
-                        &route_cfg,
                         &route_rule,
+                        &route_cfg,
                         &upstream_origin,
                         &eff_auth,
                         &eff_goog_key,
+                        &bound_pool_for_files,
+                        false,
                         &public_origin,
                     )
                     .await;
                     return (up_status, Json(parsed)).into_response();
+                }
+                // E. Google Interactions API (`/v1beta/interactions*`, `/v1/interactions*`) sticky pool binding
+                if is_interactions_endpoint && method == Method::POST {
+                    if let Some(int_id) = parsed
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let win_pool = active_pool_cell.lock().clone();
+                        let auth_hash = crate::tasks::TaskStore::hash_auth(if caller_orig_key.is_empty() {
+                            &auth
+                        } else {
+                            &caller_orig_key
+                        });
+                        let _ = state
+                            .tasks
+                            .put_video_binding(&crate::tasks::VideoTaskBinding {
+                                route_prefix: route_cfg.prefix.clone(),
+                                raw_id: int_id,
+                                upstream_op_name: String::new(),
+                                upstream_origin: upstream_origin.trim().trim_end_matches('/').to_string(),
+                                pool_id: win_pool,
+                                use_fallback_key: false,
+                                self_pool_semantics: route_cfg.is_self_pool,
+                                model: model_hint.clone(),
+                                auth_hash,
+                                created_at: now_sec,
+                            })
+                            .await;
+                    }
                 }
             }
         }

@@ -1090,7 +1090,23 @@ impl OpsState {
                     (dur_ms as f64) / 1000.0
                 ),
             );
-        } else if !safety_451 {
+        } else if safety_451 {
+            let pri_note = if reason.trim().is_empty() {
+                "主渠道触发兜底".to_string()
+            } else {
+                format!("主渠道 {}", reason.trim())
+            };
+            self.push_event(
+                "fallback_safety",
+                &format!(
+                    "兜底触发内容拦截 `{}` ({}) | {} -> 备池 HTTP 451 | {:.1}s",
+                    model,
+                    g_disp,
+                    pri_note,
+                    (dur_ms as f64) / 1000.0
+                ),
+            );
+        } else {
             let fb_note = if fb_outcome.trim().is_empty() {
                 reason.to_string()
             } else {
@@ -1701,7 +1717,14 @@ impl OpsState {
         let rule_proto = rule.protocol.trim().to_ascii_lowercase();
         if matches!(
             rule_proto.as_str(),
-            "openai_standard" | "openai-standard" | "gemini_standard" | "gemini-standard" | "openai_video" | "openai-video"
+            "openai_standard"
+                | "openai-standard"
+                | "gemini_standard"
+                | "gemini-standard"
+                | "openai_video"
+                | "openai-video"
+                | "gemini_video"
+                | "gemini-video"
         ) {
             return true;
         }

@@ -13,13 +13,14 @@ const activeTplKey = ref("");
 const protocolOptions = computed(() => [
   { value: "openai", label: t("channelModal.protoOaiImage") },
   { value: "gemini_dual", label: t("channelModal.protoGemDual") },
-  { value: "openai_video", label: t("channelModal.protoOaiVideo") },
+  { value: "openai_video", label: t("ruleModal.protoOaiVideo") },
+  { value: "gemini_video", label: t("ruleModal.protoGemVideo") },
   { value: "openai_standard", label: t("channelModal.protoOaiStd") },
   { value: "gemini_standard", label: t("channelModal.protoGemStd") },
 ]);
 
 const isImageProto = computed(() => form.value.protocol === "openai" || form.value.protocol === "gemini_dual");
-const isVideoProto = computed(() => form.value.protocol === "openai_video");
+const isVideoProto = computed(() => form.value.protocol === "openai_video" || form.value.protocol === "gemini_video");
 const isGeminiProto = computed(() => form.value.protocol === "gemini_dual" || form.value.protocol === "gemini_standard");
 
 const inputMediaOptions = computed(() => [
@@ -31,6 +32,7 @@ const inputMediaOptions = computed(() => [
 const sizeModeOptions = computed(() => [
   { value: "openai_standard", label: t("ruleModal.sizeOaiStd") },
   { value: "passthrough", label: t("ruleModal.sizePassthrough") },
+  { value: "aspect_ratio", label: t("ruleModal.sizeAspectRatio") },
   { value: "prompt_inject", label: t("ruleModal.sizePromptInject") },
   { value: "gemini_nested", label: t("ruleModal.sizeGeminiNested") },
 ]);
@@ -90,6 +92,18 @@ const form = ref({
   extra_headers_text: "",
   response_image_paths: "",
   response_video_paths: "",
+  image_async_enabled: false,
+  ia_submit_endpoint: "",
+  ia_i2i_submit_endpoint: "",
+  ia_poll_endpoint: "",
+  ia_poll_method: "GET",
+  ia_task_id_paths: "",
+  ia_status_paths: "",
+  ia_progress_paths: "",
+  ia_image_url_paths: "",
+  ia_grid_url_paths: "",
+  ia_error_paths: "",
+  ia_status_map_text: "",
   video_async_enabled: false,
   va_submit_endpoint: "",
   va_i2v_submit_endpoint: "",
@@ -106,6 +120,7 @@ const form = ref({
   va_status_map_text: "",
   retry_status: "429, 500, 502, 503, 504",
   abort_status: "400, 401, 403, 413, 422, 451",
+  retry_keywords: "",
   abort_keywords: "",
   shrink_policy: "audit",
   exclude_models: "",
@@ -171,6 +186,9 @@ function parseCsvCodes(text, fallback) {
 
 function normalizeRuleProtocol(r) {
   const p = String(r?.protocol || "").trim().toLowerCase();
+  if (p === "gemini_video" || p === "gemini-video") {
+    return "gemini_video";
+  }
   if (p === "openai_video" || p === "video" || r?.video_async?.enabled) {
     return "openai_video";
   }
@@ -182,6 +200,7 @@ function normalizeRuleProtocol(r) {
 
 function loadFromRuleObj(r, cloneAsNew) {
   const c = r.compat || {};
+  const ia = r.image_async || {};
   const va = r.video_async || {};
   const f = r.failover || {};
   isEditExisting.value = !r.builtin && !cloneAsNew;
@@ -220,6 +239,18 @@ function loadFromRuleObj(r, cloneAsNew) {
     extra_headers_text: mapToLines(c.extra_headers, false),
     response_image_paths: Array.isArray(c.response_image_paths) ? c.response_image_paths.join(", ") : "",
     response_video_paths: Array.isArray(c.response_video_paths) ? c.response_video_paths.join(", ") : "",
+    image_async_enabled: Boolean(ia.enabled),
+    ia_submit_endpoint: ia.submit_endpoint || "",
+    ia_i2i_submit_endpoint: ia.i2i_submit_endpoint || "",
+    ia_poll_endpoint: ia.poll_endpoint || "",
+    ia_poll_method: (ia.poll_method || "GET").toUpperCase() === "POST" ? "POST" : "GET",
+    ia_task_id_paths: Array.isArray(ia.task_id_paths) ? ia.task_id_paths.join(", ") : "",
+    ia_status_paths: Array.isArray(ia.status_paths) ? ia.status_paths.join(", ") : "",
+    ia_progress_paths: Array.isArray(ia.progress_paths) ? ia.progress_paths.join(", ") : "",
+    ia_image_url_paths: Array.isArray(ia.image_url_paths) ? ia.image_url_paths.join(", ") : "",
+    ia_grid_url_paths: Array.isArray(ia.grid_url_paths) ? ia.grid_url_paths.join(", ") : "",
+    ia_error_paths: Array.isArray(ia.error_paths) ? ia.error_paths.join(", ") : "",
+    ia_status_map_text: mapToLines(ia.status_map, false),
     video_async_enabled: Boolean(va.enabled),
     va_submit_endpoint: va.submit_endpoint || "",
     va_i2v_submit_endpoint: va.i2v_submit_endpoint || "",
@@ -236,6 +267,7 @@ function loadFromRuleObj(r, cloneAsNew) {
     va_status_map_text: mapToLines(va.status_map, false),
     retry_status: Array.isArray(f.retry_status) && f.retry_status.length ? f.retry_status.join(", ") : "429, 500, 502, 503, 504",
     abort_status: Array.isArray(f.abort_status) && f.abort_status.length ? f.abort_status.join(", ") : "400, 401, 403, 413, 422, 451",
+    retry_keywords: Array.isArray(f.retry_keywords) ? f.retry_keywords.join(", ") : "",
     abort_keywords: Array.isArray(f.abort_keywords) ? f.abort_keywords.join(", ") : "",
     shrink_policy: f.shrink_policy || "audit",
     exclude_models: Array.isArray(f.exclude_models) ? f.exclude_models.join(", ") : "",
@@ -318,8 +350,22 @@ async function submit() {
       response_image_paths: parseCsvStrings(form.value.response_image_paths),
       response_video_paths: parseCsvStrings(form.value.response_video_paths),
     },
+    image_async: {
+      enabled: Boolean(form.value.protocol === "openai" && form.value.image_async_enabled),
+      submit_endpoint: form.value.ia_submit_endpoint.trim(),
+      i2i_submit_endpoint: form.value.ia_i2i_submit_endpoint.trim(),
+      poll_endpoint: form.value.ia_poll_endpoint.trim(),
+      poll_method: form.value.ia_poll_method === "POST" ? "POST" : "GET",
+      task_id_paths: parseCsvStrings(form.value.ia_task_id_paths),
+      status_paths: parseCsvStrings(form.value.ia_status_paths),
+      progress_paths: parseCsvStrings(form.value.ia_progress_paths),
+      image_url_paths: parseCsvStrings(form.value.ia_image_url_paths),
+      grid_url_paths: parseCsvStrings(form.value.ia_grid_url_paths),
+      error_paths: parseCsvStrings(form.value.ia_error_paths),
+      status_map: parseKvLines(form.value.ia_status_map_text, false),
+    },
     video_async: {
-      enabled: Boolean(isVideoProto.value && form.value.video_async_enabled),
+      enabled: Boolean(form.value.protocol === "openai_video" && form.value.video_async_enabled),
       submit_endpoint: form.value.va_submit_endpoint.trim(),
       i2v_submit_endpoint: form.value.va_i2v_submit_endpoint.trim(),
       poll_endpoint: form.value.va_poll_endpoint.trim(),
@@ -337,6 +383,7 @@ async function submit() {
     failover: {
       retry_status: parseCsvCodes(form.value.retry_status, [429, 500, 502, 503, 504]),
       abort_status: parseCsvCodes(form.value.abort_status, [400, 401, 403, 413, 422, 451]),
+      retry_keywords: parseCsvStrings(form.value.retry_keywords),
       abort_keywords: parseCsvStrings(form.value.abort_keywords),
       shrink_policy: form.value.shrink_policy || (isImageProto.value ? "audit" : "off"),
       exclude_models: parseCsvStrings(form.value.exclude_models),
@@ -467,7 +514,64 @@ async function submit() {
           <input v-model="form.gemini_extended_config" type="checkbox" class="ka-toggle" />
         </label>
 
-        <div v-if="isVideoProto" class="ka-switch-group">
+        <div v-if="form.protocol === 'openai'" class="ka-switch-group">
+          <label class="ka-switch-card" style="padding:9px 12px">
+            <div class="ka-switch-info">
+              <strong>{{ t("ruleModal.imgAsyncTitle") }}</strong>
+              <small>{{ t("ruleModal.imgAsyncDesc") }}</small>
+            </div>
+            <input v-model="form.image_async_enabled" type="checkbox" class="ka-toggle" />
+          </label>
+
+          <div v-if="form.image_async_enabled" class="ka-form-grid ka-subpanel">
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaSubmitLabel") }}</label>
+              <input v-model="form.ia_submit_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/generations" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.iaI2iLabel") }}</label>
+              <input v-model="form.ia_i2i_submit_endpoint" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaI2vPh')" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaPollLabel") }}</label>
+              <input v-model="form.ia_poll_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/{id}" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaPollMethodLabel") }}</label>
+              <CustomSelect v-model="form.ia_poll_method" :options="videoPollMethodOptions" mono />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaTaskIdLabel") }}</label>
+              <input v-model="form.ia_task_id_paths" class="ka-input mono" type="text" placeholder="task_id, id, data.task_id" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaStatusLabel") }}</label>
+              <input v-model="form.ia_status_paths" class="ka-input mono" type="text" placeholder="status, state, data.status" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.vaProgressLabel") }}</label>
+              <input v-model="form.ia_progress_paths" class="ka-input mono" type="text" placeholder="progress, data.progress" />
+            </div>
+            <div class="ka-field">
+              <label>{{ t("ruleModal.iaGridUrlLabel") }}</label>
+              <input v-model="form.ia_grid_url_paths" class="ka-input mono" type="text" placeholder="grid_image_url, data.grid_image_url" />
+            </div>
+            <div class="ka-field full">
+              <label>{{ t("ruleModal.respImgPathsLabel") }}</label>
+              <input v-model="form.ia_image_url_paths" class="ka-input mono" type="text" placeholder="image_urls.*, data.image_urls.*, result.images.*.url" />
+            </div>
+            <div class="ka-field full">
+              <label>{{ t("ruleModal.vaErrorLabel") }}</label>
+              <input v-model="form.ia_error_paths" class="ka-input mono" type="text" placeholder="fail_reason, error.message, message" />
+            </div>
+            <div class="ka-field full">
+              <label>{{ t("ruleModal.vaStatusMapLabel") }}</label>
+              <textarea v-model="form.ia_status_map_text" class="ka-input mono" rows="2" placeholder="SUCCESS = completed&#10;IN_PROGRESS = in_progress"></textarea>
+            </div>
+          </div>
+        </div>
+
+        <div v-if="form.protocol === 'openai_video'" class="ka-switch-group">
           <label class="ka-switch-card" style="padding:9px 12px">
             <div class="ka-switch-info">
               <strong>{{ t("ruleModal.vidAsyncTitle") }}</strong>
@@ -580,12 +684,20 @@ async function submit() {
             <input v-model="form.retry_status" class="ka-input mono" type="text" placeholder="429, 500, 502, 503, 504" />
           </div>
           <div class="ka-field">
-            <label>{{ t("ruleModal.excludeModelsLabel") }}</label>
-            <input v-model="form.exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.excludeModelsPh')" />
+            <label>{{ t("ruleModal.abortStatusLabel") }}</label>
+            <input v-model="form.abort_status" class="ka-input mono" type="text" placeholder="400, 401, 403, 413, 422, 451" />
+          </div>
+          <div class="ka-field full">
+            <label>{{ t("ruleModal.retryKeywordsLabel") }}</label>
+            <input v-model="form.retry_keywords" class="ka-input" type="text" :placeholder="t('ruleModal.retryKeywordsPh')" />
           </div>
           <div class="ka-field full">
             <label>{{ t("ruleModal.abortKeywordsLabel") }}</label>
-            <input v-model="form.abort_keywords" class="ka-input" type="text" placeholder="safety, policy, nudity, prohibited" />
+            <input v-model="form.abort_keywords" class="ka-input" type="text" placeholder="unsafe, safety, policy, nudity, prohibited" />
+          </div>
+          <div class="ka-field full">
+            <label>{{ t("ruleModal.excludeModelsLabel") }}</label>
+            <input v-model="form.exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.excludeModelsPh')" />
           </div>
           <div class="ka-field full" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
             <label style="margin:0">{{ t("ruleModal.maxRetriesLabel") }}</label>

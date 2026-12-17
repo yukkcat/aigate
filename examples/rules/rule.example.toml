@@ -38,6 +38,7 @@ image_object_key = ""
 # 2. Base size & aspect-ratio mode:
 # - "passthrough"     : Preserve all client size / aspect_ratio / resolution fields
 # - "openai_standard" : Standard OpenAI dimensions (combine with strip_fields)
+# - "aspect_ratio"    : Automatically normalize pixel dimensions (e.g. 1792x1024) into W:H aspect ratios (e.g. 16:9)
 # - "prompt_inject"   : Normalize to 1024x1024 / 1536x1024 / 1024x1536 and append composition instructions to prompt
 # - "gemini_nested"   : Map into Gemini generationConfig.imageConfig
 size_mode = "passthrough"
@@ -129,7 +130,8 @@ error_paths = ["error.message", "error", "fail_reason", "message", "data.task_st
 [failover]
 retry_status = [429, 500, 502, 503, 504]
 abort_status = [400, 401, 403, 413, 422, 451]
-abort_keywords = ["safety", "policy", "nudity", "prohibited", "blocklist"]
+retry_keywords = []
+abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "blocklist"]
 shrink_policy = "audit"
 exclude_models = []
 max_retries = 2

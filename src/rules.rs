@@ -7,6 +7,7 @@ use std::path::Path;
 const BUILTIN_OPENAI_IMAGE: &str = include_str!("../rules/openai-image.toml");
 const BUILTIN_GEMINI_DUAL: &str = include_str!("../rules/gemini-dual.toml");
 const BUILTIN_VIDEO_STANDARD: &str = include_str!("../rules/video-standard.toml");
+const BUILTIN_GEMINI_VIDEO: &str = include_str!("../rules/gemini-video.toml");
 const BUILTIN_OPENAI_STANDARD: &str = include_str!("../rules/openai-standard.toml");
 const BUILTIN_GEMINI_STANDARD: &str = include_str!("../rules/gemini-standard.toml");
 
@@ -15,6 +16,7 @@ const EXAMPLE_JSON_URL_SINGLE_MULTI: &str = include_str!("../examples/rules/json
 const EXAMPLE_OPENAI_EXTENDED: &str = include_str!("../examples/rules/openai-extended-passthrough.toml");
 const EXAMPLE_PROMPT_RATIO_INJECT: &str = include_str!("../examples/rules/prompt-ratio-inject.toml");
 const EXAMPLE_VIDEO_ASYNC_ADAPTER: &str = include_str!("../examples/rules/video-async-adapter.toml");
+const EXAMPLE_IMAGE_ASYNC_ADAPTER: &str = include_str!("../examples/rules/image-async-adapter.toml");
 
 pub fn wildcard_match_ci(pattern: &str, candidate: &str) -> bool {
     let p = pattern.trim().to_ascii_lowercase();
@@ -52,6 +54,7 @@ pub fn is_builtin_rule_id(id: &str) -> bool {
         "openai-image"
             | "gemini-dual"
             | "video-standard"
+            | "gemini-video"
             | "openai-standard"
             | "gemini-standard"
     )
@@ -68,6 +71,7 @@ pub fn legacy_custom_rule_template(id: &str) -> Option<RuleDef> {
         "openai-json-url" => EXAMPLE_JSON_URL_OBJ_ARRAY,
         "openai-json-single" => EXAMPLE_JSON_URL_SINGLE_MULTI,
         "video-async-generic" => EXAMPLE_VIDEO_ASYNC_ADAPTER,
+        "image-async-generic" => EXAMPLE_IMAGE_ASYNC_ADAPTER,
         _ => return None,
     };
     let mut parsed = toml::from_str::<RuleDef>(raw).ok()?;
@@ -90,6 +94,8 @@ pub struct RuleDef {
     pub builtin: bool,
     #[serde(default)]
     pub compat: CompatRule,
+    #[serde(default)]
+    pub image_async: ImageAsyncRule,
     #[serde(default)]
     pub video_async: VideoAsyncRule,
     #[serde(default)]
@@ -262,9 +268,10 @@ impl CompatRule {
             .map(|(_, v)| v.clone())
     }
 
-    /// Applies `size_map`, `strip_fields`, `rename_fields` (supporting target dot-paths), and `inject_fields` to a JSON request object.
+    /// Applies `size_map`, `size_mode = "aspect_ratio"`, `strip_fields`, `rename_fields` (supporting target dot-paths), and `inject_fields` to a JSON request object.
     pub fn apply_request_json_mappings(&self, payload: &mut Value) -> bool {
         let mut changed = false;
+        let is_aspect_mode = self.size_mode.trim().eq_ignore_ascii_case("aspect_ratio");
         if let Some(obj) = payload.as_object_mut() {
             if !self.size_map.is_empty() {
                 let mut mapped_for_empty_size: Option<String> = None;
@@ -284,6 +291,48 @@ impl CompatRule {
                 if let Some(sz) = mapped_for_empty_size {
                     obj.insert("size".to_string(), Value::String(sz));
                     changed = true;
+                }
+            }
+
+            if is_aspect_mode {
+                let mut fallback_ratio_for_size: Option<String> = None;
+                for rk in ["aspect_ratio", "aspectRatio"] {
+                    if let Some(cur_r) = obj.get(rk).and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                        if self.lookup_size_map(&cur_r).is_none() {
+                            if let Some(norm_r) = normalize_pixel_or_ratio_to_aspect(&cur_r) {
+                                if norm_r.is_empty() {
+                                    obj.remove(rk);
+                                    changed = true;
+                                } else {
+                                    if fallback_ratio_for_size.is_none() {
+                                        fallback_ratio_for_size = Some(norm_r.clone());
+                                    }
+                                    if norm_r != cur_r {
+                                        obj.insert(rk.to_string(), Value::String(norm_r));
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(cur_sz) = obj.get("size").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    if self.lookup_size_map(&cur_sz).is_none() {
+                        if let Some(norm_sz) = normalize_pixel_or_ratio_to_aspect(&cur_sz) {
+                            if norm_sz.is_empty() {
+                                obj.remove("size");
+                                changed = true;
+                            } else if norm_sz != cur_sz {
+                                obj.insert("size".to_string(), Value::String(norm_sz));
+                                changed = true;
+                            }
+                        }
+                    }
+                } else if let Some(fb_sz) = fallback_ratio_for_size {
+                    if self.strip_fields.iter().any(|sf| sf == "aspect_ratio" || sf == "aspectRatio") {
+                        obj.insert("size".to_string(), Value::String(fb_sz));
+                        changed = true;
+                    }
                 }
             }
 
@@ -450,6 +499,59 @@ fn walk_json_segments(node: &Value, segs: &[&str], dst: &mut Vec<String>, depth:
 
 fn default_input_media() -> String {
     "multipart".to_string()
+}
+
+fn gcd_u32_ratio(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+/// Converts standard pixel dimensions (`1792x1024`, `1024x1024`, `1536x1024`) or `W:H` strings
+/// into normalized `W:H` aspect ratio strings (`16:9`, `1:1`, `3:2`) when `size_mode = "aspect_ratio"`.
+pub fn normalize_pixel_or_ratio_to_aspect(raw: &str) -> Option<String> {
+    let low = raw.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return None;
+    }
+    if low == "auto" {
+        return Some(String::new());
+    }
+    let preset = match low.as_str() {
+        "1024x1024" | "512x512" | "2048x2048" | "4096x4096" => Some("1:1"),
+        "1792x1024" | "1920x1080" | "1344x768" | "1456x816" | "3840x2160" => Some("16:9"),
+        "1024x1792" | "1080x1920" | "768x1344" | "816x1456" | "2160x3840" => Some("9:16"),
+        "1536x1024" | "1200x800" | "1232x832" => Some("3:2"),
+        "1024x1536" | "800x1200" | "832x1232" => Some("2:3"),
+        "1280x960" | "1024x768" | "1152x896" => Some("4:3"),
+        "960x1280" | "768x1024" | "896x1152" => Some("3:4"),
+        "1024x1280" => Some("4:5"),
+        "1280x1024" => Some("5:4"),
+        "2560x1080" | "1680x720" => Some("21:9"),
+        _ => None,
+    };
+    if let Some(p) = preset {
+        return Some(p.to_string());
+    }
+    if let Some((ws, hs)) = low.split_once(':') {
+        if let (Ok(w), Ok(h)) = (ws.trim().parse::<u32>(), hs.trim().parse::<u32>()) {
+            if w > 0 && h > 0 {
+                return Some(format!("{}:{}", w, h));
+            }
+        }
+    }
+    if let Some((ws, hs)) = low.split_once('x').or_else(|| low.split_once('*')) {
+        if let (Ok(w), Ok(h)) = (ws.trim().parse::<u32>(), hs.trim().parse::<u32>()) {
+            if w > 0 && h > 0 {
+                let g = gcd_u32_ratio(w, h);
+                return Some(format!("{}:{}", w / g, h / g));
+            }
+        }
+    }
+    None
 }
 
 fn default_size_mode() -> String {
@@ -817,12 +919,345 @@ impl VideoAsyncRule {
     }
 }
 
+fn default_image_poll_method() -> String {
+    "GET".to_string()
+}
+
+fn default_image_poll_interval_ms() -> u64 {
+    2500
+}
+
+fn default_image_task_id_paths() -> Vec<String> {
+    vec![
+        "task_id".into(),
+        "id".into(),
+        "data.task_id".into(),
+        "data.id".into(),
+        "data.0.task_id".into(),
+        "data.0.id".into(),
+        "request_id".into(),
+        "output.task_id".into(),
+    ]
+}
+
+fn default_image_status_paths() -> Vec<String> {
+    vec![
+        "status".into(),
+        "state".into(),
+        "task_status".into(),
+        "data.status".into(),
+        "data.state".into(),
+        "data.task_status".into(),
+        "output.task_status".into(),
+    ]
+}
+
+fn default_image_progress_paths() -> Vec<String> {
+    vec![
+        "progress".into(),
+        "data.progress".into(),
+        "output.progress".into(),
+    ]
+}
+
+fn default_image_url_paths() -> Vec<String> {
+    vec![
+        "image_urls.*".into(),
+        "data.image_urls.*".into(),
+        "result.images.*.url".into(),
+        "result.images.*".into(),
+        "data.result.images.*.url".into(),
+        "data.result.images.*".into(),
+        "images.*.url".into(),
+        "images.*".into(),
+        "image_url".into(),
+        "data.image_url".into(),
+        "output.results.*.url".into(),
+        "data.*.url".into(),
+    ]
+}
+
+fn default_image_grid_url_paths() -> Vec<String> {
+    vec![
+        "grid_image_url".into(),
+        "data.grid_image_url".into(),
+        "result.grid_image_url".into(),
+    ]
+}
+
+fn default_image_error_paths() -> Vec<String> {
+    vec![
+        "fail_reason".into(),
+        "data.fail_reason".into(),
+        "error.message".into(),
+        "error".into(),
+        "data.error.message".into(),
+        "data.error".into(),
+        "failure_reason".into(),
+        "description".into(),
+        "message".into(),
+        "data.message".into(),
+        "output.message".into(),
+    ]
+}
+
+/// Declarative async image protocol adapter (`[image_async]`): turns any third-party async
+/// submit + poll image API into unified synchronous OpenAI `/v1/images/*`, Chat, Responses,
+/// Gemini `:generateContent`, AND `/v1/images/tasks` async tasks with full R2 / local media rehosting.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImageAsyncRule {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub submit_endpoint: String,
+    #[serde(default)]
+    pub i2i_submit_endpoint: String,
+    #[serde(default)]
+    pub poll_endpoint: String,
+    #[serde(default = "default_image_poll_method")]
+    pub poll_method: String,
+    #[serde(default = "default_image_poll_interval_ms")]
+    pub poll_interval_ms: u64,
+    #[serde(default = "bool_true")]
+    pub preserve_all_outputs: bool,
+    #[serde(default = "default_image_task_id_paths")]
+    pub task_id_paths: Vec<String>,
+    #[serde(default = "default_image_status_paths")]
+    pub status_paths: Vec<String>,
+    #[serde(default = "default_image_progress_paths")]
+    pub progress_paths: Vec<String>,
+    #[serde(default = "default_image_url_paths")]
+    pub image_url_paths: Vec<String>,
+    #[serde(default = "default_image_grid_url_paths")]
+    pub grid_url_paths: Vec<String>,
+    #[serde(default = "default_image_error_paths")]
+    pub error_paths: Vec<String>,
+    #[serde(default)]
+    pub status_map: BTreeMap<String, String>,
+}
+
+impl Default for ImageAsyncRule {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            submit_endpoint: String::new(),
+            i2i_submit_endpoint: String::new(),
+            poll_endpoint: String::new(),
+            poll_method: default_image_poll_method(),
+            poll_interval_ms: default_image_poll_interval_ms(),
+            preserve_all_outputs: true,
+            task_id_paths: default_image_task_id_paths(),
+            status_paths: default_image_status_paths(),
+            progress_paths: default_image_progress_paths(),
+            image_url_paths: default_image_url_paths(),
+            grid_url_paths: default_image_grid_url_paths(),
+            error_paths: default_image_error_paths(),
+            status_map: BTreeMap::new(),
+        }
+    }
+}
+
+impl ImageAsyncRule {
+    pub fn is_active(&self) -> bool {
+        self.enabled && !self.submit_endpoint.trim().is_empty()
+    }
+
+    pub fn resolve_submit_path(&self, has_refs: bool, model: &str) -> String {
+        let raw = if has_refs && !self.i2i_submit_endpoint.trim().is_empty() {
+            self.i2i_submit_endpoint.trim()
+        } else {
+            self.submit_endpoint.trim()
+        };
+        let replaced = raw.replace("{model}", model.trim());
+        if replaced.starts_with('/') {
+            replaced
+        } else {
+            format!("/{}", replaced)
+        }
+    }
+
+    pub fn resolve_poll_path(&self, upstream_id: &str, model: &str) -> String {
+        let base = if !self.poll_endpoint.trim().is_empty() {
+            self.poll_endpoint.trim().to_string()
+        } else {
+            format!("{}/{{id}}", self.submit_endpoint.trim().trim_end_matches('/'))
+        };
+        let with_id = if base.contains("{id}") {
+            base.replace("{id}", upstream_id.trim())
+        } else {
+            format!("{}/{}", base.trim_end_matches('/'), upstream_id.trim())
+        };
+        let replaced = with_id.replace("{model}", model.trim());
+        if replaced.starts_with('/') {
+            replaced
+        } else {
+            format!("/{}", replaced)
+        }
+    }
+
+    pub fn extract_task_id(&self, parsed: &Value) -> Option<String> {
+        let paths = if self.task_id_paths.is_empty() {
+            default_image_task_id_paths()
+        } else {
+            self.task_id_paths.clone()
+        };
+        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+    }
+
+    pub fn extract_raw_status(&self, parsed: &Value) -> Option<String> {
+        let paths = if self.status_paths.is_empty() {
+            default_image_status_paths()
+        } else {
+            self.status_paths.clone()
+        };
+        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+    }
+
+    pub fn normalize_status(&self, raw_status: &str) -> &'static str {
+        let trimmed = raw_status.trim();
+        if trimmed.is_empty() {
+            return "in_progress";
+        }
+        for (k, v) in &self.status_map {
+            if k.trim().eq_ignore_ascii_case(trimmed) {
+                return match v.trim().to_ascii_lowercase().as_str() {
+                    "queued" => "queued",
+                    "in_progress" | "processing" | "running" => "in_progress",
+                    "completed" | "succeeded" | "success" => "completed",
+                    "failed" | "error" => "failed",
+                    _ => "in_progress",
+                };
+            }
+        }
+        match trimmed.to_ascii_lowercase().as_str() {
+            "queued" | "pending" | "submitted" | "created" | "waiting" | "init" | "in_queue" | "not_start" => {
+                "queued"
+            }
+            "in_progress" | "processing" | "running" | "generating" | "working" | "rendering" | "started" => {
+                "in_progress"
+            }
+            "completed" | "complete" | "succeeded" | "succeed" | "success" | "done" | "finished" | "ready" => {
+                "completed"
+            }
+            "failed" | "fail" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "expired"
+            | "timeout" | "rejected" | "modal" => "failed",
+            _ => "in_progress",
+        }
+    }
+
+    pub fn extract_progress(&self, parsed: &Value, normalized_status: &str) -> u64 {
+        let paths = if self.progress_paths.is_empty() {
+            default_image_progress_paths()
+        } else {
+            self.progress_paths.clone()
+        };
+        if let Some(raw) = VideoAsyncRule::extract_first_by_paths(parsed, &paths) {
+            let cleaned = raw.trim().trim_end_matches('%').trim();
+            if let Ok(n) = cleaned.parse::<f64>() {
+                if n.is_finite() {
+                    let pct = if n > 0.0 && n <= 1.0 && raw.contains('.') {
+                        (n * 100.0).round() as u64
+                    } else {
+                        n.round().clamp(0.0, 100.0) as u64
+                    };
+                    return pct.min(100);
+                }
+            }
+        }
+        match normalized_status {
+            "completed" => 100,
+            "queued" => 0,
+            "failed" => 100,
+            _ => 35,
+        }
+    }
+
+    pub fn extract_image_urls(&self, parsed: &Value, extra_compat_paths: &[String]) -> Vec<String> {
+        let mut combined: Vec<String> = Vec::new();
+        combined.extend(extra_compat_paths.iter().cloned());
+        if self.image_url_paths.is_empty() {
+            combined.extend(default_image_url_paths());
+        } else {
+            combined.extend(self.image_url_paths.iter().cloned());
+        }
+        let mut out = Vec::new();
+        let mut hits = Vec::new();
+        for p in &combined {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let segs: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
+            if segs.is_empty() {
+                continue;
+            }
+            hits.clear();
+            walk_json_segments(parsed, &segs, &mut hits, 0);
+            for h in &hits {
+                let u = h.trim();
+                if (u.starts_with("http://")
+                    || u.starts_with("https://")
+                    || u.starts_with("data:image/")
+                    || u.starts_with('/'))
+                    && !out.iter().any(|existing: &String| existing == u)
+                {
+                    out.push(u.to_string());
+                }
+            }
+            if !out.is_empty() {
+                break;
+            }
+        }
+        out
+    }
+
+    pub fn extract_grid_url(&self, parsed: &Value) -> Option<String> {
+        let paths = if self.grid_url_paths.is_empty() {
+            default_image_grid_url_paths()
+        } else {
+            self.grid_url_paths.clone()
+        };
+        let mut hits = Vec::new();
+        for p in &paths {
+            let trimmed = p.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let segs: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
+            if segs.is_empty() {
+                continue;
+            }
+            hits.clear();
+            walk_json_segments(parsed, &segs, &mut hits, 0);
+            if let Some(u) = hits
+                .iter()
+                .map(|s| s.trim())
+                .find(|s| s.starts_with("http://") || s.starts_with("https://") || s.starts_with('/'))
+            {
+                return Some(u.to_string());
+            }
+        }
+        None
+    }
+
+    pub fn extract_error_message(&self, parsed: &Value) -> Option<String> {
+        let paths = if self.error_paths.is_empty() {
+            default_image_error_paths()
+        } else {
+            self.error_paths.clone()
+        };
+        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FailoverRule {
     #[serde(default = "default_retry_status", alias = "retry_on_status")]
     pub retry_status: Vec<u16>,
     #[serde(default = "default_abort_status", alias = "abort_on_status", alias = "never_retry_status")]
     pub abort_status: Vec<u16>,
+    #[serde(default)]
+    pub retry_keywords: Vec<String>,
     #[serde(default = "default_abort_keywords")]
     pub abort_keywords: Vec<String>,
     #[serde(default = "default_shrink_policy")]
@@ -838,6 +1273,7 @@ impl Default for FailoverRule {
         Self {
             retry_status: default_retry_status(),
             abort_status: default_abort_status(),
+            retry_keywords: Vec::new(),
             abort_keywords: default_abort_keywords(),
             shrink_policy: default_shrink_policy(),
             exclude_models: Vec::new(),
@@ -860,10 +1296,21 @@ fn default_abort_status() -> Vec<u16> {
 
 fn default_abort_keywords() -> Vec<String> {
     vec![
+        "unsafe".into(),
+        "prompt or image unsafe".into(),
+        "prohibited_content".into(),
+        "image_prohibited_content".into(),
+        "image_safety".into(),
+        "image_other".into(),
+        "content_policy_violation".into(),
+        "safety_violation".into(),
+        "unable to show the generated".into(),
+        "image generation blocked".into(),
         "safety".into(),
         "policy".into(),
         "nudity".into(),
         "prohibited".into(),
+        "recitation".into(),
         "违反了".into(),
         "裸露".into(),
         "色情".into(),
@@ -884,19 +1331,48 @@ impl FailoverRule {
             .any(|pat| wildcard_match_ci(pat, model))
     }
 
-    pub fn should_retry_on_error(&self, status: u16, err_text: &str, model: &str) -> bool {
-        if self.matches_excluded_model(model) {
-            return false;
-        }
-        if self.abort_status.contains(&status) {
+    pub fn matches_abort_keyword(&self, err_text: &str) -> bool {
+        if err_text.trim().is_empty() || self.abort_keywords.is_empty() {
             return false;
         }
         let lower_err = err_text.to_lowercase();
         for kw in &self.abort_keywords {
             let k = kw.trim().to_lowercase();
             if !k.is_empty() && lower_err.contains(&k) {
-                return false;
+                return true;
             }
+        }
+        false
+    }
+
+    pub fn matches_retry_keyword(&self, err_text: &str) -> bool {
+        if err_text.trim().is_empty() || self.retry_keywords.is_empty() {
+            return false;
+        }
+        let lower_err = err_text.to_lowercase();
+        for kw in &self.retry_keywords {
+            let k = kw.trim().to_lowercase();
+            if !k.is_empty() && lower_err.contains(&k) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Unified 4-tier failover predicate:
+    /// `exclude_models` -> `abort_keywords` (highest priority) -> `retry_keywords` -> `abort_status` -> `retry_status`.
+    pub fn should_retry_on_error(&self, status: u16, err_text: &str, model: &str) -> bool {
+        if self.matches_excluded_model(model) {
+            return false;
+        }
+        if self.matches_abort_keyword(err_text) {
+            return false;
+        }
+        if self.matches_retry_keyword(err_text) {
+            return true;
+        }
+        if self.abort_status.contains(&status) {
+            return false;
         }
         self.retry_status.contains(&status)
     }
@@ -940,6 +1416,7 @@ pub fn load_rule_registry_multi(dirs: &[&Path]) -> HashMap<String, RuleDef> {
         BUILTIN_OPENAI_IMAGE,
         BUILTIN_GEMINI_DUAL,
         BUILTIN_VIDEO_STANDARD,
+        BUILTIN_GEMINI_VIDEO,
         BUILTIN_OPENAI_STANDARD,
         BUILTIN_GEMINI_STANDARD,
     ] {
@@ -971,20 +1448,43 @@ mod tests {
     #[test]
     fn test_builtin_rules_and_failover_predicates() {
         let reg = load_rule_registry(None);
-        assert_eq!(reg.len(), 5, "only 5 official standard protocol defaults are built-in");
+        assert_eq!(reg.len(), 6, "only 6 official standard protocol defaults are built-in");
         assert!(reg.contains_key("openai-image"));
         assert!(reg.contains_key("gemini-dual"));
         assert!(reg.contains_key("video-standard"));
+        assert!(reg.contains_key("gemini-video"));
         assert!(reg.contains_key("openai-standard"));
         assert!(reg.contains_key("gemini-standard"));
         assert!(!reg["openai-image"].description.is_empty());
 
-        for legacy_id in ["openai-ext", "openai-codex", "openai-json-url", "openai-json-single", "video-async-generic"] {
+        for legacy_id in [
+            "openai-ext",
+            "openai-codex",
+            "openai-json-url",
+            "openai-json-single",
+            "video-async-generic",
+            "image-async-generic",
+        ] {
             let tpl = legacy_custom_rule_template(legacy_id).expect(legacy_id);
             assert!(!tpl.builtin);
             assert_eq!(tpl.id, legacy_id);
         }
         assert!(legacy_custom_rule_template("video-async-generic").unwrap().video_async.is_active());
+        let ia_tpl = legacy_custom_rule_template("image-async-generic").unwrap();
+        assert!(ia_tpl.image_async.is_active());
+        let sample_poll = json!({
+            "data": {
+                "status": "completed",
+                "progress": "100%",
+                "image_urls": ["https://upstream.test/1.png", "https://upstream.test/2.png"],
+                "grid_image_url": "https://upstream.test/grid.png"
+            }
+        });
+        assert_eq!(ia_tpl.image_async.extract_image_urls(&sample_poll, &[]).len(), 2);
+        assert_eq!(
+            ia_tpl.image_async.extract_grid_url(&sample_poll).as_deref(),
+            Some("https://upstream.test/grid.png")
+        );
 
         let mut rule = reg["gemini-dual"].failover.clone();
         rule.exclude_models = vec!["*pro*".into()];
@@ -992,6 +1492,15 @@ mod tests {
         assert!(!rule.should_retry_on_error(504, "gateway timeout", "image-alias-pro"));
         assert!(!rule.should_retry_on_error(400, "invalid size", "image-alias-3"));
         assert!(!rule.should_retry_on_error(502, "blocked by safety policy", "image-alias-3"));
+        // Disguised 503 `"prompt or image unsafe"` must abort failover via `abort_keywords` ("unsafe")
+        assert!(!rule.should_retry_on_error(503, "prompt or image unsafe", "image-alias-3"));
+        // Custom `retry_keywords` overrides non-retry status (e.g. HTTP 400 rate limit), while `abort_keywords` still wins
+        rule.retry_keywords = vec!["queue temporarily full".into(), "system busy".into()];
+        assert!(rule.should_retry_on_error(400, "Queue temporarily full, try later", "image-alias-3"));
+        assert!(!rule.should_retry_on_error(400, "Queue temporarily full due to unsafe prompt", "image-alias-3"));
+        // User adding `"service is busy"` to `abort_keywords` blocks 429 failover cleanly
+        rule.abort_keywords.push("service is busy".into());
+        assert!(!rule.should_retry_on_error(429, "Service is busy. Please try again later.", "image-alias-3"));
     }
 
     #[test]

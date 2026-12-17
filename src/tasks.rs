@@ -1,5 +1,6 @@
 use anyhow::Result;
 use dashmap::DashMap;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -103,8 +104,78 @@ impl TaskStore {
             && task_id[4..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
     }
 
+    pub fn is_valid_binding_key(key: &str) -> bool {
+        key.len() == 38
+            && key.starts_with("vbind_")
+            && key[6..].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+    }
+
     pub fn is_video_task_id(task_id: &str) -> bool {
         task_id.starts_with("vid_") && Self::is_valid_task_id(task_id)
+    }
+
+    pub fn normalize_video_binding_id(raw_id: &str) -> String {
+        let decoded = crate::relay::percent_decode_utf8(raw_id.trim());
+        let clean = decoded.trim().trim_matches('/');
+        if clean.is_empty() {
+            return String::new();
+        }
+        let after_ops = if let Some((_, tail)) = clean.rsplit_once("/operations/") {
+            tail
+        } else if let Some(tail) = clean.strip_prefix("operations/") {
+            tail
+        } else {
+            clean
+        };
+        let stripped = after_ops
+            .strip_suffix("/content")
+            .unwrap_or(after_ops)
+            .trim()
+            .trim_matches('/');
+        stripped.to_string()
+    }
+
+    pub fn video_binding_key(route_prefix: &str, raw_id: &str) -> Option<String> {
+        let norm = Self::normalize_video_binding_id(raw_id);
+        if norm.is_empty() {
+            return None;
+        }
+        let pfx = route_prefix.trim().trim_end_matches('/');
+        let mut hasher = Sha256::new();
+        hasher.update(pfx.as_bytes());
+        hasher.update(b"\0");
+        hasher.update(norm.as_bytes());
+        let digest = hex::encode(hasher.finalize());
+        Some(format!("vbind_{}", &digest[..32]))
+    }
+
+    pub async fn put_video_binding(&self, binding: &VideoTaskBinding) -> Result<()> {
+        let Some(key) = Self::video_binding_key(&binding.route_prefix, &binding.raw_id) else {
+            return Ok(());
+        };
+        let mut val = serde_json::to_value(binding)?;
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("status".into(), Value::String("completed".into()));
+        }
+        self.put(&key, val).await
+    }
+
+    pub async fn get_video_binding(&self, route_prefix: &str, raw_id: &str) -> Option<VideoTaskBinding> {
+        let key = Self::video_binding_key(route_prefix, raw_id)?;
+        if !Self::is_valid_binding_key(&key) {
+            return None;
+        }
+        if let Some(v) = self.cache.get(&key) {
+            if let Ok(parsed) = serde_json::from_value::<VideoTaskBinding>(v.clone()) {
+                return Some(parsed);
+            }
+        }
+        let path = self.record_path(&key);
+        let bytes = fs::read(&path).await.ok()?;
+        let val: Value = serde_json::from_slice(&bytes).ok()?;
+        let parsed: VideoTaskBinding = serde_json::from_value(val.clone()).ok()?;
+        self.cache.insert(key, val);
+        Some(parsed)
     }
 
     pub fn hash_auth(auth_or_key: &str) -> String {
@@ -211,34 +282,38 @@ impl TaskStore {
             return Some(parsed);
         }
 
-        // Stale non-terminal safeguard: if a hard crash (`SIGKILL`) left a task orphaned
-        // past the stale lease timeout, settle it to `failed` so callers do not poll forever.
-        let now_sec = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_secs();
-        let last_ts = parsed
-            .get("updated_at")
-            .or_else(|| parsed.get("created_at"))
-            .and_then(|v| v.as_u64())
-            .unwrap_or(0);
-        if last_ts > 0 && now_sec.saturating_sub(last_ts) > self.stale_timeout_secs {
-            let mut failed = parsed.clone();
-            if let Some(obj) = failed.as_object_mut() {
-                obj.insert("status".into(), Value::String("failed".into()));
-                obj.insert("progress".into(), Value::String("100%".into()));
-                obj.insert("completed_at".into(), json!(now_sec));
-                obj.insert("image_count".into(), json!(0));
-                obj.insert(
-                    "error".into(),
-                    json!({
-                        "code": "task_interrupted",
-                        "message": "Task expired without completion after gateway restart",
-                    }),
-                );
+        // Stale non-terminal safeguard for in-process background image tasks (`img_*`):
+        // if a hard crash (`SIGKILL`) left an in-process task orphaned past the stale lease timeout,
+        // settle it to `failed` so callers do not poll forever. Remote upstream video tasks (`vid_*`)
+        // execute on the upstream and are refreshed on poll, so do not auto-fail them locally.
+        if task_id.starts_with("img_") {
+            let now_sec = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs();
+            let last_ts = parsed
+                .get("updated_at")
+                .or_else(|| parsed.get("created_at"))
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            if last_ts > 0 && now_sec.saturating_sub(last_ts) > self.stale_timeout_secs {
+                let mut failed = parsed.clone();
+                if let Some(obj) = failed.as_object_mut() {
+                    obj.insert("status".into(), Value::String("failed".into()));
+                    obj.insert("progress".into(), Value::String("100%".into()));
+                    obj.insert("completed_at".into(), json!(now_sec));
+                    obj.insert("image_count".into(), json!(0));
+                    obj.insert(
+                        "error".into(),
+                        json!({
+                            "code": "task_interrupted",
+                            "message": "Task expired without completion after gateway restart",
+                        }),
+                    );
+                }
+                let _ = self.put(task_id, failed.clone()).await;
+                return Some(failed);
             }
-            let _ = self.put(task_id, failed.clone()).await;
-            return Some(failed);
         }
 
         Some(parsed)
@@ -273,7 +348,9 @@ async fn sweep_dir(dir: &Path, cache: &DashMap<String, Value>, ttl: Duration) ->
         let Some(name_str) = fname.to_str() else {
             continue;
         };
-        if (!name_str.starts_with("img_") && !name_str.starts_with("vid_")) || !name_str.ends_with(".json") {
+        if (!name_str.starts_with("img_") && !name_str.starts_with("vid_") && !name_str.starts_with("vbind_"))
+            || !name_str.ends_with(".json")
+        {
             continue;
         }
         if let Ok(meta) = entry.metadata().await {
@@ -289,6 +366,27 @@ async fn sweep_dir(dir: &Path, cache: &DashMap<String, Value>, ttl: Duration) ->
         }
     }
     Ok(removed)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VideoTaskBinding {
+    pub route_prefix: String,
+    pub raw_id: String,
+    #[serde(default)]
+    pub upstream_op_name: String,
+    pub upstream_origin: String,
+    #[serde(default)]
+    pub pool_id: String,
+    #[serde(default)]
+    pub use_fallback_key: bool,
+    #[serde(default)]
+    pub self_pool_semantics: bool,
+    #[serde(default)]
+    pub model: String,
+    #[serde(default)]
+    pub auth_hash: String,
+    #[serde(default)]
+    pub created_at: u64,
 }
 
 #[cfg(test)]
@@ -394,5 +492,40 @@ mod tests {
         let settled = store.get(tid).await.unwrap();
         assert_eq!(settled["status"], "failed");
         assert_eq!(settled["error"]["code"], "task_interrupted");
+
+        // Remote video task (`vid_*`) MUST NOT locally auto-fail past stale_timeout_secs
+        let vid_tid = "vid_22223333444455556666777788889999";
+        store
+            .put(
+                vid_tid,
+                json!({ "id": vid_tid, "status": "in_progress", "created_at": 1000u64, "progress": 25 }),
+            )
+            .await
+            .unwrap();
+        let vid_loaded = store.get(vid_tid).await.unwrap();
+        assert_eq!(vid_loaded["status"], "in_progress");
+
+        // Sticky `VideoTaskBinding` normalizes operation paths and persists across processes
+        let b = VideoTaskBinding {
+            route_prefix: "/video".into(),
+            raw_id: "models/gemini-omni-1.2-flash/operations/omni-1~omni-2".into(),
+            upstream_op_name: "models/gemini-omni-1.2-flash/operations/omni-1~omni-2".into(),
+            upstream_origin: "http://127.0.0.1:2048".into(),
+            pool_id: "pool-2".into(),
+            use_fallback_key: false,
+            self_pool_semantics: true,
+            model: "gemini-omni-1.2-flash".into(),
+            auth_hash: TaskStore::hash_auth("sk-user"),
+            created_at: 2000,
+        };
+        store.put_video_binding(&b).await.unwrap();
+        let store_reloaded = TaskStore::new(tmp.path().to_path_buf(), 86400);
+        let hit1 = store_reloaded.get_video_binding("/video", "operations/omni-1~omni-2").await.unwrap();
+        let hit2 = store_reloaded
+            .get_video_binding("/video", "models/gemini-omni-1.2-flash/operations/omni-1%7Eomni-2")
+            .await
+            .unwrap();
+        assert_eq!(hit1.pool_id, "pool-2");
+        assert_eq!(hit2.upstream_origin, "http://127.0.0.1:2048");
     }
 }

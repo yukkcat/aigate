@@ -1,0 +1,56 @@
+# 自定义规则参考示例 6：异步轮询生图接口（如第三方异步生图 / Midjourney / Flux / ComfyUI 异步任务）统一转全协议与 R2 脱敏
+id = "custom-image-async-adapter"
+name = "异步生图轮询转全协议 (通用模板)"
+description = "将上游异步提交 + 轮询的生图接口声明式转换为 OpenAI 画图全协议（/v1/images/*、Chat、Responses、异步 /v1/images/tasks）与 Gemini :generateContent，自动把全部结果图及宫格合集图转存自有 R2 或本地存储脱敏。"
+protocol = "openai"
+
+[compat]
+upstream_input_media = "json_url"
+single_image_field = ""
+multi_image_field = "image_urls"
+image_object_key = ""
+# 支持 "openai_standard" | "passthrough" | "aspect_ratio" (如 1792x1024 自动转为 16:9) | "prompt_inject" | "gemini_nested"
+size_mode = "aspect_ratio"
+delivery_mode = "r2_url"
+fanout_multi_n = false
+bridge_chat_to_images = true
+strip_fields = ["model", "n", "response_format", "output_format", "aspect_ratio", "aspectRatio", "user"]
+
+[compat.inject_fields]
+# 按上游接口需求声明式注入固定参数（无需修改任何代码）
+
+[image_async]
+enabled = true
+submit_endpoint = "/v1/images/async/generations"
+i2i_submit_endpoint = ""
+poll_endpoint = "/v1/images/async/{id}"
+poll_method = "GET"
+poll_interval_ms = 2500
+preserve_all_outputs = true
+task_id_paths = ["task_id", "id", "data.task_id", "data.id", "data.0.task_id", "data.0.id", "request_id"]
+status_paths = ["status", "state", "task_status", "data.status", "data.state", "data.task_status"]
+progress_paths = ["progress", "data.progress", "output.progress"]
+image_url_paths = [
+  "image_urls.*",
+  "data.image_urls.*",
+  "result.images.*.url",
+  "result.images.*",
+  "data.result.images.*.url",
+  "data.result.images.*",
+  "images.*.url",
+  "images.*",
+  "image_url",
+  "data.image_url",
+  "output.results.*.url"
+]
+grid_url_paths = ["grid_image_url", "data.grid_image_url", "result.grid_image_url", "data.result.grid_image_url"]
+error_paths = ["fail_reason", "data.fail_reason", "error.message", "error", "data.error.message", "description", "message", "data.message"]
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+retry_keywords = []
+abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "recitation", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

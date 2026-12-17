@@ -1,5 +1,6 @@
 pub mod banana;
 pub mod cdn;
+pub mod image_async;
 pub mod oai;
 pub mod video_adapter;
 
@@ -638,19 +639,34 @@ pub fn json_error(status: StatusCode, msg: &str, err_type: &str) -> Response {
 
 pub fn extract_embedded_upstream_error(parsed: &Value) -> Option<(u16, String)> {
     let obj = parsed.as_object()?;
+    let is_async_task_envelope = obj.get("object").and_then(|v| v.as_str()) == Some("video")
+        || (obj.contains_key("name") && obj.get("done").and_then(|v| v.as_bool()).is_some());
+    if is_async_task_envelope {
+        return None;
+    }
     if let Some(err) = obj.get("error") {
-        let code = err
-            .get("code")
-            .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
-            .unwrap_or(502) as u16;
-        let msg = err
-            .get("message")
-            .and_then(|v| v.as_str())
-            .or_else(|| err.as_str())
-            .unwrap_or("Upstream returned embedded error")
-            .to_string();
-        let st = if (400..600).contains(&code) { code } else { 502 };
-        return Some((st, msg));
+        let non_empty_err = match err {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            Value::String(s) => !s.trim().is_empty(),
+            Value::Object(m) => !m.is_empty(),
+            Value::Array(a) => !a.is_empty(),
+            Value::Number(_) => true,
+        };
+        if non_empty_err {
+            let code = err
+                .get("code")
+                .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok())))
+                .unwrap_or(502) as u16;
+            let msg = err
+                .get("message")
+                .and_then(|v| v.as_str())
+                .or_else(|| err.as_str())
+                .unwrap_or("Upstream returned embedded error")
+                .to_string();
+            let st = if (400..600).contains(&code) { code } else { 502 };
+            return Some((st, msg));
+        }
     }
     if let Some(code) = obj.get("code").and_then(|v| v.as_i64()) {
         if (400..600).contains(&code) && !obj.contains_key("candidates") && !obj.contains_key("data") {

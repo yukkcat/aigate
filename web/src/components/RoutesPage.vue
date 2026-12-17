@@ -95,7 +95,16 @@ function normalizeRouteKindValue(k) {
 function resolveRuleCategory(rl) {
   if (!rl) return "openai_image";
   const p = String(rl.protocol || "").trim().toLowerCase();
-  if (p === "openai_video" || p === "video" || rl.video_async?.enabled || rl.id === "video-standard") return "openai_video";
+  if (
+    p === "openai_video"
+    || p === "gemini_video"
+    || p === "video"
+    || rl.video_async?.enabled
+    || rl.id === "video-standard"
+    || rl.id === "gemini-video"
+  ) {
+    return "openai_video";
+  }
   if (p === "openai_standard" || rl.id === "openai-standard") return "openai_standard";
   if (p === "gemini_standard" || rl.id === "gemini-standard") return "gemini_standard";
   if (p.includes("gemini")) return "gemini_dual";

@@ -37,6 +37,7 @@ image_object_key = ""
 # 2. 尺寸与比例基础兼容模式：
 # - "passthrough"     : 原样保留客户端传入的所有尺寸与比例字段（适合自建满血号池）
 # - "openai_standard" : 保持标准 OpenAI 尺寸，配合 strip_fields 剔除非官方字段（适合严格官方 / 官转接口）
+# - "aspect_ratio"    : 自动将像素宽高（如 1792x1024）折算为 W:H 画幅比例（如 16:9）
 # - "prompt_inject"   : 收敛为标准 1024x1024 / 1536x1024 / 1024x1536 并自动向 prompt 注入构图比例指令
 # - "gemini_nested"   : 自动映射至 Gemini generationConfig.imageConfig (imageSize / aspectRatio / background)
 size_mode = "passthrough"
@@ -131,8 +132,11 @@ retry_status = [429, 500, 502, 503, 504]
 # 绝不触发兜底的客户端参数或鉴权错误状态码：
 abort_status = [400, 401, 403, 413, 422, 451]
 
-# 内容安全拦截免重试关键词（即使上游返回 500/502，命中关键词也立即停止兜底并原样透传错误）：
-abort_keywords = ["safety", "policy", "nudity", "prohibited", "blocklist", "违反了", "裸露", "色情"]
+# 命中关键词强制触发切备/重试（即使上游把限流/繁忙包进非重试状态码，命中也自动切备；优先级低于 abort_keywords）：
+retry_keywords = []
+
+# 内容安全拦截或免重试关键词（最高优先级：即使上游返回 500/502/503，命中关键词也立即停止兜底并原样透传错误）：
+abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "blocklist", "违反了", "裸露", "色情"]
 
 # 像素缩水审计策略（分组级开关也可在监控台实时切换）：
 shrink_policy = "audit"

@@ -23,10 +23,11 @@ use serde_json::{json, Value};
 use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ImageBridgeMode {
+pub(crate) enum ImageBridgeMode {
     None,
     Chat,
     Responses,
+    Gemini { inline_b64: bool },
 }
 
 #[derive(Debug, Clone, Default)]
@@ -329,9 +330,13 @@ fn apply_codex_ratio_to_responses(payload: &mut Value, custom_template: &str) ->
     changed
 }
 
-async fn fetch_oai_output_image(state: &GatewayState, route_cfg: &RouteConfig, u: &str) -> Option<(Bytes, String)> {
+pub(crate) async fn fetch_oai_output_image(state: &GatewayState, route_cfg: &RouteConfig, u: &str) -> Option<(Bytes, String)> {
     let custom_oss = route_cfg.oss_origin.trim().trim_end_matches('/');
+    let own_media = state.cfg.active_public_media_origin();
+    let own_img = state.cfg.active_public_image_origin();
     let trusted = (!custom_oss.is_empty() && u.starts_with(custom_oss))
+        || (!own_media.is_empty() && u.starts_with(&own_media))
+        || (!own_img.is_empty() && u.starts_with(&own_img))
         || state.cfg.has_trusted_origin_prefix(u);
     if trusted {
         let resp = state.http.get(u).send().await.ok()?;
@@ -593,7 +598,7 @@ async fn build_bridged_image_request(
             (p, imgs, None)
         }
         ImageBridgeMode::Responses => extract_responses_prompt_and_images(orig_payload),
-        ImageBridgeMode::None => return None,
+        ImageBridgeMode::Gemini { .. } | ImageBridgeMode::None => return None,
     };
     if raw_prompt.is_empty() && raw_imgs.is_empty() {
         return None;
@@ -1231,21 +1236,38 @@ pub async fn handle_oai_relay(
         Err(resp) => return resp,
     };
 
-    let auth = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    if auth.is_empty() {
-        return json_error(StatusCode::UNAUTHORIZED, "Missing Authorization header", "authentication_error");
-    }
+    let Some((auth, caller_raw_key)) =
+        crate::relay::video_adapter::extract_unified_caller_credentials(&headers, query)
+    else {
+        return json_error(
+            StatusCode::UNAUTHORIZED,
+            "Missing Authorization or x-goog-api-key header",
+            "authentication_error",
+        );
+    };
+    let clean_oai_query = if query.contains("key=") {
+        let kept: Vec<&str> = query
+            .trim_start_matches('?')
+            .split('&')
+            .filter(|kv| !kv.is_empty() && !kv.starts_with("key="))
+            .collect();
+        if kept.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", kept.join("&"))
+        }
+    } else {
+        query.to_string()
+    };
+    let query = clean_oai_query.as_str();
 
     let rule = state.cfg.resolve_route_rule(route_cfg);
     let mut default_primary_origin = route_cfg.primary_origin.clone();
     let mut primary_auth = auth.clone();
+    let mut primary_pool_id = String::new();
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some((_, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
+        if let Some((pid, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
+            primary_pool_id = pid;
             default_primary_origin = p_orig;
             if !p_key.is_empty() {
                 primary_auth = format!("Bearer {}", p_key);
@@ -1260,9 +1282,73 @@ pub async fn handle_oai_relay(
     let public_origin = extract_public_origin(&headers, &state.cfg);
     let model_map = build_effective_model_map(&rule.compat.model_map, &route_cfg.model_map, &headers);
 
-    // Declarative non-standard async video -> standard OpenAI `/v1/videos` adapter (`[video_async]`)
-    if rule.video_async.is_active() {
-        if let Some(action) = crate::relay::video_adapter::match_video_adapter_action(&method, sub_path) {
+    // 1. Official Google Gemini `:predictLongRunning` and `/v1beta/operations/{id}` video endpoints
+    //    (supported natively on `gemini-video` rules and bridged automatically on `video-standard` / `[video_async]` rules)
+    if let Some(gem_action) = crate::relay::video_adapter::match_gemini_video_action(&method, sub_path) {
+        return crate::relay::video_adapter::handle_gemini_video_endpoint(
+            state,
+            gem_action,
+            &headers,
+            raw_bytes,
+            route_cfg,
+            &rule,
+            &upstream_origin,
+            &primary_auth,
+            &primary_pool_id,
+            &auth,
+            &caller_raw_key,
+            &public_origin,
+            model_map.as_ref(),
+            site,
+            tracker,
+        )
+        .await;
+    }
+
+    // 1b. Gemini Files API streaming passthrough (`/v1beta/files/{id}:download?alt=media`, `/upload/v1beta/files`)
+    //     for zero-R2 direct Google account Drive streaming on `gemini-video` / `video-standard` routes
+    if crate::relay::video_adapter::is_gemini_files_sub_path(sub_path) {
+        let primary_goog_key = primary_auth
+            .strip_prefix("Bearer ")
+            .or_else(|| primary_auth.strip_prefix("bearer "))
+            .unwrap_or(&primary_auth)
+            .trim();
+        return crate::relay::video_adapter::handle_gemini_files_passthrough(
+            state,
+            &method,
+            &headers,
+            raw_bytes,
+            route_cfg,
+            sub_path,
+            query,
+            &upstream_origin,
+            &primary_auth,
+            primary_goog_key,
+            &auth,
+            &public_origin,
+            tracker,
+        )
+        .await;
+    }
+
+    // 2. OpenAI `/v1/videos` endpoints handled by `video_adapter` when:
+    //    - `[video_async]` declarative third-party adapter is active, OR
+    //    - upstream protocol is `gemini_video` (OpenAI `/v1/videos` -> Gemini `:predictLongRunning` bridge), OR
+    //    - polling / streaming / deleting a gateway-bridged `vid_<uuid>` task ID
+    if let Some(action) = crate::relay::video_adapter::match_video_adapter_action(&method, sub_path) {
+        let is_gemini_video_proto = matches!(
+            rule.protocol.trim().to_ascii_lowercase().as_str(),
+            "gemini_video" | "gemini-video"
+        );
+        let is_bridged_vid_task = match &action {
+            crate::relay::video_adapter::VideoAdapterAction::Submit => false,
+            crate::relay::video_adapter::VideoAdapterAction::Poll(tid)
+            | crate::relay::video_adapter::VideoAdapterAction::Content(tid)
+            | crate::relay::video_adapter::VideoAdapterAction::Delete(tid) => {
+                crate::tasks::TaskStore::is_video_task_id(tid)
+            }
+        };
+        if rule.video_async.is_active() || is_gemini_video_proto || is_bridged_vid_task {
             return crate::relay::video_adapter::handle_video_async_adapter(
                 state,
                 action,
@@ -1273,14 +1359,38 @@ pub async fn handle_oai_relay(
                 &rule,
                 &upstream_origin,
                 &primary_auth,
+                &primary_pool_id,
                 &auth,
+                &caller_raw_key,
                 &public_origin,
                 model_map.as_ref(),
+                false,
                 site,
                 tracker,
             )
             .await;
         }
+    }
+
+    // 3. Declarative async-image submit + poll adapter (`[image_async]`, e.g. Midjourney / Flux async APIs)
+    if rule.image_async.is_active() {
+        return crate::relay::image_async::handle_image_async_relay(
+            state,
+            &headers,
+            &method,
+            raw_bytes,
+            route_cfg,
+            &rule,
+            sub_path,
+            &upstream_origin,
+            &primary_auth,
+            &auth,
+            &public_origin,
+            model_map.as_ref(),
+            site,
+            tracker,
+        )
+        .await;
     }
 
     let raw_ct = headers
@@ -1289,10 +1399,20 @@ pub async fn handle_oai_relay(
         .unwrap_or("")
         .to_string();
 
-    let is_images = sub_path.contains("/images/");
+    let gem_image_action = if rule.compat.bridge_chat_to_images {
+        crate::relay::image_async::match_gemini_image_action(&method, sub_path)
+    } else {
+        None
+    };
+    let mut is_images = sub_path.contains("/images/");
     let is_videos = sub_path.contains("/videos") || sub_path.contains("/video/");
     let is_chat = sub_path.contains("/chat/completions");
     let is_responses = sub_path.contains("/responses");
+    let sub_low_oai = sub_path.to_ascii_lowercase();
+    let is_interactions = sub_low_oai == "/v1beta/interactions"
+        || sub_low_oai.starts_with("/v1beta/interactions/")
+        || sub_low_oai == "/v1/interactions"
+        || sub_low_oai.starts_with("/v1/interactions/");
     let is_json_url_mode = rule.compat.upstream_input_media.eq_ignore_ascii_case("json_url");
     let mut bridge_mode = ImageBridgeMode::None;
     let mut bridge_wants_stream = false;
@@ -1313,16 +1433,39 @@ pub async fn handle_oai_relay(
         if raw_ct.to_ascii_lowercase().contains("application/json") {
             if let Ok(mut payload) = serde_json::from_slice::<Value>(&raw_bytes) {
                 let mut mutated = false;
-                if let Some(m) = payload.get("model").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                if let Some((ref gem_m, gem_stream)) = gem_image_action {
+                    let (oai_v, _, _, inline_b64) =
+                        crate::relay::image_async::extract_gemini_generate_content_to_oai_json(&payload, gem_m);
+                    payload = oai_v;
+                    is_images = true;
+                    target_sub_path = "/v1/images/generations".into();
+                    bridge_mode = ImageBridgeMode::Gemini { inline_b64 };
+                    bridge_wants_stream = gem_stream;
+                    mutated = true;
+                }
+                if let Some(m) = payload
+                    .get("model")
+                    .or_else(|| payload.get("agent"))
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().strip_prefix("models/").unwrap_or(s.trim()).to_string())
+                    .filter(|s| !s.is_empty())
+                {
+                    let has_model_field = payload.get("model").is_some();
                     if let Some(mapped) = lookup_model_map_ci(model_map.as_ref(), &m)
                         .or_else(|| state.cfg.oai_primary_model_map.get(&m.trim().to_ascii_lowercase()).cloned())
                     {
-                        payload["model"] = Value::String(mapped);
+                        if has_model_field {
+                            payload["model"] = Value::String(mapped.clone());
+                        } else {
+                            payload["agent"] = Value::String(mapped.clone());
+                        }
                         mutated = true;
+                        tracker.set_model(&mapped);
+                        model_name = mapped;
+                    } else {
+                        tracker.set_model(&m);
+                        model_name = m;
                     }
-                    let eff_m = payload["model"].as_str().unwrap_or(&m).to_string();
-                    tracker.set_model(&eff_m);
-                    model_name = eff_m;
                 }
                 if is_chat || is_responses {
                     bridge_wants_stream = payload.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -1893,8 +2036,72 @@ pub async fn handle_oai_relay(
     let (cap_ok, _) = state.ops.route_supports_model_fallback(route_cfg, &model_name);
 
     let effective_chain = state.ops.effective_fallback_chain(route_cfg);
-    let effective_upstream_origin = upstream_origin.clone();
-    let effective_primary_auth = primary_auth.clone();
+    let mut effective_upstream_origin = upstream_origin.clone();
+    let mut effective_primary_auth = primary_auth.clone();
+    let mut pinned_existing_video_task = false;
+    if is_videos && !headers.contains_key("x-upstream-origin") {
+        if let Some(
+            crate::relay::video_adapter::VideoAdapterAction::Poll(ref raw_vid)
+            | crate::relay::video_adapter::VideoAdapterAction::Content(ref raw_vid)
+            | crate::relay::video_adapter::VideoAdapterAction::Delete(ref raw_vid),
+        ) = crate::relay::video_adapter::match_video_adapter_action(&method, sub_path)
+        {
+            if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, raw_vid).await {
+                if !binding.upstream_origin.trim().is_empty() {
+                    effective_upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
+                    let (bound_bearer, _) = crate::relay::video_adapter::resolve_bound_upstream_auth(
+                        state,
+                        route_cfg,
+                        &binding,
+                        &auth,
+                    );
+                    if !bound_bearer.is_empty() {
+                        effective_primary_auth = bound_bearer;
+                    }
+                    pinned_existing_video_task = true;
+                }
+            }
+        }
+    }
+    if is_interactions && !pinned_existing_video_task && !headers.contains_key("x-upstream-origin") {
+        let path_int_id = sub_path
+            .strip_prefix("/v1beta/interactions/")
+            .or_else(|| sub_path.strip_prefix("/v1/interactions/"))
+            .map(|rest| rest.split('/').next().unwrap_or("").trim().to_string())
+            .filter(|s| !s.is_empty());
+        let body_prev_id = if path_int_id.is_none()
+            && method == Method::POST
+            && raw_ct.to_ascii_lowercase().contains("application/json")
+        {
+            serde_json::from_slice::<Value>(&raw_bytes)
+                .ok()
+                .and_then(|v| {
+                    v.get("previous_interaction_id")
+                        .and_then(|s| s.as_str())
+                        .map(|s| s.trim().to_string())
+                })
+                .filter(|s| !s.is_empty())
+        } else {
+            None
+        };
+        if let Some(lookup_id) = path_int_id.or(body_prev_id) {
+            if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, &lookup_id).await {
+                if !binding.upstream_origin.trim().is_empty() {
+                    effective_upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
+                    let (bound_bearer, _) = crate::relay::video_adapter::resolve_bound_upstream_auth(
+                        state,
+                        route_cfg,
+                        &binding,
+                        &auth,
+                    );
+                    if !bound_bearer.is_empty() {
+                        effective_primary_auth = bound_bearer;
+                    }
+                    pinned_existing_video_task = true;
+                }
+            }
+        }
+    }
     let routed_direct_to_backup = false;
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
@@ -2175,7 +2382,8 @@ pub async fn handle_oai_relay(
         }
     };
 
-    let can_failover = cap_ok
+    let can_failover = !pinned_existing_video_task
+        && cap_ok
         && route_cfg.enable_fallback
         && !effective_chain.is_empty()
         && state.cfg.controls.read().fallback_enabled;
@@ -2249,6 +2457,9 @@ pub async fn handle_oai_relay(
     }
 
     let mut active_upstream_origin = effective_upstream_origin.clone();
+    let mut winning_auth = effective_primary_auth.clone();
+    let mut winning_pool_id = primary_pool_id.clone();
+    let mut winning_used_fb_key = false;
     let mut buffered_json_resp: Option<(StatusCode, String, String)> = None;
     let mut primary_net_err_reason = String::new();
 
@@ -2311,7 +2522,7 @@ pub async fn handle_oai_relay(
                 let bg_url = full_upstream_content_url.clone();
                 let bg_fld = video_folder_hint.clone();
                 let bg_pub = public_origin.clone();
-                let bg_auth = primary_auth.clone();
+                let bg_auth = effective_primary_auth.clone();
                 let bg_xh = extra_hdrs.clone();
                 tokio::spawn(async move {
                     let mut hdrs = HashMap::new();
@@ -2354,8 +2565,40 @@ pub async fn handle_oai_relay(
         }
     }
 
+    let reason_preview = buffered_json_resp
+        .as_ref()
+        .map(|(st, _, txt)| {
+            crate::ops::format_upstream_error_reason(
+                st.as_u16(),
+                txt,
+                &state.cfg.scrubber,
+                Some(&effective_upstream_origin),
+            )
+        })
+        .unwrap_or_else(|| {
+            if primary_net_err_reason.is_empty() {
+                "网络异常".into()
+            } else {
+                primary_net_err_reason.clone()
+            }
+        });
+    let trigger_status = buffered_json_resp.as_ref().map(|(st, _, _)| st.as_u16());
+    let step_explicit = buffered_json_resp.as_ref().map_or(false, |(st, _, txt)| {
+        !st.is_success()
+            && st.as_u16() != 451
+            && !rule.failover.matches_abort_keyword(txt)
+            && effective_chain
+                .iter()
+                .any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &reason_preview))
+    });
+    let any_step_accepts = effective_chain
+        .iter()
+        .any(|s| s.enabled && !s.is_empty_target() && s.allows_trigger(trigger_status, &reason_preview));
+
     let need_fb_attempt = can_failover
+        && any_step_accepts
         && (buffered_json_resp.is_none()
+            || step_explicit
             || buffered_json_resp
                 .as_ref()
                 .map_or(false, |(st, _, txt)| {
@@ -2365,24 +2608,7 @@ pub async fn handle_oai_relay(
                 }));
 
     if need_fb_attempt {
-        let reason = buffered_json_resp
-            .as_ref()
-            .map(|(st, _, txt)| {
-                crate::ops::format_upstream_error_reason(
-                    st.as_u16(),
-                    txt,
-                    &state.cfg.scrubber,
-                    Some(&effective_upstream_origin),
-                )
-            })
-            .unwrap_or_else(|| {
-                if primary_net_err_reason.is_empty() {
-                    "网络异常".into()
-                } else {
-                    primary_net_err_reason.clone()
-                }
-            });
-        let trigger_status = buffered_json_resp.as_ref().map(|(st, _, _)| st.as_u16());
+        let reason = reason_preview;
         if let Ok(_lease) = state.ops.try_acquire_fallback_lease(site, fb_grp, &model_name) {
             state.ops.record_upstream_failover_out(&effective_upstream_origin);
             let fb_start = now_unix_ms();
@@ -2406,7 +2632,7 @@ pub async fn handle_oai_relay(
 
                 while step_cursor < effective_chain.len() {
                     let step = &effective_chain[step_cursor];
-                    if !step.allows_trigger_status(trigger_status) {
+                    if !step.allows_trigger(trigger_status, &reason) {
                         step_cursor += 1;
                         continue;
                     }
@@ -2433,7 +2659,7 @@ pub async fn handle_oai_relay(
                 if candidate.is_none() && attempt_idx > 0 && (now_unix_ms() - fb_start) < 75_000 {
                     let only_pri = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
                     for step in &effective_chain {
-                        if !step.allows_trigger_status(trigger_status) {
+                        if !step.allows_trigger(trigger_status, &reason) {
                             continue;
                         }
                         if let Some(cand) = state.ops.resolve_step_candidate(
@@ -2455,10 +2681,22 @@ pub async fn handle_oai_relay(
                 let Some(cand) = candidate else {
                     break;
                 };
+                let cand_pool_id = cand.pool_id.clone().unwrap_or_default();
                 let cand_orig = cand.origin;
+                let mut cand_used_global_fb = false;
                 let cand_auth = if cand.api_key.is_empty() {
-                    primary_auth.clone()
+                    auth.clone()
                 } else {
+                    if cand_pool_id.is_empty() {
+                        let matches_step_key = effective_chain.iter().any(|s| {
+                            s.enabled
+                                && s.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(&cand_orig)
+                                && s.api_key.trim() == cand.api_key.trim()
+                        });
+                        if !matches_step_key {
+                            cand_used_global_fb = true;
+                        }
+                    }
                     format!("Bearer {}", cand.api_key)
                 };
                 let mut attempt_body = forward_body.clone();
@@ -2525,6 +2763,9 @@ pub async fn handle_oai_relay(
                         };
                         if fb_st.is_success() && emb_err.is_none() {
                             active_upstream_origin = cand_orig;
+                            winning_auth = cand_auth;
+                            winning_pool_id = cand_pool_id;
+                            winning_used_fb_key = cand_used_global_fb;
                             buffered_json_resp = Some((fb_st, fb_ct, fb_txt));
                             rescued = true;
                             last_fb_outcome = "ok".into();
@@ -2543,9 +2784,7 @@ pub async fn handle_oai_relay(
                             safety_451 = true;
                             break;
                         }
-                        if matches!(code, 400 | 401 | 403 | 413 | 422)
-                            || !rule.failover.should_retry_on_error(code, &fb_txt, &model_name)
-                        {
+                        if !rule.failover.should_retry_on_error(code, &fb_txt, &model_name) {
                             break;
                         }
                     }
@@ -2640,11 +2879,28 @@ pub async fn handle_oai_relay(
                             }
                         }
                         ensure_openai_images_usage(&mut parsed, &usage_prompt_hint, usage_input_media_count, allow_usage_backfill);
-                        if bridge_mode == ImageBridgeMode::Chat {
-                            return format_bridged_images_as_chat(&parsed, &model_name, bridge_wants_stream);
-                        }
-                        if bridge_mode == ImageBridgeMode::Responses {
-                            return format_bridged_images_as_responses(&parsed, &model_name, bridge_wants_stream);
+                        match bridge_mode {
+                            ImageBridgeMode::Chat => {
+                                return format_bridged_images_as_chat(&parsed, &model_name, bridge_wants_stream);
+                            }
+                            ImageBridgeMode::Responses => {
+                                return format_bridged_images_as_responses(&parsed, &model_name, bridge_wants_stream);
+                            }
+                            ImageBridgeMode::Gemini { inline_b64 } => {
+                                let force_gem_url =
+                                    !matches!(route_cfg.kind, crate::config::RouteKind::OpenAi) && route_cfg.force_url;
+                                return crate::relay::image_async::format_bridged_images_as_gemini(
+                                    &parsed,
+                                    &model_name,
+                                    bridge_wants_stream,
+                                    inline_b64,
+                                    force_gem_url,
+                                    state,
+                                    route_cfg,
+                                )
+                                .await;
+                            }
+                            ImageBridgeMode::None => {}
                         }
                         return (status, Json(parsed)).into_response();
                     }
@@ -2756,18 +3012,85 @@ pub async fn handle_oai_relay(
                 }
 
                 if is_videos {
+                    if method == Method::POST {
+                        if let Some(vid_id) = parsed
+                            .get("id")
+                            .or_else(|| parsed.get("task_id"))
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.trim().to_string())
+                            .filter(|s| !s.is_empty())
+                        {
+                            let now_sec = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .unwrap_or_default()
+                                .as_secs();
+                            let auth_hash = crate::tasks::TaskStore::hash_auth(if caller_raw_key.is_empty() {
+                                &auth
+                            } else {
+                                &caller_raw_key
+                            });
+                            let _ = state
+                                .tasks
+                                .put_video_binding(&crate::tasks::VideoTaskBinding {
+                                    route_prefix: route_cfg.prefix.clone(),
+                                    raw_id: vid_id,
+                                    upstream_op_name: String::new(),
+                                    upstream_origin: active_upstream_origin.clone(),
+                                    pool_id: winning_pool_id.clone(),
+                                    use_fallback_key: winning_used_fb_key,
+                                    self_pool_semantics: true,
+                                    model: model_name.clone(),
+                                    auth_hash,
+                                    created_at: now_sec,
+                                })
+                                .await;
+                        }
+                    }
                     let _ = crate::relay::cdn::solidify_video_response_json(
                         &mut parsed,
                         state,
                         route_cfg,
                         &rule,
                         &active_upstream_origin,
-                        &primary_auth,
+                        &winning_auth,
                         "",
                         &public_origin,
                     )
                     .await;
                     return (status, Json(parsed)).into_response();
+                }
+                if is_interactions && method == Method::POST {
+                    if let Some(int_id) = parsed
+                        .get("id")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                    {
+                        let now_sec = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .unwrap_or_default()
+                            .as_secs();
+                        let auth_hash = crate::tasks::TaskStore::hash_auth(if caller_raw_key.is_empty() {
+                            &auth
+                        } else {
+                            &caller_raw_key
+                        });
+                        let _ = state
+                            .tasks
+                            .put_video_binding(&crate::tasks::VideoTaskBinding {
+                                route_prefix: route_cfg.prefix.clone(),
+                                raw_id: int_id,
+                                upstream_op_name: String::new(),
+                                upstream_origin: active_upstream_origin.clone(),
+                                pool_id: winning_pool_id.clone(),
+                                use_fallback_key: winning_used_fb_key,
+                                self_pool_semantics: true,
+                                model: model_name.clone(),
+                                auth_hash,
+                                created_at: now_sec,
+                            })
+                            .await;
+                    }
                 }
             }
         }

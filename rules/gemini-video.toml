@@ -1,0 +1,26 @@
+# 内置标准基准 4：Gemini 官方异步视频标准上游 (:predictLongRunning + OpenAI /v1/videos 双协议)
+id = "gemini-video"
+name = "Gemini 视频标准上游 (:predictLongRunning)"
+description = "对上游采用标准 Google Gemini / Veo :predictLongRunning 与 /v1beta/operations 异步视频协议；对外同时兼容 Gemini 官方视频协议与 OpenAI /v1/videos 协议，支持多号池任务粘性绑定与 24h R2 或本地流式转存脱敏。"
+protocol = "gemini_video"
+
+[compat]
+upstream_input_media = "inline_base64"
+size_mode = "passthrough"
+delivery_mode = "r2_url"
+video_delivery_mode = "r2_url"
+fanout_multi_n = false
+bridge_chat_to_images = false
+strip_fields = []
+
+[video_async]
+enabled = false
+
+[failover]
+retry_status = [429, 500, 502, 503, 504]
+abort_status = [400, 401, 403, 413, 422, 451]
+retry_keywords = []
+abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "recitation", "违反了", "裸露", "色情"]
+shrink_policy = "off"
+exclude_models = []
+max_retries = 2

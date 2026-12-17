@@ -1,7 +1,7 @@
-# 内置标准基准 3：OpenAI 标准 /v1/videos 异步视频默认规则
+# 内置标准基准 3：OpenAI 标准 /v1/videos 异步视频标准上游 (OpenAI + Gemini 视频双协议)
 id = "video-standard"
-name = "OpenAI 视频标准默认 (/v1/videos)"
-description = "对外与对上游均采用标准 OpenAI /v1/videos 异步视频协议，支持多级故障转移与 /v1/videos/{id}/content 24h R2 或本地流式转存脱敏。"
+name = "OpenAI 视频标准上游 (/v1/videos)"
+description = "对上游采用标准 OpenAI /v1/videos 异步视频协议；对外同时兼容 OpenAI /v1/videos 与 Google Gemini :predictLongRunning 双协议，支持多号池任务粘性绑定与 24h R2 或本地流式转存脱敏。"
 protocol = "openai_video"
 
 [compat]
@@ -19,7 +19,8 @@ enabled = false
 [failover]
 retry_status = [429, 500, 502, 503, 504]
 abort_status = [400, 401, 403, 413, 422, 451]
-abort_keywords = ["safety", "policy", "nudity", "prohibited", "违反了", "裸露", "色情"]
+retry_keywords = []
+abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "recitation", "违反了", "裸露", "色情"]
 shrink_policy = "off"
 exclude_models = []
 max_retries = 2

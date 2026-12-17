@@ -520,6 +520,8 @@ pub fn save_pools_to_disk(cfg: &AppConfig, pools: &[PoolConfigEntry]) {
         let tmp = cfg.data_dir.join("ops-pools-config.json.tmp");
         if fs::write(&tmp, s).is_ok() {
             let _ = fs::rename(&tmp, &path);
+            let ov = cfg.load_web_overrides();
+            cfg.apply_web_overrides_live(&ov);
         }
     }
 }

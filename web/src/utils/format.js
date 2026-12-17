@@ -31,6 +31,7 @@ const BUILTIN_RULE_KEY_MAP = {
   "openai-image": "openai_image",
   "gemini-dual": "gemini_dual",
   "video-standard": "video_standard",
+  "gemini-video": "gemini_video",
   "openai-standard": "openai_standard",
   "gemini-standard": "gemini_standard",
 };
@@ -145,6 +146,7 @@ export function summarizeFilteredPools(pools) {
 export function eventBadgeMeta(kind) {
   switch (kind) {
     case "fallback_rescued": return { cls: "ok", text: t("events.kindRescued") };
+    case "fallback_safety": return { cls: "warn", text: t("events.kindFallbackSafety") };
     case "fallback_failed": return { cls: "danger", text: t("events.kindFailed") };
     case "fallback_cap":
     case "fallback_cap_skipped": return { cls: "warn", text: t("events.kindCap") };

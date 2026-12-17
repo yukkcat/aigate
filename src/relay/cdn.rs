@@ -673,6 +673,25 @@ pub async fn handle_async_image_submit(
     } else {
         "/v1/images/generations"
     };
+    let target_rc = state.cfg.active_routes().into_iter().find(|r| r.prefix == route_prefix);
+    let target_rule_opt = target_rc.as_ref().map(|r| state.cfg.resolve_route_rule(r));
+    if let Some(ref tr) = target_rule_opt {
+        if tr.image_async.is_active() && dispatch_ct == "application/json" {
+            if let Ok(v) = serde_json::from_slice::<Value>(&dispatch_body) {
+                if let Err(msg) = crate::relay::image_async::prepare_declarative_async_image_json(
+                    v,
+                    tr,
+                    state,
+                    &public_origin,
+                )
+                .await
+                {
+                    return json_error(StatusCode::BAD_REQUEST, &msg, "invalid_request_error");
+                }
+            }
+        }
+    }
+
     let task_id = format!("img_{}", Uuid::new_v4().simple());
     let now_sec = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -697,8 +716,6 @@ pub async fn handle_async_image_submit(
     if let Err(e) = state.tasks.put(&task_id, initial_record).await {
         return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), "api_error");
     }
-
-    let target_rc = state.cfg.active_routes().into_iter().find(|r| r.prefix == route_prefix);
     let fb_orig_active = state.cfg.active_fallback_origin();
     let incoming_is_self = (!fb_orig_active.is_empty() && upstream_origin.starts_with(&fb_orig_active))
         || state
@@ -805,7 +822,11 @@ pub async fn handle_async_image_submit(
             let m_low = model_name.to_ascii_lowercase();
             m_low.contains("banana") || m_low.contains("gemini")
         });
+    let rule_preserves_multi_outputs = target_rule_opt
+        .as_ref()
+        .map_or(false, |tr| tr.image_async.is_active() && tr.image_async.preserve_all_outputs);
     let allow_multi_layer = is_gemini_route
+        || rule_preserves_multi_outputs
         || serde_json::from_slice::<Value>(&dispatch_body)
             .ok()
             .map(|v| {
@@ -830,6 +851,7 @@ pub async fn handle_async_image_submit(
         let _job_guard = bg_job_guard;
         let mut items: Vec<Value> = Vec::new();
         let mut usage_acc = crate::relay::oai::ImageUsageAccumulator::default();
+        let mut grid_image_url_opt: Option<String> = None;
         let mut last_status = 200u16;
         let mut err_text = String::new();
 
@@ -922,11 +944,15 @@ pub async fn handle_async_image_submit(
                 }
             }
         } else {
+            let mut single_bg_headers = bg_headers;
+            if let Ok(hv) = HeaderValue::from_str(&bg_task_id) {
+                single_bg_headers.insert("x-aigate-async-task-id", hv);
+            }
             let resp = dispatch_internal_subrequest(
                 &bg_state,
                 Method::POST,
                 &internal_path,
-                bg_headers,
+                single_bg_headers,
                 dispatch_body,
                 &bg_site,
             )
@@ -940,6 +966,14 @@ pub async fn handle_async_image_submit(
                 if let Ok(parsed) = serde_json::from_str::<Value>(&txt) {
                     if let Some(u) = parsed.get("usage") {
                         usage_acc.ingest(u);
+                    }
+                    if let Some(g) = parsed
+                        .get("grid_image_url")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim())
+                        .filter(|s| !s.is_empty())
+                    {
+                        grid_image_url_opt = Some(g.to_string());
                     }
                     if let Some(arr) = parsed.get("data").and_then(|v| v.as_array()) {
                         let cap_n = requested_n.max(1);
@@ -991,6 +1025,9 @@ pub async fn handle_async_image_submit(
             }
             if let Some(u_json) = usage_acc.to_json() {
                 rec["usage"] = u_json;
+            }
+            if let Some(grid_u) = grid_image_url_opt {
+                rec["grid_image_url"] = Value::String(grid_u);
             }
             rec
         } else {

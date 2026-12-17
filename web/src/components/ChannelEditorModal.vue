@@ -75,6 +75,9 @@ function makeChainStepUi(step = {}) {
   const mode = pools.length > 0 ? "pools" : (origin ? "origin" : (availablePools.value.length > 0 ? "pools" : "origin"));
   const modelsStr = Array.isArray(step.models) ? step.models.join(", ") : "";
   const statusStr = Array.isArray(step.retry_status) ? step.retry_status.join(", ") : "";
+  const abortStatusStr = Array.isArray(step.abort_status) ? step.abort_status.join(", ") : "";
+  const retryKwStr = Array.isArray(step.retry_keywords) ? step.retry_keywords.join(", ") : "";
+  const abortKwStr = Array.isArray(step.abort_keywords) ? step.abort_keywords.join(", ") : "";
   const mapStr = serializeModelMap(step.model_map);
   return {
     _key: "st_" + Math.random().toString(36).slice(2, 9),
@@ -86,10 +89,13 @@ function makeChainStepUi(step = {}) {
     label: String(step.label || ""),
     models_str: modelsStr,
     retry_status_str: statusStr,
+    abort_status_str: abortStatusStr,
+    retry_keywords_str: retryKwStr,
+    abort_keywords_str: abortKwStr,
     model_map_str: mapStr,
     self_pool_semantics: step.self_pool_semantics !== false,
     enabled: step.enabled !== false,
-    show_opts: Boolean(statusStr || mapStr || step.self_pool_semantics === false),
+    show_opts: Boolean(statusStr || abortStatusStr || retryKwStr || abortKwStr || mapStr || step.self_pool_semantics === false),
   };
 }
 
@@ -168,7 +174,14 @@ const protocolOptions = computed(() => [
 function classifyRuleCategory(rl) {
   if (!rl) return "openai_image";
   const p = String(rl.protocol || "").trim().toLowerCase();
-  if (p === "openai_video" || p === "video" || rl.video_async?.enabled || rl.id === "video-standard") {
+  if (
+    p === "openai_video"
+    || p === "gemini_video"
+    || p === "video"
+    || rl.video_async?.enabled
+    || rl.id === "video-standard"
+    || rl.id === "gemini-video"
+  ) {
     return "openai_video";
   }
   if (p === "openai_standard" || rl.id === "openai-standard") return "openai_standard";
@@ -470,6 +483,14 @@ async function submit() {
         .split(/[,;\n，；]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const retryKeywords = String(st.retry_keywords_str || "")
+        .split(/[,;\n，；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      const abortKeywords = String(st.abort_keywords_str || "")
+        .split(/[,;\n，；]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       return {
         pools,
         origin,
@@ -479,6 +500,9 @@ async function submit() {
         models,
         model_map: parseModelMapStr(st.model_map_str),
         retry_status: parseStatusListStr(st.retry_status_str),
+        abort_status: parseStatusListStr(st.abort_status_str),
+        retry_keywords: retryKeywords,
+        abort_keywords: abortKeywords,
         self_pool_semantics: st.self_pool_semantics !== false,
         enabled: st.enabled !== false,
       };
@@ -713,6 +737,18 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                       <input v-model="st.retry_status_str" class="ka-input mono" type="text" placeholder="429, 500, 502, 503" />
                     </div>
                     <div class="ka-field">
+                      <label>{{ t("channelModal.stepAbortStatusLabel") }}</label>
+                      <input v-model="st.abort_status_str" class="ka-input mono" type="text" placeholder="400, 429, 451" />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("channelModal.stepRetryKeywordsLabel") }}</label>
+                      <input v-model="st.retry_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepRetryKeywordsPh')" />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("channelModal.stepAbortKeywordsLabel") }}</label>
+                      <input v-model="st.abort_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepAbortKeywordsPh')" />
+                    </div>
+                    <div class="ka-field full">
                       <label>{{ t("channelModal.stepLabelName") }}</label>
                       <input v-model="st.label" class="ka-input" type="text" :placeholder="t('channelModal.stepLabelPh')" />
                     </div>
