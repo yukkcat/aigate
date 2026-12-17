@@ -11,7 +11,7 @@
 
 **English** | [简体中文](./README.zh-CN.md) | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
+[![Version v0.1.2](https://img.shields.io/badge/version-v0.1.2-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.2)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#core-capabilities--architecture)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.2">v0.1.2 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">Changelog</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.md">Documentation</a>
 </p>
@@ -46,7 +46,7 @@
 | **Ordered Multi-Tier Failover** | **Cascading `#1 -> #2 -> #3` failover chains** with free-slot load balancing, per-node model remapping, model allowlists, and **2K/4K/8K pixel-shrink detection & redraw** |
 | **Multi-Image Batching & Billing Guard** | **Global `n=1..20` parallel fan-out (default `10`)**, automatic **Gemini `thought: true` draft filtering**, and **strict `requested_n` output capping** so upstream drafts never over-bill downstream callers |
 | **Zero-Leak Media & Video Pipeline** | **Zero-OOM streaming**: Local `64KB` `206 Range` or **8MB S3/R2 Multipart Upload**, plus automatic rehosting & scrubbing of embedded upstream image URLs across JSON, Markdown, and Gemini `text` parts |
-| **Upgrades & Observability** | **Kernel `SO_REUSEPORT` zero-drop hot swap** (`0ms` outage, `300s` drain), **read-only New-API poller** with gap self-healing, and optional isolated public `/status` page |
+| **Upgrades & Observability** | **Kernel `SO_REUSEPORT` zero-drop hot swap** (`0ms` outage, `300s` drain), **read-only New-API & Sub2API site log poller** (with gap self-healing & live group concurrency), and optional isolated public `/status` page |
 
 ---
 
@@ -91,7 +91,7 @@
 
 ```mermaid
 flowchart LR
-    Client["Clients / New-API / SDKs"] --> Listener["Gateway Listener (SO_REUSEPORT)"]
+    Client["Clients / New-API / Sub2API / SDKs"] --> Listener["Gateway Listener (SO_REUSEPORT)"]
     Listener --> Guard["Two-Stage Content Guard (<1ms Local + Optional AI)"]
     Guard --> Adapter["Multi-Protocol Adapter & Declarative TOML Engine"]
     Adapter --> Fanout["Global n-Batch Fan-Out (n=1..20 -> Parallel n=1 + n-Cap)"]
@@ -103,7 +103,7 @@ flowchart LR
     Media --> Scrubber["Zero-Leak URL Rewriter, Fault Masker & Safety Normalizer"]
     Scrubber --> Client
 
-    Poller["Read-Only New-API Log Poller + Balance & Pool Prober"] --> Ring["In-Memory 1440m Ring Buffer + DashMap"]
+    Poller["Read-Only New-API & Sub2API Log Poller + Balance & Pool Prober"] --> Ring["In-Memory 1440m Ring Buffer + DashMap"]
     Router -.-> Ring
     Ring --> Cache["Gzip + 5s Pre-Serialized Snapshot Cache"]
     Cache --> Console["Embedded Vue 3 + ECharts Console (/ops/dashboard & /status)"]
@@ -140,7 +140,7 @@ flowchart LR
 <summary><strong>Engineering Implementation Details (For Developers)</strong></summary>
 
 - **Zero-DB Telemetry Engine**: `DashMap` + atomic counters + 1440-minute columnar ring buffer with async JSON snapshots. `/ops/stats` builds off-loop in `spawn_blocking`, pre-serializes into shared `Bytes` cached for 5 seconds, and serves via `tower-http` Gzip (~10x smaller payload).
-- **Read-Only New-API Poller**: Polls vanilla New-API `/api/log/`, `/api/log/export`, `/api/group/`, and `/api/task` (including async video & image tasks without double-counting) and automatically self-heals historical minute gaps after restarts.
+- **Read-Only New-API & Sub2API Dual-Ecosystem Poller**: Natively polls vanilla New-API (`/api/log/`, `/api/log/export`, `/api/group/`, `/api/task` with minute-gap self-healing) and Sub2API (`/api/v1/admin/usage`, `/api/v1/admin/ops/errors`, `/api/v1/admin/groups/all`, `/api/v1/admin/ops/concurrency` via `admin-...` or scoped `adm_sc_...` keys), automatically excluding downstream customer wallet/rate-limit rejections from upstream fault alerts.
 - **Two-Stage Content Guard & Custom Safety Response**: Stage 1 checks local keywords/regex in `<1ms`; Stage 2 optionally calls external AI moderation (`Chat SAFE/BLOCK` or `/v1/moderations`, 5m SHA-256 cache, `Fail-Open`, inline tester). Customize safety HTTP status (`400-499`, default `451`) and message live; tagged via `x-aigate-safety: blocked` so effective success rate stays unpolluted. Upstream billing/quota errors mask cleanly to `HTTP 503` with deduplicated Feishu alerts.
 
 </details>
@@ -190,7 +190,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.2 EXPECTED_VERSION=0.1.2 ./scripts/zero-drop-deploy.sh
 ```
 
 The script verifies live container overlap (`old_running=true, new_running=true`), confirms `reuseport=true` and `/healthz`, rolls back automatically on failure, and drains in-flight requests for up to `300s`.

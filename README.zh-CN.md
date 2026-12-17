@@ -11,7 +11,7 @@
 
 [English](./README.md) | **简体中文** | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.1](https://img.shields.io/badge/version-v0.1.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.1)
+[![Version v0.1.2](https://img.shields.io/badge/version-v0.1.2-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.2)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/架构-零数据库-10b981)](#核心能力与架构原理)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.1">v0.1.1 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.2">v0.1.2 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">更新日志</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.zh-CN.md">开发文档</a>
 </p>
@@ -46,7 +46,7 @@
 | **多级有序故障转移链** | 支持 **`#1 -> #2 -> #3` 逐级降级故障转移**（同级按空闲槽位负载均衡、单节点模型映射、模型白名单）与路由级 **2K/4K/8K 像素缩水检测与拦截重绘** |
 | **多图扇出与防多扣保护** | **全局 `n=1..20` 并发拆单（默认 `10`）**，自动过滤 **Gemini `thought: true` 思考草图**并严格按请求 `n` 截断输出，彻底杜绝草图误触发缩水或下游按张多倍扣费 |
 | **零 OOM 与零漏链媒体管线** | 本地磁盘 `64KB` `206 Range` 分片或 **8MB S3/R2 分片流式上传**；自动清洗并转存 JSON、Markdown 与 Gemini `text` 尾部附带的上游镜像外链，绝不泄漏上游域名 |
-| **零掉单升级与可观测** | **内核级 `SO_REUSEPORT` 双活重叠切换**（`0ms` 中断、`300s` 优雅排空），**零侵入只读采集原版 New-API**（断档自愈）与独立脱敏公开状态页 `/status` |
+| **零掉单升级与可观测** | **内核级 `SO_REUSEPORT` 双活重叠切换**（`0ms` 中断、`300s` 优雅排空），**零侵入只读采集原版 New-API 与 Sub2API 全站日志**（断档自愈、实时分组并发）与独立脱敏公开状态页 `/status` |
 
 ---
 
@@ -91,7 +91,7 @@
 
 ```mermaid
 flowchart LR
-    Client["业务客户端 / New-API / SDK"] --> Listener["网关监听层 (SO_REUSEPORT)"]
+    Client["业务客户端 / New-API / Sub2API / SDK"] --> Listener["网关监听层 (SO_REUSEPORT)"]
     Listener --> Guard["两段式内容安全拦截 (<1ms 本地 + 可选 AI)"]
     Guard --> Adapter["多协议适配与声明式 TOML 规则引擎"]
     Adapter --> Fanout["全局多图并发拆分 (n=1..20 -> 并发 n=1 + n 上限截断)"]
@@ -104,7 +104,7 @@ flowchart LR
     Media --> Scrubber["零漏链外链清洗、账务异常 503 脱敏与统一安全响应"]
     Scrubber --> Client
 
-    Poller["原版 New-API 只读日志采集 + 上游余额/号池轮询"] --> Ring["内存 1440 分钟环形缓冲 + DashMap"]
+    Poller["New-API & Sub2API 只读日志采集 + 上游余额/号池轮询"] --> Ring["内存 1440 分钟环形缓冲 + DashMap"]
     Router -.-> Ring
     Ring --> Cache["Gzip + 5 秒预序列化快照缓存"]
     Cache --> Console["内嵌 Vue 3 + ECharts 控制台 (/ops/dashboard & /status)"]
@@ -141,7 +141,7 @@ flowchart LR
 <summary><strong>展开底层工程实现细节（面向开发者）</strong></summary>
 
 - **零数据库内存时序引擎**：采用 `DashMap` + 原子计数器 + 1440 分钟列式环形缓冲，异步落盘轻量快照；`/ops/stats` 在 `spawn_blocking` 中预序列化为共享 `Bytes` 缓存 5 秒，配合 `tower-http` Gzip 压缩缩减约 10 倍体积；前端将 1440 分钟大数组脱离 Vue 响应式代理，图表切换丝滑零卡顿。
-- **原版 New-API 零侵入采集**：只读轮询 `/api/log/`、`/api/log/export`、`/api/group/` 与 `/api/task`（自动采集异步视频与异步画图且不重复计费），进程重启或网络抖动后自动检测历史断档窗口并整分自愈补齐。
+- **原版 New-API 与 Sub2API 双生态零侵入采集**：原生支持只读轮询 New-API（`/api/log/`、`/api/log/export`、`/api/group/`、`/api/task` 含断档自愈）与 Sub2API（`/api/v1/admin/usage`、`/api/v1/admin/ops/errors`、`/api/v1/admin/groups/all`、`/api/v1/admin/ops/concurrency`，兼容 `admin-...` 全局密钥与 `adm_sc_...` 受限管理员密钥），自动剔除下游客户自身余额/限流拒绝，绝不误报上游故障。
 - **两段式内容安全拦截与故障脱敏**：第一段 `<1ms` 本地关键词与正则拦截，第二段可选外部 AI 审查（`Chat SAFE/BLOCK` 或 `/v1/moderations`，带 5 分钟 SHA-256 缓存、`Fail-Open` 与在线试跑）。安全拒绝支持自定义 HTTP 状态码（`400-499`，默认 `451`）与提示语，内部通过 `x-aigate-safety: blocked` 隔离，绝不污染有效成功率；上游欠费/密钥失效自动脱敏为 `HTTP 503` 并推送 15 分钟去重飞书告警。
 
 </details>
@@ -191,7 +191,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.1 EXPECTED_VERSION=0.1.1 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.2 EXPECTED_VERSION=0.1.2 ./scripts/zero-drop-deploy.sh
 ```
 
 脚本会自动校验新旧容器双活重叠（`old_running=true, new_running=true`）、`reuseport=true` 与目标版本 `/healthz`，异常自动回滚，确认接管后优雅排空旧容器在途请求（最长 `300s`）。

@@ -2,6 +2,14 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.2] - 2026-12-18
+
+### 双生态全站日志遥测增强
+
+- **新增 Sub2API 外接站点全量日志、分组、错误明细与实时并发监控**：监控站点（`站点与通知`）现已同时支持 **New-API** 与 **Sub2API** 双生态零侵入只读采集；接入 Sub2API 时原生兼容全局管理员密钥（`admin-...`）、最小权限受限管理员密钥（`adm_sc_...`，授予 `usage.read`、`groups.read`、`ops.read`、`ops.errors.read`）及管理员 JWT，自动同步分组目录（`/api/v1/admin/groups/all`）、毫秒级用量日志（`/api/v1/admin/usage`）、全量状态码错误明细（`/api/v1/admin/ops/errors?view=all`）与分组级实时在途并发（`/api/v1/admin/ops/concurrency`）。
+- **新增 Sub2API 下游用户侧拒绝智能剔除与上游故障精准告警**：自动识别 Sub2API 错误日志中的客户端侧拒绝（`error_owner = "client"` 及 `phase = "auth" / "request"`，如下游用户余额不足、密钥失效或单用户并发限流），避免拉低监控有效成功率或误触发飞书上游渠道告警；真正的上游供应商配额耗尽（`error_owner = "provider"`）仍正常聚合预警。
+- **升级控制台站点配置弹窗与 9 国多语言界面**：「添加 / 编辑站点」弹窗新增 `New-API` / `Sub2API` 平台切换与受限密钥最小权限指引，站点列表卡片与公开访客状态页同步支持平台标识展示。
+
 ## [v0.1.1] - 2026-12-17
 
 ### 多协议引擎扩展与声明式规则增强
