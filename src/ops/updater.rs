@@ -725,7 +725,7 @@ fn build_cloned_container_create_payload(self_info: &Value, target_image: &str, 
 pub async fn start_zero_drop_self_update(
     updater: Arc<SelfUpdaterState>,
     cfg: Arc<AppConfig>,
-    http: Client,
+    _http: Client,
     github_repo: String,
     requested_tag: String,
 ) -> Result<SelfUpdateJobStatus, String> {
@@ -951,8 +951,15 @@ pub async fn start_zero_drop_self_update(
         let mut seen_health_ver = false;
         let mut verified_old_running = false;
         let mut new_instance_id = String::new();
+        let mut total_self_hits = 0usize;
+        let mut total_other_ver_hits = 0usize;
+        let mut total_req_errors = 0usize;
         let my_instance_id = crate::ops::instance_id();
         let health_url = format!("http://127.0.0.1:{}/healthz", health_port);
+        // Must NOT reuse a keep-alive HTTP connection pool when probing a shared SO_REUSEPORT port:
+        // if the first socket hashes onto `self`, pooling would pin all subsequent probes to `self`
+        // for the entire 20s verification window instead of opening new TCP 4-tuples to hit the new slot.
+        let probe_http = build_fresh_health_probe_client();
 
         for _ in 0..40 {
             tokio::time::sleep(Duration::from_millis(500)).await;
@@ -982,29 +989,20 @@ pub async fn start_zero_drop_self_update(
                 }
             }
             if seen_reuseport && !seen_health_ver {
-                for _ in 0..12 {
-                    if let Ok(resp) = http.get(&health_url).timeout(Duration::from_secs(2)).send().await {
-                        if resp.status().is_success() {
-                            if let Ok(v) = resp.json::<Value>().await {
-                                let hv = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
-                                let hid = v.get("instanceId").and_then(|x| x.as_str()).unwrap_or("");
-                                // Reject our own process on the shared SO_REUSEPORT port.
-                                // Older target images without `instanceId` report "" which is also != my_instance_id.
-                                if hid == my_instance_id {
-                                    continue;
-                                }
-                                let ver_ok = match &expected_ver {
-                                    Some(exp) => hv == exp,
-                                    None => !hv.is_empty(),
-                                };
-                                if ver_ok {
-                                    seen_health_ver = true;
-                                    new_instance_id = hid.to_string();
-                                    break;
-                                }
-                            }
-                        }
-                    }
+                let probe_res = probe_new_reuseport_instance(
+                    &probe_http,
+                    &health_url,
+                    &my_instance_id,
+                    expected_ver.as_deref(),
+                    16,
+                )
+                .await;
+                total_self_hits += probe_res.self_hits;
+                total_other_ver_hits += probe_res.other_ver_hits;
+                total_req_errors += probe_res.req_errors;
+                if let Some(hid) = probe_res.matched_instance_id {
+                    seen_health_ver = true;
+                    new_instance_id = hid;
                 }
             }
             if seen_reuseport && seen_health_ver {
@@ -1024,7 +1022,15 @@ pub async fn start_zero_drop_self_update(
 
         if !verified {
             rollback(sock_path.clone(), self_id.clone(), base_name.clone(), Some(new_id)).await;
-            upd_bg.fail("New container failed reuseport/healthz/instance overlap verification within 20s (rolled back cleanly, 0ms downtime)");
+            upd_bg.fail(&format!(
+                "New container failed reuseport/healthz/instance overlap verification within 20s (reuseport={}, healthz_new={}, old_running={}, self_hits={}, other_ver={}, err={}; rolled back cleanly, 0ms downtime)",
+                seen_reuseport,
+                seen_health_ver,
+                verified_old_running,
+                total_self_hits,
+                total_other_ver_hits,
+                total_req_errors
+            ));
             return;
         }
 
@@ -1068,6 +1074,73 @@ pub async fn start_zero_drop_self_update(
     });
 
     Ok(snap)
+}
+
+fn build_fresh_health_probe_client() -> Client {
+    Client::builder()
+        .http1_only()
+        .no_gzip()
+        .pool_max_idle_per_host(0)
+        .connect_timeout(Duration::from_secs(2))
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_else(|_| Client::new())
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+struct ReuseportProbeResult {
+    matched_instance_id: Option<String>,
+    self_hits: usize,
+    other_ver_hits: usize,
+    req_errors: usize,
+}
+
+async fn probe_new_reuseport_instance(
+    probe_client: &Client,
+    health_url: &str,
+    my_instance_id: &str,
+    expected_ver: Option<&str>,
+    attempts: usize,
+) -> ReuseportProbeResult {
+    let mut res = ReuseportProbeResult::default();
+    for _ in 0..attempts {
+        match probe_client
+            .get(health_url)
+            .header(reqwest::header::CONNECTION, "close")
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(v) = resp.json::<Value>().await {
+                    let hv = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
+                    let hid = v.get("instanceId").and_then(|x| x.as_str()).unwrap_or("");
+                    // Reject our own process on the shared SO_REUSEPORT port.
+                    // Older target images without `instanceId` report "" which is also != my_instance_id.
+                    if hid == my_instance_id {
+                        res.self_hits += 1;
+                        continue;
+                    }
+                    let ver_ok = match expected_ver {
+                        Some(exp) => hv == exp,
+                        None => !hv.is_empty(),
+                    };
+                    if ver_ok {
+                        res.matched_instance_id = Some(hid.to_string());
+                        break;
+                    } else {
+                        res.other_ver_hits += 1;
+                    }
+                } else {
+                    res.req_errors += 1;
+                }
+            }
+            _ => {
+                res.req_errors += 1;
+            }
+        }
+    }
+    res
 }
 
 #[cfg(test)]
@@ -1142,5 +1215,53 @@ mod tests {
         assert_eq!(ulimits[0]["Name"], "nofile");
         assert_eq!(ulimits[0]["Soft"], 262_144);
         assert_eq!(ulimits[0]["Hard"], 524_288);
+    }
+
+    #[tokio::test]
+    async fn test_probe_new_reuseport_instance_forces_fresh_tcp_connections() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind local test listener");
+        let addr = listener.local_addr().unwrap();
+
+        let srv = tokio::spawn(async move {
+            let mut accepted_conns = 0usize;
+            let mut saw_close_headers = 0usize;
+            while accepted_conns < 3 {
+                let (mut sock, _) = listener.accept().await.expect("accept");
+                accepted_conns += 1;
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req_txt = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                if req_txt.contains("connection: close") {
+                    saw_close_headers += 1;
+                }
+                let body = if accepted_conns < 3 {
+                    r#"{"ok":true,"version":"0.1.3","instanceId":"p1-oldslot"}"#
+                } else {
+                    r#"{"ok":true,"version":"0.1.4","instanceId":"p1-newslot"}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+            (accepted_conns, saw_close_headers)
+        });
+
+        let client = build_fresh_health_probe_client();
+        let url = format!("http://{}/healthz", addr);
+        let res = probe_new_reuseport_instance(&client, &url, "p1-oldslot", Some("0.1.4"), 10).await;
+        let (accepted_conns, saw_close_headers) = srv.await.expect("join test server");
+
+        assert_eq!(accepted_conns, 3, "each probe must open a distinct TCP connection");
+        assert_eq!(saw_close_headers, 3, "each probe must send Connection: close");
+        assert_eq!(res.self_hits, 2);
+        assert_eq!(res.matched_instance_id.as_deref(), Some("p1-newslot"));
+        assert_eq!(res.req_errors, 0);
     }
 }
