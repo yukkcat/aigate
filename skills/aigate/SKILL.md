@@ -41,7 +41,7 @@ Always use overlapping start-new-before-stop-old handoff via `./scripts/zero-dro
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.2 EXPECTED_VERSION=0.1.2 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.3 EXPECTED_VERSION=0.1.3 ./scripts/zero-drop-deploy.sh
 ```
 
 The script renames the running container without stopping it, starts the new container in a fresh Compose project slot (`-p`), verifies `old_running=true && new_running=true`, `reuseport=true`, and target `/healthz`, and only then gracefully drains the old container (`-t 300`).

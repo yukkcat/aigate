@@ -2,6 +2,15 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.3] - 2026-12-18
+
+### 高并发稳定性、容灾超时控制与报错可读性优化
+
+- **新增可热配「故障转移单跳切备超时」与多跳整链总耗时封顶**：整条多级容灾请求链（主上游 + 所有备用跳合计）严格受全局「上游请求超时时间」总预算封顶，彻底避免多跳超时逐级叠加导致长挂单；控制台「设置 -> 策略设置」同步新增可选的「故障转移单跳切备超时」（`hopTimeoutSec`，默认 `0` 跟随全局总超时，支持 `15s-1800s` 自定义单跳切备阈值，9 国语言同步覆盖）。
+- **新增高并发文件描述符自动提权（`RLIMIT_NOFILE`）**：进程启动时自动探测并提升宿主机/容器软文件句柄上限（最高至硬限制或 `524,288`），并在 `docker-compose.yml` 与内置无感自更新器中补齐 `nofile` 容器配额，消除千级并发长连接下的 `EMFILE`（`os error 24`）句柄耗尽风险。
+- **精细化脱敏网络报错分类与 Gemini 空候选拒答原因透出**：在严格隐藏上游真实域名、IP 与端口的前提下，将底层传输异常细分为 `504 Upstream TCP connect timed out`、`504 Upstream generation timed out`、`502 Upstream service connection refused`、`502 Upstream DNS resolution failed`、`502 Upstream TLS handshake failed`、`502 Upstream connection closed unexpectedly` 与 `503 Gateway busy`；当 Gemini 上游返回 HTTP `200` 但无生成图片时，自动提取脱敏后的 `finishReason` 或模型拒答文本说明返回给客户端。
+- **增强多级转移链与标准商业中转站协议联动**：故障转移链按 `origin` 地址匹配节点时，自动关联已注册号池的密钥、`modelMap` 模型映射及显式模型白名单（`allowedModels`）；当请求切向标准商业中转站（`new-api` / `sub2api` / `relay-only`）时，自动过滤自建号池专属扩展参数（`outputMimeType` / `background` / `task`），避免标准上游因未知字段返回 `400` 错误。
+
 ## [v0.1.2] - 2026-12-18
 
 ### 双生态全站日志遥测增强

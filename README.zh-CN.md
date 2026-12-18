@@ -11,7 +11,7 @@
 
 [English](./README.md) | **简体中文** | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.2](https://img.shields.io/badge/version-v0.1.2-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.2)
+[![Version v0.1.3](https://img.shields.io/badge/version-v0.1.3-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.3)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/架构-零数据库-10b981)](#核心能力与架构原理)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.2">v0.1.2 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.3">v0.1.3 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">更新日志</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.zh-CN.md">开发文档</a>
 </p>
@@ -191,7 +191,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.2 EXPECTED_VERSION=0.1.2 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.3 EXPECTED_VERSION=0.1.3 ./scripts/zero-drop-deploy.sh
 ```
 
 脚本会自动校验新旧容器双活重叠（`old_running=true, new_running=true`）、`reuseport=true` 与目标版本 `/healthz`，异常自动回滚，确认接管后优雅排空旧容器在途请求（最长 `300s`）。

@@ -1,6 +1,6 @@
 [package]
 name = "aigate"
-version = "0.1.2"
+version = "0.1.3"
 edition = "2021"
 description = "AIGate: Zero-DB high-concurrency Rust AI multi-protocol media gateway, declarative protocol adapter, multi-pool failover shield & real-time telemetry console"
 repository = "https://github.com/yukkcat/aigate"
@@ -34,6 +34,9 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [dev-dependencies]
 tempfile = "3"
