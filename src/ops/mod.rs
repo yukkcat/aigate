@@ -1571,6 +1571,17 @@ impl OpsState {
         self.configured_fallback_chain(rc)
     }
 
+    pub fn is_commercial_relay_origin(&self, origin: &str) -> bool {
+        let clean = origin.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return false;
+        }
+        self.pools_cfg
+            .read()
+            .iter()
+            .any(|p| p.enabled && p.is_relay_upstream() && p.effective_relay_origin().eq_ignore_ascii_case(clean))
+    }
+
     pub fn resolve_step_candidate(
         &self,
         step: &crate::config::FallbackChainStep,
@@ -1620,12 +1631,38 @@ impl OpsState {
         if orig.is_empty() || exclude_origins.iter().any(|ex| ex.eq_ignore_ascii_case(&orig)) {
             return None;
         }
-        let map_opt = if step.model_map.is_empty() { None } else { Some(&step.model_map) };
-        if !model_name.trim().is_empty() && !self.origin_supports_model_with_map(&orig, model_name, is_gemini_dual, map_opt) {
+        let matched_pool = {
+            let entries = self.pools_cfg.read();
+            entries
+                .iter()
+                .find(|e| e.enabled && e.effective_relay_origin().eq_ignore_ascii_case(&orig))
+                .cloned()
+        };
+        let mut merged_map = matched_pool
+            .as_ref()
+            .map(|p| p.model_map.clone())
+            .unwrap_or_default();
+        for (k, v) in &step.model_map {
+            merged_map.insert(k.clone(), v.clone());
+        }
+        let map_opt = if merged_map.is_empty() { None } else { Some(&merged_map) };
+        let explicit_pool_allow = matched_pool
+            .as_ref()
+            .map_or(false, |p| p.has_explicit_model_allowlist() && p.allows_model(model_name, &self.cfg, is_gemini_dual));
+        if !model_name.trim().is_empty()
+            && !explicit_pool_allow
+            && !self.origin_supports_model_with_map(&orig, model_name, is_gemini_dual, map_opt)
+        {
             return None;
         }
         let key = if !step.api_key.trim().is_empty() {
             step.api_key.trim().to_string()
+        } else if let Some(pk) = matched_pool
+            .as_ref()
+            .map(|p| p.effective_relay_key())
+            .filter(|k| !k.is_empty())
+        {
+            pk
         } else if step.self_pool_semantics {
             self.cfg.pick_fallback_key(prev_key).unwrap_or_default()
         } else {
@@ -1633,6 +1670,8 @@ impl OpsState {
         };
         let lbl = if !step.label.trim().is_empty() {
             step.label.trim().to_string()
+        } else if let Some(ref p) = matched_pool {
+            p.name.clone()
         } else {
             mask_origin_display(&orig, "")
         };
@@ -1641,8 +1680,8 @@ impl OpsState {
             api_key: key,
             label: lbl,
             self_pool_semantics: step.self_pool_semantics,
-            model_map: step.model_map.clone(),
-            pool_id: None,
+            model_map: merged_map,
+            pool_id: matched_pool.map(|p| p.id),
         })
     }
 
@@ -1799,7 +1838,9 @@ impl OpsState {
                         merged_map.insert(k.clone(), v.clone());
                     }
                     let map_opt = if merged_map.is_empty() { None } else { Some(&merged_map) };
-                    if self.origin_supports_model_with_map(&ro, model_name, is_gem, map_opt) {
+                    if e.has_explicit_model_allowlist()
+                        || self.origin_supports_model_with_map(&ro, model_name, is_gem, map_opt)
+                    {
                         let lbl = if step.label.trim().is_empty() { e.name.clone() } else { step.label.trim().to_string() };
                         return (true, lbl);
                     }
@@ -1958,6 +1999,7 @@ impl OpsState {
                 ctrl.max_image_batch_n.clamp(1, 20)
             },
             "upstreamTimeoutSec": self.cfg.active_upstream_timeout_sec(),
+            "hopTimeoutSec": self.cfg.active_hop_timeout_sec(),
             "imageBatchFanout": ctrl.image_batch_fanout,
             "sizeDetectEnabled": ctrl.size_detect_enabled,
             "sizeInterceptEnabled": ctrl.size_intercept_enabled,
@@ -2833,24 +2875,32 @@ impl OpsState {
                     rc.fallback_chain.retain(|st| !st.is_empty_target());
                     parsed_routes.push(rc);
                 }
-                // Preserve internal_alias background routes so existing live New-API channels never break on UI save
-                let new_banana_pri = parsed_routes
-                    .iter()
-                    .find(|r| r.id == "banana_dual" && !r.primary_origin.is_empty())
-                    .map(|r| r.primary_origin.clone());
-                let new_banana_fb = parsed_routes
-                    .iter()
-                    .find(|r| r.id == "banana_as_dual" && !r.primary_origin.is_empty())
-                    .map(|r| r.primary_origin.clone());
+                // Preserve internal_alias compatibility routes & sync upstream/failover topology from their visible sibling route
+                let visible_snapshot = parsed_routes.clone();
                 for old_rc in existing_all {
                     if old_rc.internal_alias && !parsed_routes.iter().any(|nr| nr.prefix == old_rc.prefix) {
                         let mut kept = old_rc.clone();
-                        if kept.is_self_pool {
-                            if let Some(ref fb_o) = new_banana_fb {
-                                kept.primary_origin = fb_o.clone();
-                            }
-                        } else if let Some(ref pri_o) = new_banana_pri {
-                            kept.primary_origin = pri_o.clone();
+                        let sibling = visible_snapshot
+                            .iter()
+                            .find(|r| {
+                                !r.internal_alias
+                                    && !r.primary_origin.is_empty()
+                                    && r.kind == kept.kind
+                                    && r.is_self_pool == kept.is_self_pool
+                                    && r.dual_protocol
+                            })
+                            .or_else(|| {
+                                visible_snapshot.iter().find(|r| {
+                                    !r.internal_alias
+                                        && !r.primary_origin.is_empty()
+                                        && r.kind == kept.kind
+                                        && r.is_self_pool == kept.is_self_pool
+                                })
+                            });
+                        if let Some(sib) = sibling {
+                            kept.primary_origin = sib.primary_origin.clone();
+                            kept.fallback_chain = sib.fallback_chain.clone();
+                            kept.enable_fallback = sib.enable_fallback;
                         }
                         parsed_routes.push(kept);
                     }
@@ -5118,12 +5168,14 @@ impl OpsState {
                             merged_map.insert(k.clone(), v.clone());
                         }
                     }
-                    if !self.origin_supports_model_with_map(
-                        &eff_orig,
-                        model_name,
-                        is_gemini_dual,
-                        if merged_map.is_empty() { None } else { Some(&merged_map) },
-                    ) {
+                    if !e.has_explicit_model_allowlist()
+                        && !self.origin_supports_model_with_map(
+                            &eff_orig,
+                            model_name,
+                            is_gemini_dual,
+                            if merged_map.is_empty() { None } else { Some(&merged_map) },
+                        )
+                    {
                         return false;
                     }
                 }
@@ -5141,10 +5193,14 @@ impl OpsState {
         let rr = self.pool_rr_cursor.fetch_add(1, Ordering::Relaxed);
         let mut best_online: Option<((std::cmp::Reverse<i32>, u64, u64, usize), &PoolConfigEntry)> = None;
         let mut unpolled: Vec<&PoolConfigEntry> = Vec::new();
+        let mut degraded_relays: Vec<&PoolConfigEntry> = Vec::new();
 
         for (idx, entry) in candidates.iter().enumerate() {
             if let Some(sn) = snaps.get(&entry.id) {
                 if !sn.connected {
+                    if entry.is_relay_upstream() || sn.accounts.total == 0 {
+                        degraded_relays.push(entry);
+                    }
                     continue;
                 }
                 if sn.concurrency.slot_limit > 0 && sn.concurrency.available_slots == 0 {
@@ -5175,6 +5231,14 @@ impl OpsState {
             unpolled.sort_by_key(|e| e.priority);
             let best_pri = unpolled[0].priority;
             let top_tier: Vec<&PoolConfigEntry> = unpolled.into_iter().filter(|e| e.priority == best_pri).collect();
+            let chosen = top_tier[rr % top_tier.len()];
+            return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
+        }
+        if !degraded_relays.is_empty() {
+            degraded_relays.sort_by_key(|e| e.priority);
+            let best_pri = degraded_relays[0].priority;
+            let top_tier: Vec<&PoolConfigEntry> =
+                degraded_relays.into_iter().filter(|e| e.priority == best_pri).collect();
             let chosen = top_tier[rr % top_tier.len()];
             return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
         }
@@ -8409,14 +8473,20 @@ mod tests {
     }
 
     #[test]
-    fn upstream_timeout_sec_defaults_to_600_and_clamps_cleanly() {
+    fn upstream_and_hop_timeout_sec_default_and_clamp_cleanly() {
         let mut ctrl = crate::config::RuntimeControls::default();
         assert_eq!(ctrl.upstream_timeout_sec, 600);
-        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 900 }));
+        assert_eq!(ctrl.hop_timeout_sec, 0);
+        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 900, "hopTimeoutSec": 180 }));
         assert_eq!(ctrl.upstream_timeout_sec, 900);
-        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 5 }));
+        assert_eq!(ctrl.hop_timeout_sec, 180);
+        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 5, "hopTimeoutSec": 5 }));
         assert_eq!(ctrl.upstream_timeout_sec, 30);
-        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 9999 }));
+        assert_eq!(ctrl.hop_timeout_sec, 15);
+        crate::config::apply_controls_patch(&mut ctrl, &json!({ "upstreamTimeoutSec": 9999, "hopTimeoutSec": 9999 }));
         assert_eq!(ctrl.upstream_timeout_sec, 1800);
+        assert_eq!(ctrl.hop_timeout_sec, 1800);
+        crate::config::apply_controls_patch(&mut ctrl, &json!({ "hopTimeoutSec": 0 }));
+        assert_eq!(ctrl.hop_timeout_sec, 0);
     }
 }

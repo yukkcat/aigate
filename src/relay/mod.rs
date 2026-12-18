@@ -604,20 +604,106 @@ pub fn is_reqwest_timeout(err: &reqwest::Error) -> bool {
     err.is_timeout() || err.to_string().to_ascii_lowercase().contains("timed out")
 }
 
+/// Classifies a transport-level failure into a clean, desensitized `(StatusCode, message)` pair
+/// without exposing internal upstream URLs, IPs, ports, or paths.
+pub fn classify_transport_error_str(
+    raw: &str,
+    is_timeout_hint: bool,
+    is_connect_hint: bool,
+) -> (StatusCode, &'static str) {
+    let low = raw.to_ascii_lowercase();
+    if low.contains("too many open files") || low.contains("os error 24") {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Gateway busy (socket descriptor limit reached), please retry",
+        );
+    }
+    if is_connect_hint && (is_timeout_hint || low.contains("timed out")) {
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            "Upstream TCP connect timed out, please retry",
+        );
+    }
+    if is_timeout_hint || low.contains("timed out") || low.contains("deadline has elapsed") {
+        return (
+            StatusCode::GATEWAY_TIMEOUT,
+            "Upstream generation timed out, please retry",
+        );
+    }
+    if low.contains("connection refused") || low.contains("os error 111") || low.contains("os error 61") {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream service connection refused, please retry",
+        );
+    }
+    if low.contains("dns error")
+        || low.contains("failed to lookup address")
+        || low.contains("name or service not known")
+        || low.contains("nodename nor servname")
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream DNS resolution failed, please retry",
+        );
+    }
+    if low.contains("tls")
+        || low.contains("ssl")
+        || low.contains("certificate")
+        || low.contains("handshake")
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream TLS handshake failed, please retry",
+        );
+    }
+    if low.contains("connection reset")
+        || low.contains("broken pipe")
+        || low.contains("connection closed before message")
+        || low.contains("unexpected eof")
+        || low.contains("channel closed")
+        || low.contains("body write aborted")
+    {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream connection closed unexpectedly before response completed, please retry",
+        );
+    }
+    if is_connect_hint {
+        return (
+            StatusCode::BAD_GATEWAY,
+            "Upstream TCP connection failed, please retry",
+        );
+    }
+    (
+        StatusCode::BAD_GATEWAY,
+        "Upstream network transport error, please retry",
+    )
+}
+
+pub fn classify_reqwest_transport_error(err: &reqwest::Error) -> (StatusCode, &'static str) {
+    let mut full = err.to_string();
+    let mut cur: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(src) = cur {
+        full.push_str(": ");
+        full.push_str(&src.to_string());
+        cur = src.source();
+    }
+    classify_transport_error_str(&full, err.is_timeout(), err.is_connect())
+}
+
 pub fn build_oai_net_error_response(err: &reqwest::Error) -> Response {
-    let is_to = is_reqwest_timeout(err);
-    let st = if is_to { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
-    let msg = if is_to {
-        "Upstream generation timed out, please retry"
+    let (st, msg) = classify_reqwest_transport_error(err);
+    let err_type = if st == StatusCode::SERVICE_UNAVAILABLE {
+        "server_error"
     } else {
-        "Upstream connection error, please retry"
+        "api_error"
     };
     (
         st,
         Json(json!({
             "error": {
                 "message": msg,
-                "type": "api_error",
+                "type": err_type,
             }
         })),
     )
@@ -1191,5 +1277,41 @@ mod tests {
         let backfilled = resp_no_usage.get("usage").expect("should backfill usage");
         assert!(backfilled["input_tokens"].as_u64().unwrap() > 258);
         assert_eq!(backfilled["output_tokens"].as_u64().unwrap(), 1056);
+    }
+
+    #[test]
+    fn test_classify_transport_error_str_desensitized_and_specific() {
+        let (st1, m1) = classify_transport_error_str(
+            "error sending request for url (http://127.0.0.1:8080/v1beta/models/gemini-3-pro-image:generateContent): Too many open files (os error 24)",
+            false,
+            true,
+        );
+        assert_eq!(st1, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(m1.contains("descriptor limit"));
+        assert!(!m1.contains("8080"));
+
+        let (st2, m2) = classify_transport_error_str(
+            "tcp connect error: Connection refused (os error 111)",
+            false,
+            true,
+        );
+        assert_eq!(st2, StatusCode::BAD_GATEWAY);
+        assert!(m2.contains("connection refused"));
+
+        let (st3, m3) = classify_transport_error_str("operation timed out", true, false);
+        assert_eq!(st3, StatusCode::GATEWAY_TIMEOUT);
+        assert!(m3.contains("generation timed out"));
+
+        let (st4, m4) = classify_transport_error_str("connect timed out", true, true);
+        assert_eq!(st4, StatusCode::GATEWAY_TIMEOUT);
+        assert!(m4.contains("TCP connect timed out"));
+
+        let (st5, m5) = classify_transport_error_str(
+            "connection closed before message completed",
+            false,
+            false,
+        );
+        assert_eq!(st5, StatusCode::BAD_GATEWAY);
+        assert!(m5.contains("closed unexpectedly"));
     }
 }

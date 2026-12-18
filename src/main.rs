@@ -18,6 +18,46 @@ use std::sync::Arc;
 use std::time::Duration;
 use tracing::{info, warn};
 
+#[cfg(unix)]
+fn raise_nofile_rlimit() {
+    const TARGET_NOFILE: u64 = 524_288;
+    unsafe {
+        let mut rlim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut rlim) != 0 {
+            return;
+        }
+        let prev_cur = rlim.rlim_cur as u64;
+        let hard_is_inf = rlim.rlim_max == libc::RLIM_INFINITY;
+        let max_cap = if hard_is_inf {
+            TARGET_NOFILE
+        } else {
+            (rlim.rlim_max as u64).min(TARGET_NOFILE)
+        };
+        if max_cap <= prev_cur {
+            return;
+        }
+        for candidate in [max_cap, 262_144, 65_536, 10_240] {
+            if candidate <= prev_cur || (!hard_is_inf && candidate > rlim.rlim_max as u64) {
+                continue;
+            }
+            let next = libc::rlimit {
+                rlim_cur: candidate as libc::rlim_t,
+                rlim_max: rlim.rlim_max,
+            };
+            if libc::setrlimit(libc::RLIMIT_NOFILE, &next) == 0 {
+                info!(
+                    "[{}] raised RLIMIT_NOFILE soft limit: {} -> {}",
+                    SERVICE_NAME, prev_cur, candidate
+                );
+                break;
+            }
+        }
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
     tracing_subscriber::fmt()
@@ -28,6 +68,9 @@ async fn main() -> Result<()> {
         .with_target(false)
         .compact()
         .init();
+
+    #[cfg(unix)]
+    raise_nofile_rlimit();
 
     let cli_mode = std::env::args().nth(1);
     let cfg = AppConfig::from_env_and_args(cli_mode.as_deref())?;

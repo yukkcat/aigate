@@ -539,6 +539,8 @@ pub struct RuntimeControls {
     pub max_image_batch_n: usize,
     #[serde(default = "default_upstream_timeout_sec")]
     pub upstream_timeout_sec: u64,
+    #[serde(default)]
+    pub hop_timeout_sec: u64,
     #[serde(default = "default_site_enabled")]
     pub image_batch_fanout: bool,
     pub size_detect_enabled: bool,
@@ -567,6 +569,7 @@ impl Default for RuntimeControls {
             fallback_concurrency_limit: 0,
             max_image_batch_n: DEFAULT_MAX_IMAGE_BATCH_N,
             upstream_timeout_sec: DEFAULT_UPSTREAM_TIMEOUT_SEC,
+            hop_timeout_sec: 0,
             image_batch_fanout: true,
             size_detect_enabled: false,
             size_intercept_enabled: false,
@@ -1842,6 +1845,14 @@ impl AppConfig {
                 (fallback_timeout_ms / 1000).clamp(30, 1800) as usize,
             )
             .clamp(30, 1800) as u64,
+            hop_timeout_sec: {
+                let raw = env_usize(&["HOP_TIMEOUT_SEC", "FAILOVER_HOP_TIMEOUT_SEC"], 0);
+                if raw == 0 {
+                    0
+                } else {
+                    raw.clamp(15, 1800) as u64
+                }
+            },
             image_batch_fanout: env_bool(&["IMAGE_BATCH_FANOUT"], true),
             size_detect_enabled: toml_cfg
                 .fallback
@@ -2888,6 +2899,24 @@ impl AppConfig {
         self.active_upstream_timeout_sec().saturating_mul(1000)
     }
 
+    pub fn active_hop_timeout_sec(&self) -> u64 {
+        let raw = self.controls.read().hop_timeout_sec;
+        if raw == 0 {
+            0
+        } else {
+            raw.clamp(15, 1800)
+        }
+    }
+
+    pub fn active_hop_timeout_ms(&self) -> Option<u64> {
+        let sec = self.active_hop_timeout_sec();
+        if sec == 0 {
+            None
+        } else {
+            Some(sec.saturating_mul(1000))
+        }
+    }
+
     pub fn active_image_batch_fanout(&self) -> bool {
         self.controls.read().image_batch_fanout
     }
@@ -3290,6 +3319,12 @@ pub fn apply_controls_patch(ctrl: &mut RuntimeControls, patch: &serde_json::Valu
         .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
     {
         ctrl.upstream_timeout_sec = (n.max(30) as u64).clamp(30, 1800);
+    }
+    if let Some(n) = patch
+        .get("hopTimeoutSec")
+        .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
+    {
+        ctrl.hop_timeout_sec = if n <= 0 { 0 } else { (n as u64).clamp(15, 1800) };
     }
     if let Some(v) = patch.get("imageBatchFanout").and_then(|v| v.as_bool()) {
         ctrl.image_batch_fanout = v;

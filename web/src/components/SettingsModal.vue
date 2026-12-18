@@ -11,6 +11,7 @@ import { t } from "../i18n";
 const customCapInput = ref("60");
 const customBatchNInput = ref("10");
 const customTimeoutSecInput = ref("600");
+const customHopTimeoutSecInput = ref("0");
 const feishuWebhookInput = ref("");
 const newOpsPwdInput = ref("");
 const trustedCdnsInput = ref("");
@@ -192,6 +193,14 @@ const upstreamTimeoutMinText = computed(() => {
   const mins = Math.round((upstreamTimeoutSecVal.value / 60) * 10) / 10;
   return String(mins);
 });
+const hopTimeoutSecVal = computed(() => {
+  const v = Number(controls.value.hopTimeoutSec);
+  return Number.isFinite(v) && v >= 15 ? Math.min(1800, Math.floor(v)) : 0;
+});
+const hopTimeoutMinText = computed(() => {
+  const mins = Math.round((hopTimeoutSecVal.value / 60) * 10) / 10;
+  return String(mins);
+});
 const imageBatchFanoutVal = computed(() => controls.value.imageBatchFanout !== false);
 
 watch(fbCapVal, (v) => {
@@ -202,6 +211,9 @@ watch(maxBatchNVal, (v) => {
 }, { immediate: true });
 watch(upstreamTimeoutSecVal, (v) => {
   customTimeoutSecInput.value = String(v);
+}, { immediate: true });
+watch(hopTimeoutSecVal, (v) => {
+  customHopTimeoutSecInput.value = String(v);
 }, { immediate: true });
 
 watch(() => store.settings.data, (d) => {
@@ -289,6 +301,14 @@ const timeoutSecPresets = [
   { val: 1200, label: "20m" },
   { val: 1800, label: "30m" },
 ];
+const hopTimeoutPresets = computed(() => [
+  { val: 0, label: t("settings.hopTimeoutFollowGlobal") },
+  { val: 60, label: "1m" },
+  { val: 120, label: "2m" },
+  { val: 180, label: "3m" },
+  { val: 240, label: "4m" },
+  { val: 300, label: "5m" },
+]);
 
 const capLiveNote = computed(() => {
   const actFb = store.data?.concurrency?.activeFallbacks || 0;
@@ -375,6 +395,27 @@ function submitCustomTimeoutSec() {
     return;
   }
   setUpstreamTimeoutSec(raw);
+}
+
+function setHopTimeoutSec(val) {
+  const num = Math.floor(Number(val) || 0);
+  const clean = num <= 0 ? 0 : Math.max(15, Math.min(1800, num));
+  customHopTimeoutSecInput.value = String(clean);
+  if (store.settings.data?.controls) store.settings.data.controls.hopTimeoutSec = clean;
+  if (store.data?.controls) store.data.controls.hopTimeoutSec = clean;
+  fastPolicyPatch(
+    { hopTimeoutSec: clean },
+    clean === 0 ? t("settings.hopTimeoutResetToast") : t("settings.hopTimeoutSetToast", { sec: clean })
+  );
+}
+
+function submitCustomHopTimeoutSec() {
+  const raw = Math.floor(Number(customHopTimeoutSecInput.value));
+  if (!Number.isFinite(raw) || raw < 0 || (raw > 0 && raw < 15) || raw > 1800) {
+    toast(t("settings.hopTimeoutRangeErr"), "warn");
+    return;
+  }
+  setHopTimeoutSec(raw);
 }
 
 function buildStoragePayload() {
@@ -803,6 +844,54 @@ const feishuReady = computed(() => {
                     @keydown.enter.prevent="submitCustomTimeoutSec"
                   />
                   <button type="button" class="ka-btn sm" @click="submitCustomTimeoutSec">{{ t("common.confirm") }}</button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="ka-switch-group">
+            <div class="ka-switch-card" style="cursor:default">
+              <div class="ka-switch-info">
+                <strong>{{ t("settings.hopTimeoutTitle") }}</strong>
+                <small>{{ t("settings.hopTimeoutDesc") }}</small>
+              </div>
+              <span class="ka-badge mono" :class="hopTimeoutSecVal > 0 ? 'ok' : ''" style="height:22px;padding:0 9px;font-size:11px">
+                {{ hopTimeoutSecVal > 0 ? `${hopTimeoutSecVal}s` : t("settings.hopTimeoutFollowGlobal") }}
+              </span>
+            </div>
+
+            <div class="fb-models-drawer">
+              <div class="fb-models-head">
+                <span>{{ t("settings.hopTimeoutLabel") }}</span>
+                <span class="mono">
+                  {{ hopTimeoutSecVal > 0 ? t("settings.hopTimeoutLive", { sec: hopTimeoutSecVal, min: hopTimeoutMinText }) : t("settings.hopTimeoutLiveOff") }}
+                </span>
+              </div>
+              <div class="fb-cap-row">
+                <div class="fb-cap-presets">
+                  <button
+                    v-for="hp in hopTimeoutPresets"
+                    :key="hp.val"
+                    type="button"
+                    class="fb-cap-pill mono"
+                    :class="{ 'is-on': hopTimeoutSecVal === hp.val }"
+                    @click="setHopTimeoutSec(hp.val)"
+                  >
+                    {{ hp.label }}
+                  </button>
+                </div>
+                <div class="fb-cap-custom">
+                  <input
+                    v-model="customHopTimeoutSecInput"
+                    type="number"
+                    min="0"
+                    max="1800"
+                    step="10"
+                    class="fb-cap-input mono"
+                    placeholder="0 / 15-1800"
+                    @keydown.enter.prevent="submitCustomHopTimeoutSec"
+                  />
+                  <button type="button" class="ka-btn sm" @click="submitCustomHopTimeoutSec">{{ t("common.confirm") }}</button>
                 </div>
               </div>
             </div>

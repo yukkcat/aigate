@@ -714,7 +714,12 @@ pub async fn handle_async_image_submit(
         "auth_hash": auth_hash,
     });
     if let Err(e) = state.tasks.put(&task_id, initial_record).await {
-        return json_error(StatusCode::INTERNAL_SERVER_ERROR, &e.to_string(), "api_error");
+        tracing::error!("[async-image] failed to persist initial task {}: {}", task_id, e);
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Async task storage temporarily busy, please retry",
+            "server_error",
+        );
     }
     let fb_orig_active = state.cfg.active_fallback_origin();
     let incoming_is_self = (!fb_orig_active.is_empty() && upstream_origin.starts_with(&fb_orig_active))

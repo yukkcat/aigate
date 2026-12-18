@@ -2105,6 +2105,18 @@ pub async fn handle_oai_relay(
     let routed_direct_to_backup = false;
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
+    let oai_start_ms = now_unix_ms();
+    let oai_deadline_ms = oai_start_ms + state.cfg.active_upstream_timeout_ms() as i64;
+    let configured_hop_ms = state.cfg.active_hop_timeout_ms();
+    let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
+        let rem = (oai_deadline_ms - now_unix_ms()).max(5_000) as u64;
+        if has_failover {
+            if let Some(hop_cap) = configured_hop_ms {
+                return rem.min(hop_cap);
+            }
+        }
+        rem
+    };
 
     // Multi-image fanout when requested_n > 1 on /v1/images/* or bridged Chat/Responses
     if (is_images || bridge_mode != ImageBridgeMode::None) && requested_n > 1 && method == Method::POST && allow_batch_fanout {
@@ -2119,7 +2131,8 @@ pub async fn handle_oai_relay(
             let ct = forward_ct.clone();
             let b = forward_body.clone();
             let xh = extra_hdrs.clone();
-            let req_to = std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms());
+            let hop_ms = compute_hop_timeout_ms(routed_direct_to_backup || route_cfg.has_failover_target());
+            let req_to = std::time::Duration::from_millis(hop_ms);
             async move {
                 let mut last_res = None;
                 for attempt in 0..2usize {
@@ -2320,7 +2333,8 @@ pub async fn handle_oai_relay(
         let is_body = method != Method::GET && method != Method::HEAD;
         let xh_cl = extra_hdrs.clone();
         let rng_cl = range_val.clone();
-        let req_to = std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms());
+        let hop_ms = compute_hop_timeout_ms(is_fb || route_cfg.has_failover_target());
+        let req_to = std::time::Duration::from_millis(hop_ms);
         async move {
             let up_guard = ops_cl.begin_upstream_attempt(&orig_s, &pfx_s, is_fb);
             let make_rb = |force_fresh: bool| {
@@ -2462,6 +2476,7 @@ pub async fn handle_oai_relay(
     let mut winning_used_fb_key = false;
     let mut buffered_json_resp: Option<(StatusCode, String, String)> = None;
     let mut primary_net_err_reason = String::new();
+    let mut primary_net_pub_err: Option<(StatusCode, &'static str)> = None;
 
     let mut upstream_resp_opt = match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, forward_body.clone(), routed_direct_to_backup).await {
         Ok(r) => Some(r),
@@ -2469,6 +2484,7 @@ pub async fn handle_oai_relay(
             if !can_failover || rule.failover.matches_excluded_model(&model_name) {
                 return build_oai_net_error_response(&e);
             }
+            primary_net_pub_err = Some(crate::relay::classify_reqwest_transport_error(&e));
             primary_net_err_reason = crate::ops::format_reqwest_error_reason(
                 &e,
                 &state.cfg.scrubber,
@@ -2628,6 +2644,12 @@ pub async fn handle_oai_relay(
             let mut last_fb_outcome = String::from("no_matching_pool");
 
             for attempt_idx in 0..max_attempts {
+                if now_unix_ms() >= oai_deadline_ms - 5_000 {
+                    if last_fb_outcome == "no_matching_pool" {
+                        last_fb_outcome = "deadline_exceeded".into();
+                    }
+                    break;
+                }
                 let mut candidate: Option<crate::ops::ResolvedFallbackCandidate> = None;
 
                 while step_cursor < effective_chain.len() {
@@ -2656,7 +2678,11 @@ pub async fn handle_oai_relay(
                     step_cursor += 1;
                 }
 
-                if candidate.is_none() && attempt_idx > 0 && (now_unix_ms() - fb_start) < 75_000 {
+                if candidate.is_none()
+                    && attempt_idx > 0
+                    && (now_unix_ms() - fb_start) < 30_000
+                    && (now_unix_ms() - oai_start_ms) < 45_000
+                {
                     let only_pri = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
                     for step in &effective_chain {
                         if !step.allows_trigger(trigger_status, &reason) {
@@ -2806,7 +2832,16 @@ pub async fn handle_oai_relay(
     }
 
     let Some((status, up_ct, mut raw_text)) = buffered_json_resp else {
-        return json_error(StatusCode::BAD_GATEWAY, "Upstream connection error, please retry", "api_error");
+        let (st, msg) = primary_net_pub_err.unwrap_or((
+            StatusCode::BAD_GATEWAY,
+            "Upstream network transport error, please retry",
+        ));
+        let err_type = if st == StatusCode::SERVICE_UNAVAILABLE {
+            "server_error"
+        } else {
+            "api_error"
+        };
+        return json_error(st, msg, err_type);
     };
 
     if up_ct.to_ascii_lowercase().contains("json") {

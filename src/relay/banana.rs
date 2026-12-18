@@ -904,8 +904,8 @@ async fn run_gemini_images_bridge(
 
     // Standard Google Gemini `:generateContent` upstreams ONLY accept `aspectRatio` and `imageSize`
     // inside `imageConfig` (rejecting `outputMimeType` / `background` / `task` / `responseFormat` with HTTP 400).
-    // Only emit extended `imageConfig` fields when targeting a self-pool backend that implements them.
-    if is_self_pool {
+    // Only emit extended `imageConfig` fields when targeting a true self-pool backend (not a commercial relay pool).
+    if is_self_pool && !state.ops.is_commercial_relay_origin(upstream_origin) {
         if is_upscale {
             img_cfg["task"] = json!("UPSCALE");
         } else if is_svg_task {
@@ -1019,11 +1019,12 @@ async fn run_gemini_images_bridge(
                 let resp = match send_res {
                     Ok(r) => r,
                     Err(e) => {
-                        let is_to = is_reqwest_timeout(&e);
-                        let st = if is_to { 504 } else { 502 };
-                        let msg = e.to_string();
-                        up_guard.finish(st, is_to, &msg);
-                        last_fail = Some((st, msg));
+                        let (cls_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&e);
+                        let st = cls_st.as_u16();
+                        let is_to = cls_st == StatusCode::GATEWAY_TIMEOUT;
+                        let internal_msg = e.to_string();
+                        up_guard.finish(st, is_to, &internal_msg);
+                        last_fail = Some((st, pub_msg.to_string()));
                         if attempt + 1 < max_attempts {
                             continue;
                         }
@@ -1154,9 +1155,29 @@ async fn run_gemini_images_bridge(
                     if is_gemini_text_only_safety_refusal(&data) {
                         return SingleRes::Safety451;
                     }
-                    last_fail = Some((502, "Upstream returned 200 without generated image".into()));
+                    let text_hint = data
+                        .pointer("/candidates/0/content/parts")
+                        .and_then(|v| v.as_array())
+                        .and_then(|arr| {
+                            arr.iter()
+                                .filter(|p| !is_gemini_thought_part(p))
+                                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                                .map(|s| s.trim())
+                                .find(|s| !s.is_empty())
+                        })
+                        .unwrap_or("");
+                    let mut detail_msg = String::from("Upstream returned 200 without generated image");
+                    if !finish.trim().is_empty() && !finish.eq_ignore_ascii_case("STOP") {
+                        detail_msg.push_str(&format!(" (finishReason={})", finish.trim()));
+                    }
+                    if !text_hint.is_empty() {
+                        let snippet: String = text_hint.chars().take(180).collect();
+                        detail_msg.push_str(": ");
+                        detail_msg.push_str(&snippet);
+                    }
+                    last_fail = Some((502, detail_msg.clone()));
                     if attempt + 1 < max_attempts
-                        && fb_rule.should_retry_on_error(502, "Upstream returned 200 without generated image", &m_hint_s)
+                        && fb_rule.should_retry_on_error(502, &detail_msg, &m_hint_s)
                     {
                         continue;
                     }
@@ -2506,6 +2527,28 @@ async fn handle_banana_relay_inner(
         (cap_ok, grp)
     };
 
+    // Total wall-clock budget across primary + all fallback hops combined (prevents multi-hop 10m+10m hangs)
+    let total_budget_ms = state.cfg.active_upstream_timeout_ms();
+    let configured_hop_ms = state.cfg.active_hop_timeout_ms();
+    let req_deadline_ms: i64 = if is_internal_fallback {
+        headers
+            .get("x-aigate-deadline-ms")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .unwrap_or_else(|| relay_start_ms + total_budget_ms as i64)
+    } else {
+        relay_start_ms + total_budget_ms as i64
+    };
+    let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
+        let rem = (req_deadline_ms - now_unix_ms()).max(5_000) as u64;
+        if is_internal_fallback || has_failover {
+            if let Some(hop_cap) = configured_hop_ms {
+                return rem.min(hop_cap);
+            }
+        }
+        rem
+    };
+
     // Helper closure to walk the route's unified ordered fallback chain (#1 -> #2 -> #3 ...)
     let rev_fb_key_cl = reverse_fb_key.clone();
     let caller_orig_key_cl = caller_orig_key.clone();
@@ -2572,6 +2615,12 @@ async fn handle_banana_relay_inner(
             let mut last_fb_outcome = String::from("no_matching_pool");
 
             for attempt_idx in 0..max_attempts {
+                if now_unix_ms() >= req_deadline_ms - 5_000 {
+                    if last_fb_outcome == "no_matching_pool" {
+                        last_fb_outcome = "deadline_exceeded".into();
+                    }
+                    break;
+                }
                 let mut picked: Option<crate::ops::ResolvedFallbackCandidate> = None;
 
                 while step_cursor < chain.len() {
@@ -2605,8 +2654,12 @@ async fn handle_banana_relay_inner(
                     step_cursor += 1;
                 }
 
-                // Optional fast retry across matching chain steps within 75s after distinct targets are exhausted
-                if picked.is_none() && attempt_idx > 0 && (now_unix_ms() - fb_start) < 75_000 {
+                // Optional fast retry across matching chain steps only within first 45s total wall-clock
+                if picked.is_none()
+                    && attempt_idx > 0
+                    && (now_unix_ms() - fb_start) < 30_000
+                    && (now_unix_ms() - relay_start_ms) < 45_000
+                {
                     let only_pri = if base_primary_trimmed.is_empty() {
                         Vec::new()
                     } else {
@@ -2657,6 +2710,9 @@ async fn handle_banana_relay_inner(
                     if let Ok(hv) = HeaderValue::from_str(pid) {
                         fb_headers.insert("x-aigate-fb-pool-id", hv);
                     }
+                }
+                if let Ok(hv) = HeaderValue::from_str(&req_deadline_ms.to_string()) {
+                    fb_headers.insert("x-aigate-deadline-ms", hv);
                 }
                 if !cand.api_key.is_empty() {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", cand.api_key)) {
@@ -2960,7 +3016,7 @@ async fn handle_banana_relay_inner(
                             out_comp_json,
                             &bg_str,
                             &task_str,
-                            state.cfg.active_upstream_timeout_ms(),
+                            compute_hop_timeout_ms(route_cfg.has_failover_target()),
                             caller_wants_b64,
                             &route_cfg.folder,
                             &public_origin,
@@ -3333,7 +3389,7 @@ async fn handle_banana_relay_inner(
                         out_comp,
                         &bg_str,
                         &task_str,
-                        state.cfg.active_upstream_timeout_ms(),
+                        compute_hop_timeout_ms(route_cfg.has_failover_target()),
                         false,
                         &route_cfg.folder,
                         &public_origin,
@@ -3588,7 +3644,7 @@ async fn handle_banana_relay_inner(
                         comp_mp,
                         &bg_mp,
                         &task_mp,
-                        state.cfg.active_upstream_timeout_ms(),
+                        compute_hop_timeout_ms(route_cfg.has_failover_target()),
                         caller_wants_b64,
                         &route_cfg.folder,
                         &public_origin,
@@ -3753,7 +3809,7 @@ async fn handle_banana_relay_inner(
 
     let (can_attempt_fallback, fb_group_key) = check_fallback_allowed(&model_hint, &route_cfg, false);
     let (can_shrink_fallback, _) = check_fallback_allowed(&model_hint, &route_cfg, true);
-    let timeout_ms = state.cfg.active_upstream_timeout_ms();
+    let timeout_ms = compute_hop_timeout_ms(can_attempt_fallback);
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
     let upstream_url = format!("{}{}{}", upstream_origin, target_sub_path, eff_query);
@@ -3818,13 +3874,14 @@ async fn handle_banana_relay_inner(
     let upstream_resp = match upstream_send_res {
         Ok(r) => r,
         Err(net_err) => {
-            let is_to = is_reqwest_timeout(&net_err);
+            let (out_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&net_err);
+            let is_to = out_st == StatusCode::GATEWAY_TIMEOUT;
             let net_reason = crate::ops::format_reqwest_error_reason(
                 &net_err,
                 &state.cfg.scrubber,
                 Some(&upstream_origin),
             );
-            up_guard.finish(if is_to { 504 } else { 502 }, is_to, &net_reason);
+            up_guard.finish(out_st.as_u16(), is_to, &net_reason);
             if can_attempt_fallback {
                 if let Some(fb_resp) = attempt_self_pool_fallback(
                     &net_reason,
@@ -3842,12 +3899,6 @@ async fn handle_banana_relay_inner(
                     return fb_resp;
                 }
             }
-            let out_st = if is_to { StatusCode::GATEWAY_TIMEOUT } else { StatusCode::BAD_GATEWAY };
-            let pub_msg = if is_to {
-                "Upstream generation timed out, please retry"
-            } else {
-                "Upstream connection error, please retry"
-            };
             if is_gemini_wire_endpoint {
                 return (
                     out_st,

@@ -239,6 +239,13 @@ impl PoolConfigEntry {
         matches!(self.provider.as_str(), "relay-only" | "new-api" | "sub2api")
     }
 
+    pub fn has_explicit_model_allowlist(&self) -> bool {
+        self.allowed_models.iter().any(|p| {
+            let t = p.trim();
+            !t.is_empty() && t != "*"
+        })
+    }
+
     pub fn resolve_mapped_model(&self, model_name: &str) -> Option<String> {
         let raw = model_name.trim();
         if raw.is_empty() || self.model_map.is_empty() {

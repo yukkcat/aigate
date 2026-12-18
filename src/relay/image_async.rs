@@ -844,6 +844,7 @@ pub async fn handle_image_async_relay(
     let mut winning_model = model_name.clone();
     let mut submit_resp_opt: Option<(u16, String)> = None;
     let mut primary_fail_reason = String::new();
+    let mut primary_net_pub_err: Option<(StatusCode, &'static str)> = None;
     let mut primary_ops_fault = false;
 
     match send_submit(&winning_origin, &winning_auth, &winning_model, false).await {
@@ -884,6 +885,7 @@ pub async fn handle_image_async_relay(
             }
         }
         Err(e) => {
+            primary_net_pub_err = Some(crate::relay::classify_reqwest_transport_error(&e));
             primary_fail_reason =
                 crate::ops::format_reqwest_error_reason(&e, &state.cfg.scrubber, Some(&winning_origin));
         }
@@ -1040,11 +1042,15 @@ pub async fn handle_image_async_relay(
 
     let is_gem_caller = matches!(caller_proto, AsyncCallerProtocol::Gemini { .. });
     let Some((sub_code, sub_txt)) = submit_resp_opt else {
+        let (st, msg) = primary_net_pub_err.unwrap_or((
+            StatusCode::BAD_GATEWAY,
+            "Upstream network transport error, please retry",
+        ));
         return build_oai_or_gem_error(
             is_gem_caller,
-            StatusCode::BAD_GATEWAY,
-            "Upstream connection error, please retry",
-            "api_error",
+            st,
+            msg,
+            if st == StatusCode::SERVICE_UNAVAILABLE { "server_error" } else { "api_error" },
         );
     };
 

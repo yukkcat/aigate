@@ -8,6 +8,10 @@ services:
     restart: unless-stopped
     stop_grace_period: 300s
     network_mode: host
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 524288
     env_file:
       - .env
     volumes:

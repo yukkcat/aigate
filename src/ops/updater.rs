@@ -654,7 +654,42 @@ pub fn spawn_old_container_sweeper() {
 
 fn build_cloned_container_create_payload(self_info: &Value, target_image: &str, base_name: &str, slot_ts: i64) -> Value {
     let cfg = self_info.get("Config").cloned().unwrap_or_else(|| json!({}));
-    let host_cfg = self_info.get("HostConfig").cloned().unwrap_or_else(|| json!({}));
+    let mut host_cfg = self_info.get("HostConfig").cloned().unwrap_or_else(|| json!({}));
+    if let Some(hc_obj) = host_cfg.as_object_mut() {
+        let mut ulimits = hc_obj
+            .get("Ulimits")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default();
+        let mut has_high_nofile = false;
+        for u in &mut ulimits {
+            let is_nofile = u
+                .get("Name")
+                .and_then(|v| v.as_str())
+                .map(|s| s.eq_ignore_ascii_case("nofile"))
+                .unwrap_or(false);
+            if is_nofile {
+                let soft = u.get("Soft").and_then(|v| v.as_i64()).unwrap_or(0);
+                let hard = u.get("Hard").and_then(|v| v.as_i64()).unwrap_or(0);
+                if soft < 262_144 || hard < 262_144 {
+                    *u = json!({
+                        "Name": "nofile",
+                        "Soft": soft.max(262_144),
+                        "Hard": hard.max(524_288),
+                    });
+                }
+                has_high_nofile = true;
+            }
+        }
+        if !has_high_nofile {
+            ulimits.push(json!({
+                "Name": "nofile",
+                "Soft": 262_144,
+                "Hard": 524_288,
+            }));
+        }
+        hc_obj.insert("Ulimits".into(), Value::Array(ulimits));
+    }
 
     let mut labels = cfg
         .get("Labels")
@@ -1088,5 +1123,24 @@ mod tests {
         ]"#;
         let tags = parse_local_image_tags_json(raw, "ghcr.io/yukkcat/aigate");
         assert_eq!(tags, vec!["v0.16.5", "v0.16.4", "v0.16.3", "v0.16.2"]);
+    }
+
+    #[test]
+    fn test_cloned_container_payload_injects_high_nofile_ulimit() {
+        let info = json!({
+            "Config": {
+                "Env": ["PORT=18780"],
+                "Labels": {"com.docker.compose.project": "aigate"}
+            },
+            "HostConfig": {
+                "NetworkMode": "host"
+            }
+        });
+        let payload = build_cloned_container_create_payload(&info, "ghcr.io/yukkcat/aigate:v0.1.3", "aigate", 12345);
+        let ulimits = payload["HostConfig"]["Ulimits"].as_array().expect("ulimits array");
+        assert_eq!(ulimits.len(), 1);
+        assert_eq!(ulimits[0]["Name"], "nofile");
+        assert_eq!(ulimits[0]["Soft"], 262_144);
+        assert_eq!(ulimits[0]["Hard"], 524_288);
     }
 }
