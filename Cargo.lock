@@ -30,7 +30,7 @@ dependencies = [
 
 [[package]]
 name = "aigate"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "aes",
  "anyhow",

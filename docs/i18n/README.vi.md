@@ -16,11 +16,11 @@
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#khởi-chạy-nhanh)
 [![Zero-Drop](https://img.shields.io/badge/Hot%20Swap-Zero--Drop-3b82f6)](#nâng-cấp-không-gián-đoạn-so_reuseport)
 [![i18n](https://img.shields.io/badge/i18n-9%20Langs-6366f1)](#giao-diện-trực-quan)
-[![Version v0.1.3](https://img.shields.io/badge/version-v0.1.3-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.3)
+[![Version v0.1.4](https://img.shields.io/badge/version-v0.1.4-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.4)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](../../LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.3">v0.1.3 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.4">v0.1.4 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">Changelog</a>
 </p>
 
@@ -96,7 +96,7 @@ docker compose pull && docker compose up -d
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.3 EXPECTED_VERSION=0.1.3 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.4 EXPECTED_VERSION=0.1.4 ./scripts/zero-drop-deploy.sh
 ```
 
 Xem chi tiết đầy đủ tại [English README](../../README.md) và [Development Guide](../DEVELOPMENT.md). Phát hành theo [Giấy phép Apache-2.0](../../LICENSE).

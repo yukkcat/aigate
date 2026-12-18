@@ -2,6 +2,12 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.4] - 2026-12-19
+
+### 一键无感更新可靠性优化
+
+- **修复内置 `SO_REUSEPORT` 一键无感更新在健康校验阶段偶发长连接粘滞回滚的问题**：校验新容器 `/healthz` 时改用独立无连接池短连接客户端（`http1_only` + `pool_max_idle_per_host(0)`）并在每次探测强制附带 `Connection: close`，确保每次探测均建立全新 TCP 连接交由内核 `SO_REUSEPORT` 均匀分发至新旧双槽，避免旧连接池粘滞在旧实例上触发 20 秒校验超时回滚；同时在校验异常日志中补充细分诊断计数，并增加独立 TCP 短连接防回归单元测试。
+
 ## [v0.1.3] - 2026-12-18
 
 ### 高并发稳定性、容灾超时控制与报错可读性优化
