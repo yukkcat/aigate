@@ -1,8 +1,16 @@
 pub mod banana;
+pub mod banana_models;
 pub mod cdn;
 pub mod image_async;
 pub mod oai;
 pub mod video_adapter;
+
+/// Safely finalizes an HTTP response builder without ever panicking on malformed upstream headers.
+pub fn finalize_response(builder: axum::http::response::Builder, body: Body) -> Response {
+    builder
+        .body(body)
+        .unwrap_or_else(|_| (StatusCode::BAD_GATEWAY, "Invalid upstream response headers").into_response())
+}
 
 use crate::config::{
     is_private_or_local_host, verify_secret_constant_time, AppConfig, RouteKind, SERVICE_NAME, SERVICE_VERSION,

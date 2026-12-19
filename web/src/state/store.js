@@ -6,26 +6,23 @@ const boot = window.__AIGATE_BOOT__ || {};
 export const BRAND_TITLE = (boot.brandTitle && !boot.brandTitle.includes("BRAND_TITLE"))
   ? boot.brandTitle
   : "AIGate";
-const rawBootVer = String(boot.version || "").trim();
-const fallbackCargoVer = typeof __CARGO_VERSION__ === "string" ? __CARGO_VERSION__ : "";
-export const BOOT_VERSION = ((rawBootVer && !rawBootVer.includes("__AIGATE_")) ? rawBootVer : fallbackCargoVer)
-  .replace(/^v/i, "");
-const rawBootRepoUrl = String(boot.repoUrl || "").trim();
-const fallbackCargoRepoUrl = typeof __CARGO_REPO_URL__ === "string" ? __CARGO_REPO_URL__ : "";
-export const BOOT_REPO_URL = (rawBootRepoUrl && !rawBootRepoUrl.includes("__AIGATE_"))
-  ? rawBootRepoUrl
-  : fallbackCargoRepoUrl;
-const rawBootImageRepo = String(boot.imageRepo || "").trim();
-const fallbackCargoImageRepo = typeof __CARGO_IMAGE_REPO__ === "string" ? __CARGO_IMAGE_REPO__ : "";
-export const BOOT_IMAGE_REPO = (rawBootImageRepo && !rawBootImageRepo.includes("__AIGATE_"))
-  ? rawBootImageRepo
-  : fallbackCargoImageRepo;
-const RAW_TOKEN = (boot.opsToken && !boot.opsToken.includes("__AIGATE_OPS_TOKEN__"))
-  ? boot.opsToken
-  : "";
 export const IS_GUEST_PAGE = Boolean(boot.guestPage)
   || location.pathname === "/status"
   || location.pathname === "/status/";
+const rawBootVer = String(boot.version || "").trim();
+export const BOOT_VERSION = (IS_GUEST_PAGE ? "" : ((rawBootVer && !rawBootVer.includes("__AIGATE_")) ? rawBootVer : ""))
+  .replace(/^v/i, "");
+const rawBootRepoUrl = String(boot.repoUrl || "").trim();
+export const BOOT_REPO_URL = IS_GUEST_PAGE
+  ? ""
+  : ((rawBootRepoUrl && !rawBootRepoUrl.includes("__AIGATE_")) ? rawBootRepoUrl : "");
+const rawBootImageRepo = String(boot.imageRepo || "").trim();
+export const BOOT_IMAGE_REPO = IS_GUEST_PAGE
+  ? ""
+  : ((rawBootImageRepo && !rawBootImageRepo.includes("__AIGATE_")) ? rawBootImageRepo : "");
+const RAW_TOKEN = (!IS_GUEST_PAGE && boot.opsToken && !boot.opsToken.includes("__AIGATE_OPS_TOKEN__"))
+  ? boot.opsToken
+  : "";
 
 if (location.search.includes("token=")) {
   const cleanUrl = new URL(location.href);

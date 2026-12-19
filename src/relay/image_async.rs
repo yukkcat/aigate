@@ -295,12 +295,13 @@ pub async fn format_bridged_images_as_gemini(
 
     if wants_stream {
         let sse = format!("data: {}\n\n", gem_resp);
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(sse))
-            .unwrap();
+        return crate::relay::finalize_response(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-cache"),
+            Body::from(sse),
+        );
     }
 
     (StatusCode::OK, Json(gem_resp)).into_response()

@@ -97,9 +97,9 @@ async fn proxy_oss_asset(state: &GatewayState, is_head: bool, upstream_url: &str
         builder = builder.header(header::ETAG, etag);
     }
     if is_head {
-        builder.body(Body::empty()).unwrap()
+        crate::relay::finalize_response(builder, Body::empty())
     } else {
-        builder.body(Body::from_stream(resp.bytes_stream())).unwrap()
+        crate::relay::finalize_response(builder, Body::from_stream(resp.bytes_stream()))
     }
 }
 
@@ -267,18 +267,20 @@ pub async fn handle_authenticated_relay(state: &GatewayState, req: Request) -> R
             );
         }
         let scrubbed = state.cfg.scrub_text(&err_txt, Some(target_url.as_str()));
-        return Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, ct)
-            .body(Body::from(scrubbed))
-            .unwrap();
+        return crate::relay::finalize_response(
+            Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, ct),
+            Body::from(scrubbed),
+        );
     }
 
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, ct)
-        .body(Body::from_stream(upstream_resp.bytes_stream()))
-        .unwrap()
+    crate::relay::finalize_response(
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, ct),
+        Body::from_stream(upstream_resp.bytes_stream()),
+    )
 }
 
 fn infer_async_route_prefix(

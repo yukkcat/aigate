@@ -308,11 +308,12 @@ impl MediaStorage {
                     Some(format!("bytes {}-{}/{}", start, end, total_len_u64)),
                 )
             } else {
-                return Response::builder()
-                    .status(StatusCode::RANGE_NOT_SATISFIABLE)
-                    .header(header::CONTENT_RANGE, format!("bytes */{}", total_len_u64))
-                    .body(Body::from("Range Not Satisfiable"))
-                    .unwrap();
+                return crate::relay::finalize_response(
+                    Response::builder()
+                        .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                        .header(header::CONTENT_RANGE, format!("bytes */{}", total_len_u64)),
+                    Body::from("Range Not Satisfiable"),
+                );
             }
         } else {
             (StatusCode::OK, 0u64, total_len_u64, None)
@@ -329,7 +330,7 @@ impl MediaStorage {
             builder = builder.header(header::CONTENT_RANGE, cr);
         }
         if method_is_head || send_len == 0 {
-            return builder.body(Body::empty()).unwrap();
+            return crate::relay::finalize_response(builder, Body::empty());
         }
 
         let Ok(mut file) = fs::File::open(&p).await else {
@@ -353,7 +354,7 @@ impl MediaStorage {
                 }
             }
         });
-        builder.body(Body::from_stream(stream)).unwrap()
+        crate::relay::finalize_response(builder, Body::from_stream(stream))
     }
 
     pub async fn serve_ingested_url_http(

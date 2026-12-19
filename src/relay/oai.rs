@@ -147,11 +147,17 @@ fn parse_oai_dim_spec(payload: &Value, prompt_fallback: &str) -> OaiDimSpec {
         }
     }
 
-    for cand in ["16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "21:9", "1:1"] {
+    for (cand, w, h) in [
+        ("16:9", 16u32, 9u32),
+        ("9:16", 9, 16),
+        ("4:3", 4, 3),
+        ("3:4", 3, 4),
+        ("3:2", 3, 2),
+        ("2:3", 2, 3),
+        ("21:9", 21, 9),
+        ("1:1", 1, 1),
+    ] {
         if prompt_fallback.contains(cand) {
-            let (ws, hs) = cand.split_once(':').unwrap();
-            let w: u32 = ws.parse().unwrap();
-            let h: u32 = hs.parse().unwrap();
             let canonical = if w == h {
                 "1024x1024"
             } else if w > h {
@@ -803,12 +809,13 @@ pub(crate) fn format_bridged_images_as_chat(parsed: &Value, model_name: &str, wa
             c2["usage"] = u;
         }
         let sse = format!("data: {}\n\ndata: {}\n\ndata: [DONE]\n\n", c1, c2);
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(sse))
-            .unwrap();
+        return crate::relay::finalize_response(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-cache"),
+            Body::from(sse),
+        );
     }
     let mut out = json!({
         "id": cid,
@@ -1080,12 +1087,13 @@ pub(crate) fn format_bridged_images_as_responses(parsed: &Value, model_name: &st
         });
         sse.push_str(&format!("event: response.completed\ndata: {}\n\n", completed_ev));
         sse.push_str("data: [DONE]\n\n");
-        return Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
-            .header(header::CACHE_CONTROL, "no-cache")
-            .body(Body::from(sse))
-            .unwrap();
+        return crate::relay::finalize_response(
+            Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")
+                .header(header::CACHE_CONTROL, "no-cache"),
+            Body::from(sse),
+        );
     }
 
     (StatusCode::OK, Json(final_resp)).into_response()
@@ -2197,7 +2205,7 @@ pub async fn handle_oai_relay(
                         }
                     }
                 }
-                last_res.unwrap()
+                last_res.unwrap_or_else(|| Ok((StatusCode::BAD_GATEWAY, String::new())))
             }
         });
         let responses = join_all(futs).await;
@@ -2308,11 +2316,12 @@ pub async fn handle_oai_relay(
                 );
             }
             let scrubbed = state.cfg.scrub_text(&txt, Some(&effective_upstream_origin));
-            return Response::builder()
-                .status(code)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .body(Body::from(scrubbed))
-                .unwrap();
+            return crate::relay::finalize_response(
+                Response::builder()
+                    .status(code)
+                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                Body::from(scrubbed),
+            );
         }
         if let Some(e) = last_net_err {
             return build_oai_net_error_response(&e);
@@ -2504,12 +2513,13 @@ pub async fn handle_oai_relay(
             .to_string();
 
         if st.is_success() && ct.to_ascii_lowercase().contains("event-stream") {
-            return Response::builder()
-                .status(st)
-                .header(header::CONTENT_TYPE, ct)
-                .header(header::CACHE_CONTROL, "no-cache")
-                .body(Body::from_stream(resp.bytes_stream()))
-                .unwrap();
+            return crate::relay::finalize_response(
+                Response::builder()
+                    .status(st)
+                    .header(header::CONTENT_TYPE, ct)
+                    .header(header::CACHE_CONTROL, "no-cache"),
+                Body::from_stream(resp.bytes_stream()),
+            );
         }
 
         if ct.to_ascii_lowercase().contains("json") || !st.is_success() {
@@ -2562,7 +2572,7 @@ pub async fn handle_oai_relay(
                     builder = builder.header(passthrough_hdr, hv);
                 }
             }
-            return builder.body(Body::from_stream(resp.bytes_stream())).unwrap();
+            return crate::relay::finalize_response(builder, Body::from_stream(resp.bytes_stream()));
         }
     }
 
@@ -2758,12 +2768,13 @@ pub async fn handle_oai_relay(
                                 .ops
                                 .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, "ok", true, false, dur);
                             state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
-                            return Response::builder()
-                                .status(fb_st)
-                                .header(header::CONTENT_TYPE, fb_ct)
-                                .header(header::CACHE_CONTROL, "no-cache")
-                                .body(Body::from_stream(fb_r.bytes_stream()))
-                                .unwrap();
+                            return crate::relay::finalize_response(
+                                Response::builder()
+                                    .status(fb_st)
+                                    .header(header::CONTENT_TYPE, fb_ct)
+                                    .header(header::CACHE_CONTROL, "no-cache"),
+                                Body::from_stream(fb_r.bytes_stream()),
+                            );
                         }
                         if fb_st.is_success() && !fb_ct.to_ascii_lowercase().contains("json") {
                             let dur = (now_unix_ms() - fb_start).max(0) as u64;
@@ -2777,7 +2788,7 @@ pub async fn handle_oai_relay(
                                     builder = builder.header(passthrough_hdr, hv);
                                 }
                             }
-                            return builder.body(Body::from_stream(fb_r.bytes_stream())).unwrap();
+                            return crate::relay::finalize_response(builder, Body::from_stream(fb_r.bytes_stream()));
                         }
                         let fb_txt = fb_r.text().await.unwrap_or_default();
                         let emb_err = if fb_st.is_success() {
@@ -2806,7 +2817,7 @@ pub async fn handle_oai_relay(
                         );
                         if code == 451 {
                             active_upstream_origin = cand_orig;
-                            buffered_json_resp = Some((StatusCode::from_u16(451).unwrap(), fb_ct, fb_txt));
+                            buffered_json_resp = Some((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, fb_ct, fb_txt));
                             safety_451 = true;
                             break;
                         }
@@ -2870,11 +2881,12 @@ pub async fn handle_oai_relay(
                         );
                     }
                     let scrubbed = state.cfg.scrub_text(&raw_text, Some(&active_upstream_origin));
-                    return Response::builder()
-                        .status(StatusCode::from_u16(emb_st).unwrap_or(StatusCode::BAD_GATEWAY))
-                        .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                        .body(Body::from(scrubbed))
-                        .unwrap();
+                    return crate::relay::finalize_response(
+                        Response::builder()
+                            .status(StatusCode::from_u16(emb_st).unwrap_or(StatusCode::BAD_GATEWAY))
+                            .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                        Body::from(scrubbed),
+                    );
                 }
 
                 if is_images || bridge_mode != ImageBridgeMode::None {
@@ -3151,11 +3163,12 @@ pub async fn handle_oai_relay(
             }
         }
         let scrubbed = state.cfg.scrub_text(&raw_text, Some(&active_upstream_origin));
-        return Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, up_ct)
-            .body(Body::from(scrubbed))
-            .unwrap();
+        return crate::relay::finalize_response(
+            Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, up_ct),
+            Body::from(scrubbed),
+        );
     }
 
     if !status.is_success() {
@@ -3180,11 +3193,12 @@ pub async fn handle_oai_relay(
         }
     }
     let scrubbed = state.cfg.scrub_text(&raw_text, Some(&active_upstream_origin));
-    Response::builder()
-        .status(status)
-        .header(header::CONTENT_TYPE, up_ct)
-        .body(Body::from(scrubbed))
-        .unwrap()
+    crate::relay::finalize_response(
+        Response::builder()
+            .status(status)
+            .header(header::CONTENT_TYPE, up_ct),
+        Body::from(scrubbed),
+    )
 }
 
 fn fmt_to_mime(fmt: &str) -> &'static str {

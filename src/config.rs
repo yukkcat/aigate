@@ -527,6 +527,8 @@ pub struct RuntimeControls {
     #[serde(default)]
     pub guest_mode_enabled: bool,
     #[serde(default)]
+    pub guest_hidden_sites: Vec<String>,
+    #[serde(default)]
     pub video_rehost_enabled: bool,
     #[serde(default)]
     pub size_detect_groups: BTreeMap<String, bool>,
@@ -562,6 +564,7 @@ impl Default for RuntimeControls {
             group_models: BTreeMap::new(),
             prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: false,
+            guest_hidden_sites: Vec::new(),
             video_rehost_enabled: false,
             size_detect_groups: BTreeMap::new(),
             size_intercept_groups: BTreeMap::new(),
@@ -1829,6 +1832,11 @@ impl AppConfig {
             group_models: BTreeMap::new(),
             prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: env_bool(&["GUEST_MODE_ENABLED"], false),
+            guest_hidden_sites: env_str(&["GUEST_HIDDEN_SITES"], "")
+                .split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty() && s != "all")
+                .collect(),
             video_rehost_enabled: env_bool(&["VIDEO_REHOST_ENABLED"], false),
             size_detect_groups: BTreeMap::new(),
             size_intercept_groups: BTreeMap::new(),
@@ -3263,6 +3271,18 @@ pub fn apply_controls_patch(ctrl: &mut RuntimeControls, patch: &serde_json::Valu
     }
     if let Some(v) = patch.get("guestModeEnabled").and_then(|v| v.as_bool()) {
         ctrl.guest_mode_enabled = v;
+    }
+    if let Some(arr) = patch.get("guestHiddenSites").and_then(|v| v.as_array()) {
+        let mut next: Vec<String> = Vec::new();
+        for item in arr {
+            if let Some(s) = item.as_str() {
+                let clean = s.trim().to_ascii_lowercase();
+                if !clean.is_empty() && clean != "all" && !next.iter().any(|x| x == &clean) {
+                    next.push(clean);
+                }
+            }
+        }
+        ctrl.guest_hidden_sites = next;
     }
     if let Some(v) = patch.get("videoRehostEnabled").and_then(|v| v.as_bool()) {
         ctrl.video_rehost_enabled = v;

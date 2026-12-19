@@ -237,7 +237,9 @@ impl CompatRule {
         };
 
         if urls.len() == 1 && !eff_single.is_empty() {
-            set_json_dot_path(payload, eff_single, Value::String(urls.into_iter().next().unwrap()));
+            if let Some(first) = urls.into_iter().next() {
+                set_json_dot_path(payload, eff_single, Value::String(first));
+            }
         } else {
             let arr_items: Vec<Value> = if eff_obj_key.is_empty() {
                 urls.into_iter().map(Value::String).collect()
@@ -434,7 +436,9 @@ pub fn set_json_dot_path(root: &mut Value, dot_path: &str, val: Value) {
         if !cur.is_object() {
             *cur = Value::Object(serde_json::Map::new());
         }
-        let obj = cur.as_object_mut().unwrap();
+        let Some(obj) = cur.as_object_mut() else {
+            return;
+        };
         cur = obj
             .entry((*seg).to_string())
             .or_insert_with(|| Value::Object(serde_json::Map::new()));

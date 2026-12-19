@@ -318,7 +318,36 @@ const capLiveNote = computed(() => {
 });
 
 const guestModeChecked = computed(() => Boolean(controls.value.guestModeEnabled));
+const guestHiddenSiteSet = computed(() => {
+  const arr = Array.isArray(controls.value.guestHiddenSites) ? controls.value.guestHiddenSites : [];
+  return new Set(arr.map((s) => String(s || "").trim().toLowerCase()).filter(Boolean));
+});
+const guestCandidateSites = computed(() => {
+  const arr = store.data?.monitorSites || store.settings.data?.monitorSites || [];
+  return Array.isArray(arr) ? arr.filter((s) => s && s.id) : [];
+});
 const videoRehostChecked = computed(() => Boolean(controls.value.videoRehostEnabled));
+
+function isSiteVisibleToGuest(siteId) {
+  return !guestHiddenSiteSet.value.has(String(siteId || "").trim().toLowerCase());
+}
+
+function toggleGuestSiteVisibility(siteId) {
+  const clean = String(siteId || "").trim().toLowerCase();
+  if (!clean) return;
+  const next = new Set(guestHiddenSiteSet.value);
+  if (next.has(clean)) next.delete(clean);
+  else next.add(clean);
+  const nextArr = Array.from(next);
+  if (store.settings.data?.controls) store.settings.data.controls.guestHiddenSites = nextArr;
+  if (store.data?.controls) store.data.controls.guestHiddenSites = nextArr;
+  fastPolicyPatch(
+    { guestHiddenSites: nextArr },
+    next.has(clean)
+      ? t("settings.guestSiteHiddenToast", { name: siteId })
+      : t("settings.guestSiteShownToast", { name: siteId })
+  );
+}
 
 function toggleGuestModeImmediate(ev) {
   const on = ev.target.checked;
@@ -1264,17 +1293,36 @@ const feishuReady = computed(() => {
               <button type="button" class="ka-btn sm" :disabled="pushingFeishu" @click="pushFeishuTest">{{ t("settings.testPush") }}</button>
             </div>
             <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
-              <div class="ka-switch-card" style="padding:10px 12px">
-                <div class="ka-switch-info">
-                  <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                    <span>{{ t("settings.guestMode") }}</span>
-                    <span class="ka-badge" :class="guestModeChecked ? 'ok' : ''">{{ guestModeChecked ? t("settings.guestOpen") : t("settings.guestClosed") }}</span>
-                  </strong>
-                  <small>{{ t("settings.guestDesc") }}</small>
+              <div class="ka-switch-group">
+                <div class="ka-switch-card" style="padding:10px 12px">
+                  <div class="ka-switch-info">
+                    <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                      <span>{{ t("settings.guestMode") }}</span>
+                      <span class="ka-badge" :class="guestModeChecked ? 'ok' : ''">{{ guestModeChecked ? t("settings.guestOpen") : t("settings.guestClosed") }}</span>
+                    </strong>
+                    <small>{{ t("settings.guestDesc") }}</small>
+                  </div>
+                  <div class="ka-switch-acts">
+                    <button v-if="guestModeChecked" type="button" class="ka-btn xs" @click="copyGuestStatusUrl">{{ t("settings.copyLink") }}</button>
+                    <input type="checkbox" class="ka-toggle" :checked="guestModeChecked" @change="toggleGuestModeImmediate" />
+                  </div>
                 </div>
-                <div class="ka-switch-acts">
-                  <button v-if="guestModeChecked" type="button" class="ka-btn xs" @click="copyGuestStatusUrl">{{ t("settings.copyLink") }}</button>
-                  <input type="checkbox" class="ka-toggle" :checked="guestModeChecked" @change="toggleGuestModeImmediate" />
+                <div v-if="guestModeChecked && guestCandidateSites.length > 0" class="fb-models-drawer">
+                  <div class="fb-models-head">
+                    <span>{{ t("settings.guestVisibleSites") }}</span>
+                  </div>
+                  <div class="alert-cat-chips">
+                    <button
+                      v-for="ms in guestCandidateSites"
+                      :key="ms.id"
+                      type="button"
+                      class="pol-pill"
+                      :class="{ 'is-on': isSiteVisibleToGuest(ms.id) }"
+                      @click="toggleGuestSiteVisibility(ms.id)"
+                    >
+                      <span class="pol-dot"></span><span>{{ ms.name || ms.id }}</span>
+                    </button>
+                  </div>
                 </div>
               </div>
               <div class="ka-switch-group">

@@ -1,26 +1,31 @@
+pub mod errors;
 pub mod feishu;
+pub mod guest;
+pub mod http;
 pub mod newapi;
 pub mod poller;
 pub mod ui;
 pub mod updater;
 
+pub use errors::{
+    format_reqwest_error_reason, format_upstream_error_reason, normalize_origin_key, OpsEvent, ShrinkRecord,
+};
+pub use http::{build_ops_router, OpsQueryParams};
+pub(crate) use http::{parse_guard_line_list, parse_semver_tuple, sanitize_github_repo_slug};
+#[cfg(test)]
+pub(crate) use http::{extract_cargo_toml_version, filter_stale_local_tags};
+
 use crate::config::{apply_controls_patch, verify_secret_constant_time, AppConfig, SERVICE_NAME, SERVICE_VERSION};
-use crate::ops::feishu::{cst_midnight_ms, decrypt_feishu_payload, format_cst_time, now_unix_ms, FeishuNotifier};
+use crate::ops::feishu::{cst_midnight_ms, format_cst_time, now_unix_ms, FeishuNotifier};
 use crate::ops::newapi::NewApiLogPoller;
 use crate::ops::poller::{
     load_initial_pools, mask_origin_display, merge_snapshots_map, poll_single_pool, pool_mapping_presets_json,
     save_pools_to_disk, standard_pool_schema_example, summarize_pools, validate_pool_origin_url, PoolConfigEntry,
     PoolSnapshot,
 };
-use crate::ops::ui::{
-    default_logo_png, default_logo_svg, render_dashboard_html, render_login_html, render_status_disabled_html,
-};
+use crate::ops::ui::default_logo_png;
 use axum::body::Bytes;
-use axum::extract::{Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
-use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::http::{header, HeaderMap};
 use dashmap::DashMap;
 use hmac::{Hmac, Mac};
 use parking_lot::{Mutex, RwLock};
@@ -32,7 +37,6 @@ use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
-use tower_http::compression::CompressionLayer;
 use uuid::Uuid;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -257,26 +261,6 @@ struct ChannelRouteStats {
     inflight: u64,
 }
 
-pub fn normalize_origin_key(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    if trimmed.is_empty() {
-        return String::new();
-    }
-    if let Ok(u) = reqwest::Url::parse(trimmed) {
-        if let Some(host) = u.host_str() {
-            let scheme = u.scheme().to_ascii_lowercase();
-            let host_low = host.to_ascii_lowercase();
-            return match u.port() {
-                Some(p) if !((scheme == "http" && p == 80) || (scheme == "https" && p == 443)) => {
-                    format!("{}://{}:{}", scheme, host_low, p)
-                }
-                _ => format!("{}://{}", scheme, host_low),
-            };
-        }
-    }
-    trimmed.to_ascii_lowercase()
-}
-
 #[derive(Default, Serialize, Deserialize)]
 struct PersistedOpsSnapshot {
     sites: HashMap<String, SiteTelemetry>,
@@ -312,36 +296,13 @@ impl SiteTelemetry {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OpsEvent {
-    pub time: String,
-    pub kind: String,
-    pub summary: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ShrinkRecord {
-    pub time: String,
-    pub ts_ms: i64,
-    pub site: String,
-    pub route: String,
-    pub model: String,
-    pub expected_tier: String,
-    pub expected_min: u64,
-    pub actual_dims: String,
-    pub upstream: String,
-    pub intercepted: bool,
-}
-
 #[derive(Debug, Clone)]
-struct FallbackLease {
-    site: String,
-    group: String,
+pub(crate) struct FallbackLease {
+    pub(crate) site: String,
+    pub(crate) group: String,
     #[allow(dead_code)]
-    model: String,
-    expires_at_ms: i64,
+    pub(crate) model: String,
+    pub(crate) expires_at_ms: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -397,152 +358,6 @@ struct RecentGroupError {
     summary: String,
 }
 
-pub fn format_upstream_error_reason(
-    status: u16,
-    raw_body: &str,
-    scrubber: &crate::config::UpstreamScrubber,
-    upstream_origin: Option<&str>,
-) -> String {
-    let mut text = raw_body.trim();
-    // Strip leading New-API `status_code=XXX,` or `status_code=XXX:` wrapper when present
-    if let Some(rest) = text
-        .strip_prefix("status_code=")
-        .or_else(|| text.strip_prefix("status_code:"))
-    {
-        if let Some(sep_idx) = rest.find([',', ':']) {
-            let num_part = rest[..sep_idx].trim();
-            if !num_part.is_empty() && num_part.chars().all(|c| c.is_ascii_digit()) {
-                text = rest[sep_idx + 1..].trim();
-            }
-        }
-    }
-
-    let mut extracted = String::new();
-    // Extract concise error text from JSON payloads (OpenAI / Gemini / New-API / custom)
-    if let Some(brace_pos) = text.find('{') {
-        let json_slice = &text[brace_pos..];
-        if let Ok(v) = serde_json::from_str::<Value>(json_slice) {
-            for ptr in [
-                "/error/message",
-                "/message",
-                "/detail",
-                "/error/detail",
-                "/error",
-                "/error/status",
-            ] {
-                if let Some(s) = v.pointer(ptr).and_then(|x| x.as_str()) {
-                    let t = s.trim();
-                    if !t.is_empty() {
-                        extracted = t.to_string();
-                        break;
-                    }
-                }
-            }
-        }
-    }
-
-    if extracted.is_empty() {
-        let lower_head: String = text.chars().take(64).collect::<String>().to_ascii_lowercase();
-        if lower_head.contains("<!doctype html") || lower_head.contains("<html") {
-            if let (Some(ts), Some(te)) = (lower_head.find("<title>"), text.to_ascii_lowercase().find("</title>")) {
-                let start = ts + 7;
-                if te > start && te <= text.len() {
-                    extracted = text[start..te].trim().to_string();
-                }
-            }
-            if extracted.is_empty() {
-                extracted = "upstream HTML error page".to_string();
-            }
-        } else {
-            extracted = text.to_string();
-        }
-    }
-
-    // Strip dynamic trailing `(request id: ...)` / `(trace id: ...)` so identical causes aggregate cleanly
-    for marker in ["(request id:", "(request_id:", "(trace id:", "(trace_id:"] {
-        if let Some(idx) = extracted.to_ascii_lowercase().find(marker) {
-            if let Some(end_rel) = extracted[idx..].find(')') {
-                let mut rebuilt = String::with_capacity(extracted.len());
-                rebuilt.push_str(extracted[..idx].trim_end());
-                let after = extracted[idx + end_rel + 1..].trim_start();
-                if !after.is_empty() {
-                    rebuilt.push(' ');
-                    rebuilt.push_str(after);
-                }
-                extracted = rebuilt;
-            } else {
-                extracted = extracted[..idx].trim_end().to_string();
-            }
-        }
-    }
-
-    let scrubbed = scrubber.scrub(&extracted, upstream_origin);
-    let collapsed: String = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clipped: String = if collapsed.chars().count() > 140 {
-        format!("{}...", collapsed.chars().take(137).collect::<String>())
-    } else {
-        collapsed
-    };
-
-    if status > 0 {
-        if clipped.is_empty() {
-            format!("HTTP {}", status)
-        } else if clipped.to_ascii_uppercase().starts_with(&format!("HTTP {}", status)) {
-            clipped
-        } else {
-            format!("HTTP {}: {}", status, clipped)
-        }
-    } else if clipped.is_empty() {
-        "上游未知错误".to_string()
-    } else {
-        clipped
-    }
-}
-
-pub fn format_reqwest_error_reason(
-    err: &reqwest::Error,
-    scrubber: &crate::config::UpstreamScrubber,
-    upstream_origin: Option<&str>,
-) -> String {
-    let prefix = if crate::relay::is_reqwest_timeout(err) {
-        "连接超时"
-    } else if err.is_connect() {
-        "上游连接失败"
-    } else if err.is_body() || err.is_decode() {
-        "上游响应中断"
-    } else {
-        "网络异常"
-    };
-    let raw = err.to_string();
-    let without_url = if let Some(idx) = raw.find(" for url (") {
-        let head = raw[..idx].trim();
-        if let Some(end_rel) = raw[idx..].find(')') {
-            let tail = raw[idx + end_rel + 1..].trim();
-            if tail.is_empty() {
-                head.to_string()
-            } else {
-                format!("{} {}", head, tail)
-            }
-        } else {
-            head.to_string()
-        }
-    } else {
-        raw
-    };
-    let scrubbed = scrubber.scrub(&without_url, upstream_origin);
-    let collapsed: String = scrubbed.split_whitespace().collect::<Vec<_>>().join(" ");
-    let clipped: String = if collapsed.chars().count() > 110 {
-        format!("{}...", collapsed.chars().take(107).collect::<String>())
-    } else {
-        collapsed
-    };
-    if clipped.is_empty() {
-        prefix.to_string()
-    } else {
-        format!("{}: {}", prefix, clipped)
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ResolvedFallbackCandidate {
     pub origin: String,
@@ -564,7 +379,7 @@ pub struct OpsState {
     fault_hits: Mutex<HashMap<String, VecDeque<i64>>>,
     patrol_streaks: Mutex<HashMap<String, u32>>,
     recent_group_errors: Mutex<VecDeque<RecentGroupError>>,
-    leases: Mutex<HashMap<String, FallbackLease>>,
+    pub(crate) leases: Mutex<HashMap<String, FallbackLease>>,
     events: Mutex<VecDeque<OpsEvent>>,
     shrinks: Mutex<VecDeque<ShrinkRecord>>,
     pools_cfg: RwLock<Vec<PoolConfigEntry>>,
@@ -579,11 +394,11 @@ pub struct OpsState {
     seen_group_models: DashMap<String, DashMap<String, AtomicU64>>,
     attributed_group_peaks: DashMap<(String, String), u64>,
     snapshot_cache: DashMap<(String, usize), (i64, Value)>,
-    stats_http_cache: DashMap<(String, usize, bool), (i64, Bytes)>,
-    update_check_cache: Mutex<Option<(i64, Value)>>,
-    self_updater: Arc<updater::SelfUpdaterState>,
+    pub(crate) stats_http_cache: DashMap<(String, usize, bool), (i64, Bytes)>,
+    pub(crate) update_check_cache: Mutex<Option<(i64, Value)>>,
+    pub(crate) self_updater: Arc<updater::SelfUpdaterState>,
     catalog: Vec<RouteCatalogItem>,
-    logo_bytes: Vec<u8>,
+    pub(crate) logo_bytes: Vec<u8>,
 }
 
 impl OpsState {
@@ -908,7 +723,23 @@ impl OpsState {
         let vec_copy: Vec<ShrinkRecord> = shrinks.iter().cloned().collect();
         drop(shrinks);
         if let Ok(s) = serde_json::to_string(&vec_copy) {
-            let _ = fs::write(self.cfg.data_dir.join("ops-shrink-records.json"), s);
+            let data_dir = self.cfg.data_dir.clone();
+            let write_atomic = move || {
+                let path = data_dir.join("ops-shrink-records.json");
+                let tmp = data_dir.join(format!(
+                    "ops-shrink-records.{}.{}.tmp",
+                    std::process::id(),
+                    Uuid::new_v4().simple()
+                ));
+                if fs::write(&tmp, s).is_ok() {
+                    let _ = fs::rename(&tmp, &path);
+                }
+            };
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn_blocking(write_atomic);
+            } else {
+                write_atomic();
+            }
         }
     }
 
@@ -1988,6 +1819,7 @@ impl OpsState {
             "groupModels": ctrl.group_models,
             "preferSelfPoolSites": ctrl.prefer_self_pool_sites,
             "guestModeEnabled": ctrl.guest_mode_enabled,
+            "guestHiddenSites": ctrl.guest_hidden_sites,
             "videoRehostEnabled": ctrl.video_rehost_enabled,
             "sizeDetectGroups": ctrl.size_detect_groups,
             "sizeInterceptGroups": ctrl.size_intercept_groups,
@@ -3619,16 +3451,32 @@ impl OpsState {
     }
 
     pub fn build_snapshot(&self, site_raw: &str, tail_minutes: usize) -> Value {
+        self.build_snapshot_filtered(site_raw, tail_minutes, &[])
+    }
+
+    pub fn build_snapshot_filtered(&self, site_raw: &str, tail_minutes: usize, exclude_sites: &[String]) -> Value {
+        let excluded_set: HashSet<String> = exclude_sites
+            .iter()
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
         let sk_owned = self.resolve_site_id(site_raw);
         let sk = sk_owned.as_str();
         let now = now_unix_ms();
         let cache_key = (sk_owned.clone(), tail_minutes);
-        if let Some(cached) = self.snapshot_cache.get(&cache_key) {
-            if now - cached.0 < 5_000 {
-                return cached.1.clone();
+        if excluded_set.is_empty() {
+            if let Some(cached) = self.snapshot_cache.get(&cache_key) {
+                if now - cached.0 < 5_000 {
+                    return cached.1.clone();
+                }
             }
         }
-        let configured_sites = self.cfg.active_monitor_sites();
+        let raw_configured_sites = self.cfg.active_monitor_sites();
+        let had_configured_sites = !raw_configured_sites.is_empty();
+        let configured_sites: Vec<_> = raw_configured_sites
+            .into_iter()
+            .filter(|s| !excluded_set.contains(&s.id.trim().to_ascii_lowercase()))
+            .collect();
         let cur_min = now.div_euclid(60_000);
         let today_start_ms = cst_midnight_ms(now);
         let today_start_min = today_start_ms.div_euclid(60_000);
@@ -3646,6 +3494,9 @@ impl OpsState {
             lmap.retain(|_, v| v.expires_at_ms > now);
             let mut cnt = 0usize;
             for v in lmap.values() {
+                if excluded_set.contains(&v.site.trim().to_ascii_lowercase()) {
+                    continue;
+                }
                 if sk == "all" || v.site == sk {
                     cnt += 1;
                     *leases_by_group.entry(v.group.clone()).or_insert(0) += 1;
@@ -3655,11 +3506,18 @@ impl OpsState {
         };
 
         let native_guard = self.native_sites.read();
-        let ded_native = native_guard.get("dedicated").map_or(false, |n| n.connected);
-        let api_native = native_guard.get("api").map_or(false, |n| n.connected);
+        let ded_native = !excluded_set.contains("dedicated") && native_guard.get("dedicated").map_or(false, |n| n.connected);
+        let api_native = !excluded_set.contains("api") && native_guard.get("api").map_or(false, |n| n.connected);
+        let legacy_visible_ids: Vec<&str> = ["dedicated", "api"]
+            .into_iter()
+            .filter(|id| !excluded_set.contains(*id))
+            .collect();
         let selected_native = if sk == "all" {
-            if configured_sites.is_empty() {
-                ded_native && api_native
+            if !had_configured_sites {
+                !legacy_visible_ids.is_empty()
+                    && legacy_visible_ids
+                        .iter()
+                        .all(|id| native_guard.get(*id).map_or(false, |n| n.connected))
             } else {
                 configured_sites
                     .iter()
@@ -3668,10 +3526,12 @@ impl OpsState {
                     && configured_sites.iter().any(|s| s.enabled)
             }
         } else {
-            native_guard.get(sk).map_or(false, |n| n.connected)
+            !excluded_set.contains(&sk.to_ascii_lowercase()) && native_guard.get(sk).map_or(false, |n| n.connected)
         };
-        let any_native = if configured_sites.is_empty() {
-            ded_native || api_native
+        let any_native = if !had_configured_sites {
+            legacy_visible_ids
+                .iter()
+                .any(|id| native_guard.get(*id).map_or(false, |n| n.connected))
         } else {
             configured_sites
                 .iter()
@@ -3756,11 +3616,13 @@ impl OpsState {
         }
 
         let target_native_keys: Vec<String> = if sk == "all" {
-            if configured_sites.is_empty() {
-                vec!["dedicated".into(), "api".into()]
+            if !had_configured_sites {
+                legacy_visible_ids.into_iter().map(String::from).collect()
             } else {
                 configured_sites.iter().filter(|s| s.enabled).map(|s| s.id.clone()).collect()
             }
+        } else if excluded_set.contains(&sk.to_ascii_lowercase()) {
+            Vec::new()
         } else {
             vec![sk.to_string()]
         };
@@ -3774,8 +3636,12 @@ impl OpsState {
         let gw_grp_peak: HashMap<String, u64>;
         let gw_grp_models: HashMap<String, HashMap<String, u64>>;
         let mut gw_seen_groups_set: HashSet<String>;
+        let empty_site_fallback = SiteTelemetry::new();
         let st_ring: Vec<MinuteBucket> = {
-            let st_ref = sites_guard.get(sk).unwrap_or_else(|| sites_guard.get("all").unwrap());
+            let st_ref = sites_guard
+                .get(sk)
+                .or_else(|| sites_guard.get("all"))
+                .unwrap_or(&empty_site_fallback);
             gw_grp_inflight = st_ref.inflight_by_group.clone();
             gw_grp_peak = st_ref.peak_by_group.clone();
             gw_grp_models = st_ref.inflight_by_group_model.clone();
@@ -3868,7 +3734,11 @@ impl OpsState {
                     *peak_by_route.entry(def.id.clone()).or_insert(0) += g.get("peak_active").and_then(|v| v.as_u64()).unwrap_or(0);
                     for (wk, nk_win) in [("m5", "5m"), ("h1", "1h"), ("h24", "24h"), ("today", "today")] {
                         if let Some(w_val) = g.pointer(&format!("/windows/{}", nk_win)) {
-                            let dst = native_win_routes.get_mut(wk).unwrap().entry(def.id.clone()).or_default();
+                            let dst = native_win_routes
+                                .entry(wk)
+                                .or_default()
+                                .entry(def.id.clone())
+                                .or_default();
                             merge_json_raw_stat(dst, w_val);
                         }
                     }
@@ -3894,8 +3764,8 @@ impl OpsState {
                             for (wk, nk_win) in [("m5", "5m"), ("h1", "1h"), ("h24", "24h"), ("today", "today")] {
                                 if let Some(mw_val) = m.pointer(&format!("/windows/{}", nk_win)) {
                                     let dst = native_win_models
-                                        .get_mut(wk)
-                                        .unwrap()
+                                        .entry(wk)
+                                        .or_default()
                                         .entry(def.id.clone())
                                         .or_default()
                                         .entry(m_name.to_string())
@@ -4809,7 +4679,9 @@ impl OpsState {
             "recentEvents": recent_events,
             "shrinkRecords": filtered_shrinks,
         });
-        self.snapshot_cache.insert(cache_key, (now, snap_out.clone()));
+        if excluded_set.is_empty() {
+            self.snapshot_cache.insert(cache_key, (now, snap_out.clone()));
+        }
         snap_out
     }
 
@@ -4874,16 +4746,29 @@ impl OpsState {
     }
 
     pub fn build_session_set_cookie(&self) -> String {
+        self.build_session_set_cookie_with_secure(false)
+    }
+
+    pub fn build_session_set_cookie_with_secure(&self, secure: bool) -> String {
         let exp_sec = (now_unix_ms().div_euclid(1000)) + OPS_SESSION_TTL_SEC;
         let sig = self.sign_ops_session(exp_sec);
+        let secure_attr = if secure { "; Secure" } else { "" };
         format!(
-            "{}={}.{}; Path=/ops; Max-Age={}; HttpOnly; SameSite=Strict",
-            OPS_SESSION_COOKIE_NAME, exp_sec, sig, OPS_SESSION_TTL_SEC
+            "{}={}.{}; Path=/ops; Max-Age={}; HttpOnly; SameSite=Strict{}",
+            OPS_SESSION_COOKIE_NAME, exp_sec, sig, OPS_SESSION_TTL_SEC, secure_attr
         )
     }
 
     pub fn build_logout_set_cookie() -> String {
-        format!("{}=; Path=/ops; Max-Age=0; HttpOnly; SameSite=Strict", OPS_SESSION_COOKIE_NAME)
+        Self::build_logout_set_cookie_with_secure(false)
+    }
+
+    pub fn build_logout_set_cookie_with_secure(secure: bool) -> String {
+        let secure_attr = if secure { "; Secure" } else { "" };
+        format!(
+            "{}=; Path=/ops; Max-Age=0; HttpOnly; SameSite=Strict{}",
+            OPS_SESSION_COOKIE_NAME, secure_attr
+        )
     }
 
     pub fn verify_session_cookie(&self, headers: &HeaderMap) -> bool {
@@ -4917,150 +4802,12 @@ impl OpsState {
         self.cfg.controls.read().guest_mode_enabled
     }
 
+    pub fn guest_hidden_sites(&self) -> Vec<String> {
+        self.cfg.controls.read().guest_hidden_sites.clone()
+    }
+
     pub fn sanitize_snapshot_for_guest(snap: Value) -> Value {
-        fn strip_stat_block(v: &Value, include_model: bool) -> Value {
-            let total = v.get("total").and_then(|x| x.as_u64()).unwrap_or(0);
-            let valid_total = v.get("validTotal").and_then(|x| x.as_u64()).unwrap_or(0);
-            let s400 = v.get("s400").and_then(|x| x.as_u64()).unwrap_or(0);
-            let s451 = v.get("s451").and_then(|x| x.as_u64()).unwrap_or(0);
-            let mut m = serde_json::Map::new();
-            if include_model {
-                if let Some(mn) = v.get("model").and_then(|x| x.as_str()) {
-                    m.insert("model".into(), Value::String(mn.to_string()));
-                }
-            }
-            m.insert("hasTraffic".into(), Value::Bool(total > 0));
-            m.insert("hasValid".into(), Value::Bool(valid_total > 0));
-            m.insert("onlyClientFiltered".into(), Value::Bool(total > 0 && valid_total == 0 && (s400 + s451) > 0));
-            if let Some(pct) = v.get("validSuccessPct") {
-                m.insert("validSuccessPct".into(), pct.clone());
-            } else {
-                m.insert("validSuccessPct".into(), json!(100.0));
-            }
-            m.insert(
-                "avgLatencySec".into(),
-                v.get("avgLatencySec").cloned().unwrap_or_else(|| json!(0.0)),
-            );
-            m.insert(
-                "maxLatencySec".into(),
-                v.get("maxLatencySec").cloned().unwrap_or_else(|| json!(0.0)),
-            );
-            Value::Object(m)
-        }
-
-        let monitor_sites: Vec<Value> = snap
-            .get("monitorSites")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|s| {
-                        json!({
-                            "id": s.get("id").and_then(|x| x.as_str()).unwrap_or(""),
-                            "name": s.get("name").and_then(|x| x.as_str()).unwrap_or(""),
-                            "provider": s.get("provider").and_then(|x| x.as_str()).unwrap_or("new-api"),
-                            "connected": s.get("connected").and_then(|x| x.as_bool()).unwrap_or(false),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let route_catalog: Vec<Value> = snap
-            .get("routeCatalog")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|r| {
-                        json!({
-                            "id": r.get("id").and_then(|x| x.as_str()).unwrap_or(""),
-                            "label": r.get("label").and_then(|x| x.as_str()).unwrap_or(""),
-                            "family": r.get("family").and_then(|x| x.as_str()).unwrap_or(""),
-                            "isGen": r.get("isGen").and_then(|x| x.as_bool()).unwrap_or(true),
-                            "weight": r.get("weight").and_then(|x| x.as_i64()).unwrap_or(0),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let mut windows_clean = serde_json::Map::new();
-        if let Some(w_obj) = snap.get("windows").and_then(|v| v.as_object()) {
-            for (wk, wv) in w_obj {
-                let gen_clean = wv
-                    .get("gen")
-                    .map(|g| strip_stat_block(g, false))
-                    .unwrap_or_else(|| json!({ "hasTraffic": false, "hasValid": false, "validSuccessPct": 100.0, "avgLatencySec": 0.0, "maxLatencySec": 0.0 }));
-                let mut routes_clean = serde_json::Map::new();
-                if let Some(r_obj) = wv.get("routes").and_then(|v| v.as_object()) {
-                    for (rid, rv) in r_obj {
-                        let mut rc = strip_stat_block(rv, false);
-                        let models_clean: Vec<Value> = rv
-                            .get("models")
-                            .and_then(|v| v.as_array())
-                            .map(|marr| marr.iter().map(|mr| strip_stat_block(mr, true)).collect())
-                            .unwrap_or_default();
-                        if let Some(ro) = rc.as_object_mut() {
-                            ro.insert("models".into(), Value::Array(models_clean));
-                        }
-                        routes_clean.insert(rid.clone(), rc);
-                    }
-                }
-                windows_clean.insert(
-                    wk.clone(),
-                    json!({
-                        "gen": gen_clean,
-                        "routes": Value::Object(routes_clean),
-                    }),
-                );
-            }
-        }
-
-        let mut by_grp_clean = serde_json::Map::new();
-        if let Some(bg) = snap.pointer("/series24h/byGroup").and_then(|v| v.as_object()) {
-            for (gid, gv) in bg {
-                by_grp_clean.insert(
-                    gid.clone(),
-                    json!({
-                        "label": gv.get("label").and_then(|x| x.as_str()).unwrap_or(gid),
-                        "rate": gv.get("rate").cloned().unwrap_or_else(|| json!([])),
-                        "lat": gv.get("lat").cloned().unwrap_or_else(|| json!([])),
-                        "maxLat": gv.get("maxLat").cloned().unwrap_or_else(|| json!([])),
-                    }),
-                );
-            }
-        }
-        let series_clean = json!({
-            "startMin": snap.pointer("/series24h/startMin").cloned().unwrap_or_else(|| json!(0)),
-            "len": snap.pointer("/series24h/len").cloned().unwrap_or_else(|| json!(0)),
-            "rate": snap.pointer("/series24h/rate").cloned().unwrap_or_else(|| json!([])),
-            "latGen": snap.pointer("/series24h/latGen").cloned().unwrap_or_else(|| json!([])),
-            "latMax": snap.pointer("/series24h/latMax").cloned().unwrap_or_else(|| json!([])),
-            "byGroup": Value::Object(by_grp_clean),
-        });
-
-        json!({
-            "ok": true,
-            "guestMode": true,
-            "site": snap.get("site").cloned().unwrap_or_else(|| json!("all")),
-            "service": snap.get("service").cloned().unwrap_or_else(|| json!(SERVICE_NAME)),
-            "version": snap.get("version").cloned().unwrap_or_else(|| json!(SERVICE_VERSION)),
-            "buildId": snap.get("buildId").cloned().unwrap_or_else(|| json!(BUILD_ID)),
-            "serverTimeCst": snap.get("serverTimeCst").cloned().unwrap_or_else(|| json!("--")),
-            "monitorSites": monitor_sites,
-            "routeCatalog": route_catalog,
-            "siteBadges": {},
-            "controls": { "guestModeEnabled": true },
-            "accountPools": { "pools": [], "globalSummary": {}, "siteSummary": {} },
-            "concurrency": {},
-            "windows": Value::Object(windows_clean),
-            "uptime24h": snap
-                .get("uptime24h")
-                .cloned()
-                .unwrap_or_else(|| json!({ "startMin": 0, "gen": [], "routes": {}, "models": {} })),
-            "series24h": series_clean,
-            "recentEvents": [],
-            "shrinkRecords": [],
-        })
+        guest::sanitize_snapshot_for_guest(snap, &[])
     }
 
     pub fn verify_ops_password(&self, candidate: &str) -> bool {
@@ -7026,1251 +6773,6 @@ fn build_route_catalog_from_cfg(cfg: &AppConfig) -> Vec<RouteCatalogItem> {
     items
 }
 
-#[derive(Debug, Default, Deserialize)]
-pub struct OpsQueryParams {
-    pub token: Option<String>,
-    pub site: Option<String>,
-    pub tail: Option<usize>,
-    pub send: Option<String>,
-    pub login: Option<u8>,
-    pub guest: Option<u8>,
-    pub force: Option<u8>,
-}
-
-pub fn build_ops_router(ops: Arc<OpsState>) -> Router {
-    Router::new()
-        .route("/healthz", get(handle_ops_healthz))
-        .route("/ops/healthz", get(handle_ops_healthz))
-        .route("/ops/logo.png", get(handle_ops_logo))
-        .route("/ops/logo.svg", get(handle_ops_logo_svg))
-        .route("/ops/feishu-webhook", post(handle_feishu_webhook))
-        .route("/ops/login", get(handle_ops_login_get).post(handle_ops_login_post))
-        .route("/ops/logout", post(handle_ops_logout_post))
-        .route("/status", get(handle_public_status))
-        .route("/ops/dashboard", get(handle_ops_dashboard))
-        .route("/ops/stats", get(handle_ops_stats))
-        .route("/ops/check-update", get(handle_ops_check_update))
-        .route("/ops/self-update", post(handle_ops_self_update_post))
-        .route("/ops/self-update/status", get(handle_ops_self_update_status))
-        .route("/ops/pools", get(handle_ops_pools_get).post(handle_ops_pools_post))
-        .route("/ops/rules", post(handle_ops_rules_post))
-        .route("/ops/settings", get(handle_ops_settings_get).post(handle_ops_settings_post))
-        .route("/ops/storage/test", post(handle_ops_storage_test))
-        .route("/ops/guard/test", post(handle_ops_guard_test))
-        .route("/ops/config", post(handle_ops_config_post))
-        .route("/ops/reload", post(handle_ops_reload_post))
-        .route("/ops/notify", get(handle_ops_notify).post(handle_ops_notify))
-        .route("/ops/internal/bridge-config", get(handle_internal_bridge_config))
-        .route("/ops/internal/reload", post(handle_internal_reload))
-        .route("/ops/internal/fb-slot/acquire", post(handle_internal_fb_acquire))
-        .route("/ops/internal/fb-slot/release", post(handle_internal_fb_release))
-        .route("/ops/internal/bridge-shrink", post(handle_internal_shrink))
-        .layer(CompressionLayer::new().gzip(true))
-        .with_state(ops)
-}
-
-async fn handle_ops_healthz() -> impl IntoResponse {
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "ok": true,
-            "service": SERVICE_NAME,
-            "version": SERVICE_VERSION,
-            "buildId": BUILD_ID,
-            "instanceId": instance_id(),
-            "runtime": "rust-tokio",
-        })),
-    )
-}
-
-async fn handle_ops_logo(State(ops): State<Arc<OpsState>>) -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "image/png"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        ops.logo_bytes.clone(),
-    )
-}
-
-async fn handle_ops_logo_svg() -> impl IntoResponse {
-    (
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, "image/svg+xml; charset=utf-8"),
-            (header::CACHE_CONTROL, "public, max-age=86400"),
-        ],
-        default_logo_svg(),
-    )
-}
-
-pub(crate) fn sanitize_github_repo_slug(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_start_matches("https://github.com/")
-        .trim_start_matches("http://github.com/")
-        .trim_end_matches(".git")
-        .trim_matches('/');
-    let parts: Vec<&str> = trimmed.split('/').filter(|s| !s.is_empty()).collect();
-    if parts.len() == 2
-        && parts
-            .iter()
-            .all(|seg| seg.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
-    {
-        format!("{}/{}", parts[0], parts[1])
-    } else {
-        DEFAULT_GITHUB_REPO.to_string()
-    }
-}
-
-pub(crate) fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
-    let cleaned = raw
-        .trim()
-        .trim_start_matches('v')
-        .trim_start_matches('V')
-        .split(['-', '+'])
-        .next()
-        .unwrap_or("")
-        .trim();
-    let mut parts = cleaned.split('.');
-    let major = parts.next()?.parse::<u64>().ok()?;
-    let minor = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    let patch = parts.next().unwrap_or("0").parse::<u64>().ok()?;
-    Some((major, minor, patch))
-}
-
-#[cfg_attr(not(test), allow(dead_code))]
-pub(crate) fn extract_cargo_toml_version(toml_text: &str) -> Option<String> {
-    let mut in_pkg = false;
-    for line in toml_text.lines() {
-        let t = line.trim();
-        if t.starts_with('[') {
-            in_pkg = t == "[package]";
-            continue;
-        }
-        if in_pkg && t.starts_with("version") {
-            if let Some((_, rhs)) = t.split_once('=') {
-                let ver = rhs.trim().trim_matches('"').trim_matches('\'').trim();
-                if parse_semver_tuple(ver).is_some() {
-                    return Some(ver.to_string());
-                }
-            }
-        }
-    }
-    None
-}
-
-fn filter_stale_local_tags(
-    local_tags: &[String],
-    cur_tuple: Option<(u64, u64, u64)>,
-    lat_tuple: Option<(u64, u64, u64)>,
-    releases: &[Value],
-) -> Vec<String> {
-    let anchor = match (cur_tuple, lat_tuple) {
-        (Some(c), Some(l)) => Some(if l > c { l } else { c }),
-        (Some(c), None) => Some(c),
-        (None, Some(l)) => Some(l),
-        (None, None) => None,
-    };
-    let Some(anc) = anchor else {
-        return local_tags.to_vec();
-    };
-    let rel_tuples: Vec<(u64, u64, u64)> = releases
-        .iter()
-        .filter_map(|r| r.get("tag").and_then(|v| v.as_str()).and_then(parse_semver_tuple))
-        .collect();
-    local_tags
-        .iter()
-        .filter(|lt| {
-            let Some(t) = parse_semver_tuple(lt) else {
-                return false;
-            };
-            if rel_tuples.contains(&t) {
-                return true;
-            }
-            t.0 < anc.0 || (t.0 == anc.0 && t.1 <= anc.1.saturating_add(1))
-        })
-        .cloned()
-        .collect()
-}
-
-async fn handle_ops_check_update(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-
-    let now = now_unix_ms();
-    let force = q.force == Some(1);
-    let repo_raw = std::env::var("GITHUB_REPO").unwrap_or_else(|_| DEFAULT_GITHUB_REPO.to_string());
-    let repo = sanitize_github_repo_slug(&repo_raw);
-    let ops_secret = ops.cfg.active_ops_secret();
-    let cap = updater::probe_self_update_capability(&repo, &ops_secret).await;
-    let local_tags = if cap.docker_socket_available {
-        updater::list_local_image_tags(&cap.image_repo).await
-    } else {
-        Vec::new()
-    };
-    let job_snap = ops.self_updater.snapshot();
-
-    if !force {
-        if let Some((ts, cached)) = ops.update_check_cache.lock().as_ref() {
-            if now - *ts < 60_000 {
-                let mut out = cached.clone();
-                let cur_t = parse_semver_tuple(BUILD_ID).or_else(|| parse_semver_tuple(SERVICE_VERSION));
-                let lat_t = out
-                    .get("latestVersion")
-                    .and_then(|v| v.as_str())
-                    .and_then(parse_semver_tuple);
-                let rel_arr = out
-                    .get("releases")
-                    .and_then(|v| v.as_array())
-                    .cloned()
-                    .unwrap_or_default();
-                let clean_local = filter_stale_local_tags(&local_tags, cur_t, lat_t, &rel_arr);
-                if let Some(obj) = out.as_object_mut() {
-                    obj.insert("localTags".into(), serde_json::to_value(&clean_local).unwrap_or(Value::Null));
-                    obj.insert("selfUpdate".into(), serde_json::to_value(&cap).unwrap_or(Value::Null));
-                    obj.insert("selfUpdateJob".into(), serde_json::to_value(&job_snap).unwrap_or(Value::Null));
-                }
-                return ([(header::CACHE_CONTROL, "no-store")], Json(out)).into_response();
-            }
-        }
-    }
-
-    let repo_url = format!("https://github.com/{}", repo);
-    let releases_url = format!("{}/releases", repo_url);
-    let gh_token = std::env::var("GITHUB_TOKEN").ok().filter(|s| !s.trim().is_empty());
-    let ua = format!("AIGate/{}", SERVICE_VERSION);
-
-    let mut latest_ver: Option<String> = None;
-    let mut latest_tag = String::new();
-    let mut release_name = String::new();
-    let mut release_notes = String::new();
-    let mut target_url = releases_url.clone();
-    let mut source = "";
-    let mut published_at = String::new();
-    let mut releases_list: Vec<Value> = Vec::new();
-    let mut last_err = String::new();
-
-    // 1. Fetch recent GitHub Releases (includes release notes/changelog + history)
-    let mut rb_rels = ops
-        .http
-        .get(format!("https://api.github.com/repos/{}/releases?per_page=6", repo))
-        .timeout(std::time::Duration::from_secs(6))
-        .header("User-Agent", &ua)
-        .header("Accept", "application/vnd.github+json");
-    if let Some(tok) = &gh_token {
-        rb_rels = rb_rels.header("Authorization", format!("Bearer {}", tok.trim()));
-    }
-    match rb_rels.send().await {
-        Ok(resp) if resp.status().is_success() => {
-            if let Ok(Value::Array(arr)) = resp.json::<Value>().await {
-                for item in arr {
-                    if item.get("draft").and_then(|x| x.as_bool()).unwrap_or(false) {
-                        continue;
-                    }
-                    let tag = item.get("tag_name").and_then(|x| x.as_str()).unwrap_or("").trim();
-                    if tag.is_empty() {
-                        continue;
-                    }
-                    let name = item.get("name").and_then(|x| x.as_str()).unwrap_or(tag).trim();
-                    let body = item.get("body").and_then(|x| x.as_str()).unwrap_or("").trim();
-                    let html_url = item.get("html_url").and_then(|x| x.as_str()).unwrap_or(&releases_url);
-                    let pub_at = item.get("published_at").and_then(|x| x.as_str()).unwrap_or("");
-                    let prerelease = item.get("prerelease").and_then(|x| x.as_bool()).unwrap_or(false);
-                    releases_list.push(json!({
-                        "tag": tag,
-                        "name": name,
-                        "body": body,
-                        "htmlUrl": html_url,
-                        "publishedAt": pub_at,
-                        "prerelease": prerelease,
-                    }));
-                    if latest_ver.is_none() && !prerelease && parse_semver_tuple(tag).is_some() {
-                        latest_ver = Some(tag.trim_start_matches(['v', 'V']).to_string());
-                        latest_tag = tag.to_string();
-                        release_name = name.to_string();
-                        release_notes = body.to_string();
-                        target_url = html_url.to_string();
-                        published_at = pub_at.to_string();
-                        source = "release";
-                    }
-                }
-                if latest_ver.is_none() {
-                    if let Some(first) = releases_list.first() {
-                        let tag = first.get("tag").and_then(|x| x.as_str()).unwrap_or("");
-                        if parse_semver_tuple(tag).is_some() {
-                            latest_ver = Some(tag.trim_start_matches(['v', 'V']).to_string());
-                            latest_tag = tag.to_string();
-                            release_name = first.get("name").and_then(|x| x.as_str()).unwrap_or(tag).to_string();
-                            release_notes = first.get("body").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            target_url = first.get("htmlUrl").and_then(|x| x.as_str()).unwrap_or(&releases_url).to_string();
-                            published_at = first.get("publishedAt").and_then(|x| x.as_str()).unwrap_or("").to_string();
-                            source = "release";
-                        }
-                    }
-                }
-            }
-        }
-        Ok(resp) => {
-            last_err = format!("HTTP {}", resp.status().as_u16());
-        }
-        Err(e) => {
-            last_err = e.to_string();
-        }
-    }
-
-    // 2. Fallback to GitHub tags
-    if latest_ver.is_none() {
-        let mut rb_tag = ops
-            .http
-            .get(format!("https://api.github.com/repos/{}/tags?per_page=6", repo))
-            .timeout(std::time::Duration::from_secs(6))
-            .header("User-Agent", &ua)
-            .header("Accept", "application/vnd.github+json");
-        if let Some(tok) = &gh_token {
-            rb_tag = rb_tag.header("Authorization", format!("Bearer {}", tok.trim()));
-        }
-        if let Ok(resp) = rb_tag.send().await {
-            if resp.status().is_success() {
-                if let Ok(Value::Array(arr)) = resp.json::<Value>().await {
-                    for item in arr {
-                        if let Some(name) = item.get("name").and_then(|x| x.as_str()) {
-                            if parse_semver_tuple(name).is_some() {
-                                if latest_ver.is_none() {
-                                    latest_ver = Some(name.trim().trim_start_matches(['v', 'V']).to_string());
-                                    latest_tag = name.trim().to_string();
-                                    release_name = name.trim().to_string();
-                                    target_url = format!("{}/releases/tag/{}", repo_url, name.trim());
-                                    source = "tag";
-                                }
-                                releases_list.push(json!({
-                                    "tag": name.trim(),
-                                    "name": name.trim(),
-                                    "body": "",
-                                    "htmlUrl": format!("{}/releases/tag/{}", repo_url, name.trim()),
-                                    "publishedAt": "",
-                                    "prerelease": false,
-                                }));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    let cur_tuple = parse_semver_tuple(BUILD_ID).or_else(|| parse_semver_tuple(SERVICE_VERSION));
-    let lat_tuple_opt = latest_ver.as_deref().and_then(parse_semver_tuple);
-    let clean_local_tags = filter_stale_local_tags(&local_tags, cur_tuple, lat_tuple_opt, &releases_list);
-    let payload = if let Some(lat) = latest_ver {
-        let lat_tuple = parse_semver_tuple(&lat);
-        let has_update = match (cur_tuple, lat_tuple) {
-            (Some(c), Some(l)) => l > c,
-            _ => lat != BUILD_ID,
-        };
-        json!({
-            "ok": true,
-            "repo": repo,
-            "repoUrl": repo_url,
-            "releaseUrl": target_url,
-            "currentVersion": BUILD_ID,
-            "latestVersion": lat,
-            "latestTag": if latest_tag.is_empty() { format!("v{}", lat) } else { latest_tag },
-            "releaseName": release_name,
-            "releaseNotes": release_notes,
-            "releases": releases_list,
-            "localTags": clean_local_tags,
-            "hasUpdate": has_update,
-            "source": source,
-            "publishedAt": published_at,
-            "checkedAtMs": now,
-            "selfUpdate": cap,
-            "selfUpdateJob": job_snap,
-        })
-    } else {
-        json!({
-            "ok": false,
-            "repo": repo,
-            "repoUrl": repo_url,
-            "releaseUrl": releases_url,
-            "currentVersion": BUILD_ID,
-            "latestTag": "",
-            "releaseName": "",
-            "releaseNotes": "",
-            "releases": [],
-            "localTags": clean_local_tags,
-            "hasUpdate": false,
-            "error": if last_err.is_empty() { "No public release found".to_string() } else { last_err },
-            "checkedAtMs": now,
-            "selfUpdate": cap,
-            "selfUpdateJob": job_snap,
-        })
-    };
-
-    *ops.update_check_cache.lock() = Some((now, payload.clone()));
-    ([(header::CACHE_CONTROL, "no-store")], Json(payload)).into_response()
-}
-
-async fn handle_ops_self_update_status(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-    let repo_raw = std::env::var("GITHUB_REPO").unwrap_or_else(|_| DEFAULT_GITHUB_REPO.to_string());
-    let repo = sanitize_github_repo_slug(&repo_raw);
-    let ops_secret = ops.cfg.active_ops_secret();
-    let cap = updater::probe_self_update_capability(&repo, &ops_secret).await;
-    let job = ops.self_updater.snapshot();
-    (
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "ok": true,
-            "currentVersion": BUILD_ID,
-            "selfUpdate": cap,
-            "job": job,
-        })),
-    )
-        .into_response()
-}
-
-async fn handle_ops_self_update_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-    if !updater::is_strong_ops_password(&ops.cfg.active_ops_secret()) {
-        return (
-            StatusCode::FORBIDDEN,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "ok": false,
-                "error": "Self-update requires a strong non-default OPS_PASSWORD (at least 8 characters)"
-            })),
-        )
-            .into_response();
-    }
-    let target_tag = body
-        .get("tag")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim())
-        .filter(|s| !s.is_empty())
-        .unwrap_or("latest")
-        .to_string();
-    let repo_raw = std::env::var("GITHUB_REPO").unwrap_or_else(|_| DEFAULT_GITHUB_REPO.to_string());
-    let repo = sanitize_github_repo_slug(&repo_raw);
-    match updater::start_zero_drop_self_update(
-        ops.self_updater.clone(),
-        ops.cfg.clone(),
-        ops.http.clone(),
-        repo,
-        target_tag.clone(),
-    )
-    .await
-    {
-        Ok(job) => {
-            ops.push_event(
-                "ops_control",
-                &format!("[版本中心] 已触发 SO_REUSEPORT 一键无感更新至 {}", target_tag),
-            );
-            (
-                StatusCode::ACCEPTED,
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(json!({ "ok": true, "job": job })),
-            )
-                .into_response()
-        }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_ops_login_post(
-    State(ops): State<Arc<OpsState>>,
-    Json(body): Json<Value>,
-) -> Response {
-    let pwd = body
-        .get("password")
-        .or_else(|| body.get("token"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if !ops.verify_ops_password(pwd) {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "访问密码不正确" })),
-        )
-            .into_response();
-    }
-    let cookie = ops.build_session_set_cookie();
-    (
-        StatusCode::OK,
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::SET_COOKIE, cookie.as_str()),
-        ],
-        Json(json!({ "ok": true })),
-    )
-        .into_response()
-}
-
-async fn handle_ops_logout_post() -> Response {
-    let clear_cookie = OpsState::build_logout_set_cookie();
-    (
-        StatusCode::OK,
-        [
-            (header::CACHE_CONTROL, "no-store"),
-            (header::SET_COOKIE, clear_cookie.as_str()),
-        ],
-        Json(json!({ "ok": true })),
-    )
-        .into_response()
-}
-
-async fn handle_ops_login_get(State(ops): State<Arc<OpsState>>) -> Response {
-    let login_html = render_login_html(&ops.cfg.brand_title);
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Html(login_html),
-    )
-        .into_response()
-}
-
-async fn handle_public_status(State(ops): State<Arc<OpsState>>) -> Response {
-    if !ops.is_guest_mode_enabled() {
-        let html = render_status_disabled_html(&ops.cfg.brand_title);
-        return (
-            StatusCode::NOT_FOUND,
-            [(header::CACHE_CONTROL, "no-store")],
-            Html(html),
-        )
-            .into_response();
-    }
-    let html = render_dashboard_html(&ops.cfg.brand_title, "", true);
-    ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
-}
-
-async fn handle_ops_dashboard(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if q.login == Some(1) && ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        let login_html = render_login_html(&ops.cfg.brand_title);
-        return (
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Html(login_html),
-        )
-            .into_response();
-    }
-    let Some(tok) = ops.check_ops_auth(&headers, q.token.as_deref()) else {
-        let login_html = render_login_html(&ops.cfg.brand_title);
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Html(login_html),
-        )
-            .into_response();
-    };
-    let html = render_dashboard_html(&ops.cfg.brand_title, &tok, false);
-    if q.token.as_deref().map_or(false, |t| !t.trim().is_empty()) && !ops.verify_session_cookie(&headers) {
-        let cookie = ops.build_session_set_cookie();
-        return (
-            StatusCode::OK,
-            [
-                (header::CACHE_CONTROL, "no-store"),
-                (header::SET_COOKIE, cookie.as_str()),
-            ],
-            Html(html),
-        )
-            .into_response();
-    }
-    ([(header::CACHE_CONTROL, "no-store")], Html(html)).into_response()
-}
-
-async fn handle_ops_stats(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    let authed = ops.check_ops_auth(&headers, q.token.as_deref()).is_some();
-    let force_guest = q.guest == Some(1);
-    if force_guest && !ops.is_guest_mode_enabled() {
-        return (
-            StatusCode::NOT_FOUND,
-            Json(json!({ "ok": false, "error": "Public status page is disabled" })),
-        )
-            .into_response();
-    }
-    if !force_guest && !authed && !ops.is_guest_mode_enabled() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-
-    let is_guest = force_guest || !authed;
-    let site_id = ops.resolve_site_id(q.site.as_deref().unwrap_or("all"));
-    let tail = q.tail.unwrap_or(0);
-    let now = now_unix_ms();
-    let http_key = (site_id.clone(), tail, is_guest);
-
-    if let Some(cached) = ops.stats_http_cache.get(&http_key) {
-        if now - cached.0 < 5_000 {
-            return (
-                [
-                    (header::CONTENT_TYPE, "application/json"),
-                    (header::CACHE_CONTROL, "no-store"),
-                ],
-                cached.1.clone(),
-            )
-                .into_response();
-        }
-    }
-
-    let ops_bg = ops.clone();
-    let site_bg = site_id.clone();
-    let bytes = tokio::task::spawn_blocking(move || {
-        let snap = ops_bg.build_snapshot(&site_bg, tail);
-        let out = if is_guest {
-            OpsState::sanitize_snapshot_for_guest(snap)
-        } else {
-            snap
-        };
-        Bytes::from(serde_json::to_vec(&out).unwrap_or_else(|_| b"{}".to_vec()))
-    })
-    .await
-    .unwrap_or_else(|_| Bytes::from_static(b"{}"));
-
-    ops.stats_http_cache.insert(http_key, (now_unix_ms(), bytes.clone()));
-    (
-        [
-            (header::CONTENT_TYPE, "application/json"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        bytes,
-    )
-        .into_response()
-}
-
-async fn handle_ops_pools_get(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    let out = ops.get_pools_payload(q.site.as_deref().unwrap_or("all"));
-    ([(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-}
-
-async fn handle_ops_pools_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    match ops.update_pools_config(&body).await {
-        Ok(out) => {
-            let ops_bg = ops.clone();
-            tokio::spawn(async move {
-                ops_bg.refresh_upstream_models().await;
-            });
-            (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-        }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_ops_settings_get(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    let out = ops.build_settings_payload();
-    ([(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-}
-
-async fn handle_ops_settings_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    let refresh_routes = body.get("section").and_then(|v| v.as_str()) == Some("routes");
-    match ops.apply_settings_post(&body).await {
-        Ok((out, Some(cookie))) => {
-            if refresh_routes {
-                let ops_bg = ops.clone();
-                tokio::spawn(async move {
-                    ops_bg.refresh_upstream_models().await;
-                });
-            }
-            (
-                StatusCode::OK,
-                [
-                    (header::CACHE_CONTROL, "no-store"),
-                    (header::SET_COOKIE, cookie.as_str()),
-                ],
-                Json(out),
-            )
-                .into_response()
-        }
-        Ok((out, None)) => {
-            if refresh_routes {
-                let ops_bg = ops.clone();
-                tokio::spawn(async move {
-                    ops_bg.refresh_upstream_models().await;
-                });
-            }
-            (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-        }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-fn parse_guard_line_list(val: &Value) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    match val {
-        Value::Array(arr) => {
-            for item in arr {
-                if let Some(s) = item.as_str() {
-                    let t = s.trim();
-                    if !t.is_empty() && !out.iter().any(|x| x == t) {
-                        out.push(t.to_string());
-                    }
-                }
-            }
-        }
-        Value::String(raw) => {
-            for line in raw.lines() {
-                let t = line.trim();
-                if !t.is_empty() && !out.iter().any(|x| x == t) {
-                    out.push(t.to_string());
-                }
-            }
-        }
-        _ => {}
-    }
-    out
-}
-
-async fn handle_ops_storage_test(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-
-    let cur_ov = ops.cfg.load_web_overrides();
-    let mut draft = cur_ov.storage.unwrap_or_default();
-    let cur_r2 = ops.cfg.active_r2();
-    if draft.secret_access_key.trim().is_empty() {
-        draft.secret_access_key = cur_r2.secret_access_key.clone();
-    }
-    if let Some(m) = body.get("mode").and_then(|v| v.as_str()) {
-        let cm = m.trim().to_ascii_lowercase();
-        if cm == "local" || cm == "r2" {
-            draft.mode = cm;
-        }
-    }
-    if let Some(ep) = body.get("endpoint").and_then(|v| v.as_str()) {
-        let t = ep.trim();
-        if t.is_empty() {
-            draft.endpoint.clear();
-        } else {
-            match validate_pool_origin_url(t) {
-                Ok(clean) => draft.endpoint = clean,
-                Err(e) => {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        [(header::CACHE_CONTROL, "no-store")],
-                        Json(json!({ "ok": false, "error": format!("存储 Endpoint 无效: {}", e) })),
-                    )
-                        .into_response();
-                }
-            }
-        }
-    }
-    if let Some(reg) = body.get("region").and_then(|v| v.as_str()) {
-        draft.region = reg.trim().to_string();
-    }
-    if let Some(ak) = body.get("accessKeyId").and_then(|v| v.as_str()) {
-        draft.access_key_id = ak.trim().to_string();
-    }
-    if body.get("clearSecretAccessKey").and_then(|v| v.as_bool()) == Some(true) {
-        draft.secret_access_key.clear();
-    } else if let Some(sk) = body.get("secretAccessKey").and_then(|v| v.as_str()) {
-        if !sk.trim().is_empty() {
-            draft.secret_access_key = sk.trim().to_string();
-        }
-    }
-    if let Some(mb) = body.get("mediaBucket").and_then(|v| v.as_str()) {
-        draft.media_bucket = mb.trim().to_string();
-    }
-    if let Some(ib) = body.get("imageBucket").and_then(|v| v.as_str()) {
-        draft.image_bucket = ib.trim().to_string();
-    }
-
-    let (eff_r2, _, _, _, _) = crate::config::resolve_effective_storage(
-        &ops.cfg.r2,
-        &ops.cfg.public_image_origin,
-        &ops.cfg.public_media_origin,
-        ops.cfg.local_media_ttl_hours(),
-        ops.cfg.max_video_ingest_bytes() / (1024 * 1024),
-        Some(&draft),
-    );
-    if draft.mode == "r2" && !eff_r2.is_image_configured() && !eff_r2.is_media_configured() {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "ok": false,
-                "error": "S3 / R2 模式需要填写 Endpoint、Access Key、Secret Key 与至少一个存储桶名称"
-            })),
-        )
-            .into_response();
-    }
-
-    let started = std::time::Instant::now();
-    let storage = crate::r2::MediaStorage::new(ops.cfg.clone(), ops.http.clone());
-    match storage.probe_storage_write(Some(&eff_r2)).await {
-        Ok((mode, target)) => (
-            StatusCode::OK,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "ok": true,
-                "mode": mode,
-                "target": target,
-                "latencyMs": started.elapsed().as_millis() as u64,
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({
-                "ok": false,
-                "error": e.to_string(),
-                "latencyMs": started.elapsed().as_millis() as u64,
-            })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_ops_guard_test(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-
-    let sample_text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
-    if sample_text.is_empty() {
-        return (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "请输入待测试的提示词内容" })),
-        )
-            .into_response();
-    }
-    let scope = crate::moderation::GuardScope::from_str_lossy(
-        body.get("scope").and_then(|v| v.as_str()).unwrap_or("image"),
-    );
-
-    let mut cfg = ops.cfg.active_content_guard().config.clone();
-    if let Some(draft) = body.get("guard").and_then(|v| v.as_object()) {
-        if let Some(kws) = draft.get("blockedKeywords") {
-            cfg.blocked_keywords = parse_guard_line_list(kws);
-        }
-        if let Some(regs) = draft.get("blockedRegexes") {
-            let parsed = parse_guard_line_list(regs);
-            for pat in &parsed {
-                if let Err(e) = regex::Regex::new(pat) {
-                    return (
-                        StatusCode::BAD_REQUEST,
-                        [(header::CACHE_CONTROL, "no-store")],
-                        Json(json!({ "ok": false, "error": format!("正则规则语法错误 `{}`: {}", pat, e) })),
-                    )
-                        .into_response();
-                }
-            }
-            cfg.blocked_regexes = parsed;
-        }
-        if let Some(v) = draft.get("aiEnabled").and_then(|v| v.as_bool()) {
-            cfg.ai_enabled = v;
-        }
-        if let Some(m) = draft.get("aiMode").and_then(|v| v.as_str()) {
-            cfg.ai_mode = if m.trim().eq_ignore_ascii_case("moderation") {
-                "moderation".to_string()
-            } else {
-                "chat".to_string()
-            };
-        }
-        if let Some(u) = draft.get("aiBaseUrl").and_then(|v| v.as_str()) {
-            let t = u.trim();
-            if t.is_empty() {
-                cfg.ai_base_url.clear();
-            } else {
-                match validate_pool_origin_url(t) {
-                    Ok(clean) => cfg.ai_base_url = clean,
-                    Err(e) => {
-                        return (
-                            StatusCode::BAD_REQUEST,
-                            [(header::CACHE_CONTROL, "no-store")],
-                            Json(json!({ "ok": false, "error": format!("AI 审查接口地址无效: {}", e) })),
-                        )
-                            .into_response();
-                    }
-                }
-            }
-        }
-        if draft.get("clearAiApiKey").and_then(|v| v.as_bool()) == Some(true) {
-            cfg.ai_api_key.clear();
-        } else if let Some(k) = draft.get("aiApiKey").and_then(|v| v.as_str()) {
-            if !k.trim().is_empty() {
-                cfg.ai_api_key = k.trim().to_string();
-            }
-        }
-        if let Some(m) = draft.get("aiModel").and_then(|v| v.as_str()) {
-            cfg.ai_model = m.trim().to_string();
-        }
-        if let Some(p) = draft.get("aiPrompt").and_then(|v| v.as_str()) {
-            cfg.ai_prompt = p.trim().to_string();
-        }
-        if let Some(ms) = draft.get("aiTimeoutMs").and_then(|v| v.as_u64()) {
-            cfg.ai_timeout_ms = ms.clamp(500, 30_000);
-        }
-        if let Some(v) = draft.get("failOpen").and_then(|v| v.as_bool()) {
-            cfg.fail_open = v;
-        }
-    }
-
-    let compiled = crate::config::CompiledContentGuard::compile(cfg);
-    let res = crate::moderation::evaluate_content_guard(&compiled, &ops.http, sample_text, scope, true, true).await;
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({
-            "ok": true,
-            "allowed": res.allowed,
-            "stage": res.stage,
-            "reason": res.reason,
-            "cached": res.cached,
-            "latencyMs": res.latency_ms,
-        })),
-    )
-        .into_response()
-}
-
-async fn handle_ops_config_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(patch): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    let controls = ops.update_controls(&patch);
-    (
-        StatusCode::OK,
-        [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "ok": true, "controls": controls })),
-    )
-        .into_response()
-}
-
-async fn handle_ops_rules_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    Json(body): Json<Value>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (
-            StatusCode::UNAUTHORIZED,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
-        )
-            .into_response();
-    }
-    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("save");
-    let res: Result<(), String> = match action {
-        "save" => {
-            let Some(rule_val) = body.get("rule") else {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    [(header::CACHE_CONTROL, "no-store")],
-                    Json(json!({ "ok": false, "error": "缺少 rule 参数" })),
-                )
-                    .into_response();
-            };
-            match serde_json::from_value::<crate::rules::RuleDef>(rule_val.clone()) {
-                Ok(rule_def) => ops.cfg.upsert_custom_rule(rule_def).map(|_| ()).map_err(|e| e.to_string()),
-                Err(e) => Err(format!("规则参数格式错误: {}", e)),
-            }
-        }
-        "delete" => {
-            let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            ops.cfg.delete_custom_rule(id).map_err(|e| e.to_string())
-        }
-        _ => Err("未知的规则操作类型".into()),
-    };
-    match res {
-        Ok(()) => {
-            ops.invalidate_snapshot_caches();
-            (
-                StatusCode::OK,
-                [(header::CACHE_CONTROL, "no-store")],
-                Json(ops.build_settings_payload()),
-            )
-                .into_response()
-        }
-        Err(err) => (
-            StatusCode::BAD_REQUEST,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_ops_reload_post(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    match ops.reload_runtime_env() {
-        Ok(out) => {
-            let ops_bg = ops.clone();
-            tokio::spawn(async move {
-                ops_bg.refresh_upstream_models().await;
-            });
-            (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_internal_reload(State(ops): State<Arc<OpsState>>, headers: HeaderMap) -> Response {
-    if !ops.check_internal_key(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" }))).into_response();
-    }
-    match ops.reload_runtime_env() {
-        Ok(out) => {
-            let ops_bg = ops.clone();
-            tokio::spawn(async move {
-                ops_bg.refresh_upstream_models().await;
-            });
-            (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-        }
-        Err(err) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            [(header::CACHE_CONTROL, "no-store")],
-            Json(json!({ "ok": false, "error": err })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_ops_notify(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Query(q): Query<OpsQueryParams>,
-    body_bytes: Bytes,
-) -> Response {
-    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized ops request" }))).into_response();
-    }
-    let body_val: Value = serde_json::from_slice(&body_bytes).unwrap_or_else(|_| json!({}));
-    let site = body_val
-        .get("site")
-        .and_then(|v| v.as_str())
-        .or(q.site.as_deref())
-        .unwrap_or("all");
-    let out = ops.send_manual_digest(site).await;
-    let st = if out.get("ok").and_then(|v| v.as_bool()) == Some(true) {
-        StatusCode::OK
-    } else {
-        StatusCode::BAD_GATEWAY
-    };
-    (st, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
-}
-
-async fn handle_feishu_webhook(State(ops): State<Arc<OpsState>>, Json(raw_body): Json<Value>) -> Response {
-    let body = if let Some(enc) = raw_body.get("encrypt").and_then(|v| v.as_str()) {
-        let ek = ops.feishu.encrypt_key();
-        if !ek.is_empty() {
-            match decrypt_feishu_payload(enc, &ek) {
-                Ok(v) => v,
-                Err(_) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid encrypted payload" }))).into_response(),
-            }
-        } else {
-            raw_body
-        }
-    } else {
-        raw_body
-    };
-
-    if body.get("type").and_then(|v| v.as_str()) == Some("url_verification") || body.get("challenge").and_then(|v| v.as_str()).is_some() {
-        return Json(json!({ "challenge": body["challenge"] })).into_response();
-    }
-    // Replay protection: reject Feishu v2 callback events older than 5 minutes
-    if let Some(ct_str) = body.pointer("/header/create_time").and_then(|v| v.as_str()) {
-        if let Ok(ct_ms) = ct_str.parse::<i64>() {
-            if (now_unix_ms() - ct_ms).abs() > 5 * 60_000 {
-                return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "Expired event timestamp" }))).into_response();
-            }
-        }
-    }
-    if body.pointer("/header/event_type").and_then(|v| v.as_str()) == Some("im.message.receive_v1") {
-        let ops_bg = ops.clone();
-        tokio::spawn(async move {
-            let _ = ops_bg.send_manual_digest("all").await;
-        });
-    }
-    Json(json!({ "code": 0 })).into_response()
-}
-
-async fn handle_internal_bridge_config(State(ops): State<Arc<OpsState>>, headers: HeaderMap) -> Response {
-    if !ops.check_internal_key(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" }))).into_response();
-    }
-    let now = now_unix_ms();
-    let fb_active = {
-        let mut l = ops.leases.lock();
-        l.retain(|_, v| v.expires_at_ms > now);
-        l.len()
-    };
-    Json(json!({
-        "ok": true,
-        "controls": ops.get_controls_payload(),
-        "fbActive": fb_active,
-    }))
-    .into_response()
-}
-
-async fn handle_internal_fb_acquire(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Response {
-    if !ops.check_internal_key(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" }))).into_response();
-    }
-    Json(ops.acquire_fallback_slot_http(&payload)).into_response()
-}
-
-async fn handle_internal_fb_release(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Response {
-    if !ops.check_internal_key(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" }))).into_response();
-    }
-    let lid = payload.get("leaseId").and_then(|v| v.as_str()).unwrap_or("");
-    let active = ops.release_fallback_slot_id(lid);
-    Json(json!({ "ok": true, "active": active })).into_response()
-}
-
-async fn handle_internal_shrink(
-    State(ops): State<Arc<OpsState>>,
-    headers: HeaderMap,
-    Json(payload): Json<Value>,
-) -> Response {
-    if !ops.check_internal_key(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({ "ok": false, "error": "Unauthorized" }))).into_response();
-    }
-    ops.record_size_shrink(
-        payload.get("site").and_then(|v| v.as_str()).unwrap_or("api"),
-        payload.get("route").and_then(|v| v.as_str()).unwrap_or("banana_b64"),
-        payload.get("model").and_then(|v| v.as_str()).unwrap_or(""),
-        payload.get("expectedTier").and_then(|v| v.as_str()).unwrap_or("2K"),
-        payload.get("expectedMin").and_then(|v| v.as_u64()).unwrap_or(2_000_000),
-        payload.get("actualDims").and_then(|v| v.as_str()).unwrap_or(""),
-        payload.get("upstream").and_then(|v| v.as_str()).unwrap_or("主线路"),
-        payload.get("intercepted").and_then(|v| v.as_bool()).unwrap_or(false),
-    );
-    Json(json!({ "ok": true })).into_response()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8488,5 +6990,129 @@ mod tests {
         assert_eq!(ctrl.hop_timeout_sec, 1800);
         crate::config::apply_controls_patch(&mut ctrl, &json!({ "hopTimeoutSec": 0 }));
         assert_eq!(ctrl.hop_timeout_sec, 0);
+    }
+
+    #[tokio::test]
+    async fn ops_router_enforces_robots_noindex_secure_cookie_and_hidden_guest_sites() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        // Enable guest mode and hide `dedicated` site
+        ops.update_controls(&json!({
+            "guestModeEnabled": true,
+            "guestHiddenSites": ["dedicated"]
+        }));
+        assert_eq!(ops.guest_hidden_sites(), vec!["dedicated".to_string()]);
+
+        // Populate two native sites: dedicated (hidden) & api (visible)
+        {
+            let mut ns_map = ops.native_sites.write();
+            let ns_ded = ns_map.entry("dedicated".to_string()).or_default();
+            ns_ded.connected = true;
+            ns_ded.groups = vec![json!({
+                "group": "PrivateDedicatedGroup",
+                "family": "banana",
+                "active": 3,
+                "windows": { "24h": { "total": 1000, "ok2xx": 950, "s5xx": 50 } },
+                "models": [{ "model": "secret-model", "windows": { "24h": { "total": 1000, "ok2xx": 950, "s5xx": 50 } } }]
+            })];
+            let ns_api = ns_map.entry("api".to_string()).or_default();
+            ns_api.connected = true;
+            ns_api.groups = vec![json!({
+                "group": "PublicApiGroup",
+                "family": "banana",
+                "active": 1,
+                "windows": { "24h": { "total": 24, "ok2xx": 23, "s5xx": 1 } },
+                "models": [
+                    { "model": "z-pub", "windows": { "24h": { "total": 100, "ok2xx": 99, "s5xx": 1 } } },
+                    { "model": "a-pub", "windows": { "24h": { "total": 10, "ok2xx": 8, "s5xx": 2 } } }
+                ]
+            })];
+        }
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = build_ops_router(ops.clone());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        let base = format!("http://{}", addr);
+        let client = Client::new();
+
+        // 1. /robots.txt returns Disallow: / + X-Robots-Tag
+        let robots_resp = client.get(format!("{}/robots.txt", base)).send().await.unwrap();
+        assert_eq!(robots_resp.status(), 200);
+        assert!(robots_resp
+            .headers()
+            .get("x-robots-tag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("noindex"));
+        let robots_body = robots_resp.text().await.unwrap();
+        assert!(robots_body.contains("Disallow: /"));
+
+        // 2. /status HTML strips repoUrl/version and carries X-Robots-Tag + meta robots
+        let status_resp = client.get(format!("{}/status", base)).send().await.unwrap();
+        assert_eq!(status_resp.status(), 200);
+        assert!(status_resp
+            .headers()
+            .get("x-robots-tag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("noindex"));
+        let status_html = status_resp.text().await.unwrap();
+        assert!(!status_html.contains("https://github.com/yukkcat/aigate"));
+        assert!(status_html.contains("noindex"));
+
+        // 3. Guest /ops/stats?guest=1 hides `dedicated`, excludes PrivateDedicatedGroup, and quantizes percentages
+        let stats_resp = client.get(format!("{}/ops/stats?guest=1", base)).send().await.unwrap();
+        assert_eq!(stats_resp.status(), 200);
+        assert!(stats_resp
+            .headers()
+            .get("x-robots-tag")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .contains("noindex"));
+        let stats_json: Value = stats_resp.json().await.unwrap();
+        let serialized = stats_json.to_string();
+        assert!(!serialized.contains("PrivateDedicatedGroup"));
+        assert!(!serialized.contains("secret-model"));
+        assert!(serialized.contains("PublicApiGroup"));
+        assert_eq!(stats_json["version"], "");
+        // 23/24 = 95.83% -> quantized to 95.0
+        assert_eq!(stats_json["windows"]["h24"]["gen"]["validSuccessPct"], 95.0);
+
+        // 4. HTTPS login cookie carries Secure flag while HTTP omits it
+        let https_login = client
+            .post(format!("{}/ops/login", base))
+            .header("x-forwarded-proto", "https")
+            .json(&json!({ "password": ops.cfg.active_ops_secret() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(https_login.status(), 200);
+        let sc_https = https_login
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(sc_https.contains("; Secure"));
+        assert!(sc_https.contains("HttpOnly"));
+        assert!(sc_https.contains("SameSite=Strict"));
+
+        let http_login = client
+            .post(format!("{}/ops/login", base))
+            .json(&json!({ "password": ops.cfg.active_ops_secret() }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(http_login.status(), 200);
+        let sc_http = http_login
+            .headers()
+            .get("set-cookie")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert!(!sc_http.contains("; Secure"));
+
+        server.abort();
     }
 }

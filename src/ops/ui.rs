@@ -37,15 +37,20 @@ pub fn render_dashboard_html(brand_title: &str, ops_token: &str, guest_page: boo
     } else {
         brand_title.trim()
     });
-    let repo_raw = std::env::var("GITHUB_REPO")
-        .unwrap_or_else(|_| crate::ops::DEFAULT_GITHUB_REPO.to_string());
-    let repo_slug = crate::ops::sanitize_github_repo_slug(&repo_raw);
-    let repo_url = escape_html(&format!("https://github.com/{}", repo_slug));
-    let image_repo = escape_html(&crate::ops::updater::resolve_image_repo(&repo_slug));
+    let (version_str, repo_url, image_repo) = if guest_page {
+        ("", String::new(), String::new())
+    } else {
+        let repo_raw = std::env::var("GITHUB_REPO")
+            .unwrap_or_else(|_| crate::ops::DEFAULT_GITHUB_REPO.to_string());
+        let repo_slug = crate::ops::sanitize_github_repo_slug(&repo_raw);
+        let r_url = escape_html(&format!("https://github.com/{}", repo_slug));
+        let i_repo = escape_html(&crate::ops::updater::resolve_image_repo(&repo_slug));
+        (crate::config::SERVICE_VERSION, r_url, i_repo)
+    };
     DASHBOARD_HTML_TEMPLATE
         .replace("__AIGATE_OPS_TOKEN__", &safe_token)
         .replace("__AIGATE_GUEST_PAGE__", if guest_page { "1" } else { "0" })
-        .replace("__AIGATE_VERSION__", crate::config::SERVICE_VERSION)
+        .replace("__AIGATE_VERSION__", version_str)
         .replace("__AIGATE_REPO_URL__", &repo_url)
         .replace("__AIGATE_IMAGE_REPO__", &image_repo)
         .replace("{{BRAND_TITLE}}", &safe_brand)
@@ -78,6 +83,7 @@ const LOGIN_HTML_TEMPLATE: &str = r#"<!doctype html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
   <title>{{BRAND_TITLE}}</title>
   <link rel="icon" type="image/svg+xml" href="/ops/logo.svg?v=__AIGATE_VERSION__" />
   <link rel="alternate icon" type="image/png" href="/ops/logo.png?v=__AIGATE_VERSION__" />
@@ -447,6 +453,7 @@ const STATUS_DISABLED_HTML_TEMPLATE: &str = r#"<!doctype html>
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
   <title>{{BRAND_TITLE}}</title>
   <link rel="icon" type="image/svg+xml" href="/ops/logo.svg?v=__AIGATE_VERSION__" />
   <link rel="alternate icon" type="image/png" href="/ops/logo.png?v=__AIGATE_VERSION__" />

@@ -938,7 +938,10 @@ pub async fn extract_and_solidify_gemini_operation_videos(
         if let Some(arr) = parsed.pointer_mut(arr_ptr).and_then(|v| v.as_array_mut()) {
             for item in arr.iter_mut() {
                 let vid_node = if item.get("video").is_some() {
-                    item.get_mut("video").unwrap()
+                    match item.get_mut("video") {
+                        Some(v) => v,
+                        None => item,
+                    }
                 } else {
                     item
                 };
@@ -1213,12 +1216,12 @@ pub async fn handle_gemini_files_passthrough(
     if !st.is_success() {
         let err_txt = file_resp.text().await.unwrap_or_default();
         let scrubbed = state.cfg.scrub_text(&err_txt, Some(&eff_origin));
-        return builder.body(Body::from(scrubbed)).unwrap();
+        return crate::relay::finalize_response(builder, Body::from(scrubbed));
     }
     if *method == Method::HEAD {
-        return builder.body(Body::empty()).unwrap();
+        return crate::relay::finalize_response(builder, Body::empty());
     }
-    builder.body(Body::from_stream(file_resp.bytes_stream())).unwrap()
+    crate::relay::finalize_response(builder, Body::from_stream(file_resp.bytes_stream()))
 }
 
 struct WinningVideoSubmit {
@@ -1559,7 +1562,7 @@ where
                             Some(&cand.origin),
                         );
                         if code == 451 {
-                            primary_err_resp = Some((StatusCode::from_u16(451).unwrap(), txt));
+                            primary_err_resp = Some((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, txt));
                             safety_451 = true;
                             break;
                         }
@@ -1617,11 +1620,12 @@ where
             return Err(crate::moderation::build_upstream_safety_response(gemini_err_style, gcfg));
         }
         let scrubbed = state.cfg.scrub_text(&txt, Some(primary_origin));
-        return Err(Response::builder()
-            .status(st)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .body(Body::from(scrubbed))
-            .unwrap());
+        return Err(crate::relay::finalize_response(
+            Response::builder()
+                .status(st)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            Body::from(scrubbed),
+        ));
     }
     let msg = if primary_fail_reason.is_empty() {
         "Upstream video submission failed"
@@ -1711,11 +1715,12 @@ async fn poll_and_update_record(
         let txt = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             let scrubbed = state.cfg.scrub_text(&txt, Some(&upstream_origin));
-            return Err(Response::builder()
-                .status(status)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .body(Body::from(scrubbed))
-                .unwrap());
+            return Err(crate::relay::finalize_response(
+                Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                Body::from(scrubbed),
+            ));
         }
         let Ok(mut parsed) = serde_json::from_str::<Value>(&txt) else {
             return Err(mk_err(StatusCode::BAD_GATEWAY, "Invalid JSON returned from Gemini operation poll"));
@@ -1816,11 +1821,12 @@ async fn poll_and_update_record(
         let txt = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             let scrubbed = state.cfg.scrub_text(&txt, Some(&upstream_origin));
-            return Err(Response::builder()
-                .status(status)
-                .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                .body(Body::from(scrubbed))
-                .unwrap());
+            return Err(crate::relay::finalize_response(
+                Response::builder()
+                    .status(status)
+                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                Body::from(scrubbed),
+            ));
         }
         let Ok(parsed) = serde_json::from_str::<Value>(&txt) else {
             return Err(mk_err(StatusCode::BAD_GATEWAY, "Invalid JSON returned from OpenAI video status poll"));
@@ -1951,11 +1957,12 @@ async fn poll_and_update_record(
     let txt = resp.text().await.unwrap_or_default();
     if !status.is_success() {
         let scrubbed = state.cfg.scrub_text(&txt, Some(&upstream_origin));
-        return Err(Response::builder()
-            .status(status)
-            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-            .body(Body::from(scrubbed))
-            .unwrap());
+        return Err(crate::relay::finalize_response(
+            Response::builder()
+                .status(status)
+                .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+            Body::from(scrubbed),
+        ));
     }
 
     let Ok(parsed) = serde_json::from_str::<Value>(&txt) else {
@@ -2848,9 +2855,9 @@ pub async fn handle_video_async_adapter(
                         }
                     }
                     if *method == Method::HEAD {
-                        builder.body(Body::empty()).unwrap()
+                        crate::relay::finalize_response(builder, Body::empty())
                     } else {
-                        builder.body(Body::from_stream(resp.bytes_stream())).unwrap()
+                        crate::relay::finalize_response(builder, Body::from_stream(resp.bytes_stream()))
                     }
                 }
                 Err(e) => {
@@ -3487,11 +3494,12 @@ pub async fn handle_gemini_video_endpoint(
             let txt = resp.text().await.unwrap_or_default();
             if !status.is_success() {
                 let scrubbed = state.cfg.scrub_text(&txt, Some(&eff_orig));
-                return Response::builder()
-                    .status(status)
-                    .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
-                    .body(Body::from(scrubbed))
-                    .unwrap();
+                return crate::relay::finalize_response(
+                    Response::builder()
+                        .status(status)
+                        .header(header::CONTENT_TYPE, "application/json; charset=utf-8"),
+                    Body::from(scrubbed),
+                );
             }
             let Ok(mut parsed) = serde_json::from_str::<Value>(&txt) else {
                 return gemini_json_error(

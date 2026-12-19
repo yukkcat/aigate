@@ -161,7 +161,15 @@ async function logout() {
   <header class="ka-navbar" :class="{ 'is-guest-nav': store.isGuest }">
     <div class="ka-navbar-inner">
       <div class="ka-brand">
+        <div v-if="store.isGuest || !githubRepoUrl" class="ka-brand-link">
+          <svg class="ka-brand-logo" viewBox="0 0 72 72" width="22" height="22" role="img" :aria-label="BRAND_TITLE">
+            <path class="ka-logo-big" d="M36.00 3.00 L45.71 23.44 L39.61 36.28 L36.00 28.68 L16.85 69.00 L4.65 69.00 Z" />
+            <path class="ka-logo-small" d="M48.59 29.50 L67.35 69.00 L56.75 69.00 L48.59 51.82 L40.43 69.00 L29.83 69.00 Z" />
+          </svg>
+          <span class="ka-brand-title">{{ BRAND_TITLE }}</span>
+        </div>
         <a
+          v-else
           class="ka-brand-link"
           :href="githubRepoUrl"
           target="_blank"
