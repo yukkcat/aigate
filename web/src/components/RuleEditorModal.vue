@@ -123,6 +123,7 @@ const form = ref({
   retry_keywords: "",
   abort_keywords: "",
   shrink_policy: "audit",
+  shrink_exclude_models: "",
   exclude_models: "",
   max_retries: 2,
 });
@@ -270,6 +271,7 @@ function loadFromRuleObj(r, cloneAsNew) {
     retry_keywords: Array.isArray(f.retry_keywords) ? f.retry_keywords.join(", ") : "",
     abort_keywords: Array.isArray(f.abort_keywords) ? f.abort_keywords.join(", ") : "",
     shrink_policy: f.shrink_policy || "audit",
+    shrink_exclude_models: Array.isArray(f.shrink_exclude_models) ? f.shrink_exclude_models.join(", ") : "",
     exclude_models: Array.isArray(f.exclude_models) ? f.exclude_models.join(", ") : "",
     max_retries: Number.isInteger(f.max_retries) && f.max_retries >= 1 ? Math.min(f.max_retries, 5) : 2,
   };
@@ -386,6 +388,7 @@ async function submit() {
       retry_keywords: parseCsvStrings(form.value.retry_keywords),
       abort_keywords: parseCsvStrings(form.value.abort_keywords),
       shrink_policy: form.value.shrink_policy || (isImageProto.value ? "audit" : "off"),
+      shrink_exclude_models: parseCsvStrings(form.value.shrink_exclude_models),
       exclude_models: parseCsvStrings(form.value.exclude_models),
       max_retries: Math.max(1, Math.min(5, Number(form.value.max_retries) || 2)),
     },
@@ -694,6 +697,10 @@ async function submit() {
           <div class="ka-field full">
             <label>{{ t("ruleModal.abortKeywordsLabel") }}</label>
             <input v-model="form.abort_keywords" class="ka-input" type="text" placeholder="unsafe, safety, policy, nudity, prohibited" />
+          </div>
+          <div v-if="isImageProto" class="ka-field full">
+            <label>{{ t("ruleModal.shrinkExcludeModelsLabel") }}</label>
+            <input v-model="form.shrink_exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.shrinkExcludeModelsPh')" />
           </div>
           <div class="ka-field full">
             <label>{{ t("ruleModal.excludeModelsLabel") }}</label>

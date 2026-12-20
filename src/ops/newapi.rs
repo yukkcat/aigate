@@ -18,9 +18,9 @@ const MAX_MODELS_PER_GROUP_MIN: usize = 64;
 const BACKFILL_WINDOW_SEC: i64 = 1_800;
 const EXPORT_BACKFILL_MINS: i64 = 30;
 const GAP_HEAL_SLICE_MINS: i64 = 15;
-const GROUP_SYNC_INTERVAL_SEC: i64 = 300;
-const RATE_LIMIT_COOLDOWN_SEC: i64 = 25;
-const TASK_SYNC_INTERVAL_SEC: i64 = 15;
+pub(super) const GROUP_SYNC_INTERVAL_SEC: i64 = 300;
+pub(super) const RATE_LIMIT_COOLDOWN_SEC: i64 = 25;
+pub(super) const TASK_SYNC_INTERVAL_SEC: i64 = 15;
 const TASK_LOOKBACK_SEC: i64 = 3_600;
 const TASK_BACKFILL_STEP_SEC: i64 = 7_200;
 
@@ -93,7 +93,17 @@ fn parse_minimal_export_row(row: MinimalExportLog) -> Option<CompactLogEntry> {
     let status_u16 = if row.log_type == 2 {
         200u16
     } else {
-        parse_newapi_error_status_code(&row.content, other_parsed.as_ref())
+        let raw_st = parse_newapi_error_status_code(&row.content, other_parsed.as_ref());
+        crate::ops::fault_classifier::classify_site_error(&crate::ops::fault_classifier::SiteErrorContext {
+            origin: crate::ops::fault_classifier::SiteLogOrigin::NewApiLog,
+            status: raw_st,
+            channel_id: 0,
+            content: &row.content,
+            other_json: other_parsed.as_ref(),
+            sub2api_owner: "",
+            sub2api_phase: "",
+        })
+        .counter_status
     };
     Some(CompactLogEntry {
         id: row.id,
@@ -251,68 +261,68 @@ pub(crate) struct NewApiRecentError {
 }
 
 #[derive(Default, Serialize, Deserialize)]
-struct SiteLogAccumulator {
-    initialized: bool,
-    last_query_ts: i64,
+pub(super) struct SiteLogAccumulator {
+    pub(super) initialized: bool,
+    pub(super) last_query_ts: i64,
     #[serde(default)]
-    backfill_end_ts: i64,
+    pub(super) backfill_end_ts: i64,
     #[serde(default)]
-    backfill_done: bool,
+    pub(super) backfill_done: bool,
     #[serde(default)]
-    full_export_synced: bool,
+    pub(super) full_export_synced: bool,
     #[serde(default)]
-    export_unsupported: bool,
+    pub(super) export_unsupported: bool,
     #[serde(default)]
-    gap_healed_v2: bool,
+    pub(super) gap_healed_v2: bool,
     #[serde(default)]
-    pending_gap_slices: Vec<(i64, i64)>,
+    pub(super) pending_gap_slices: Vec<(i64, i64)>,
     #[serde(default)]
-    last_group_sync_sec: i64,
+    pub(super) last_group_sync_sec: i64,
     #[serde(default)]
-    api_known_groups: BTreeSet<String>,
+    pub(super) api_known_groups: BTreeSet<String>,
     #[serde(default)]
-    group_has_media: HashMap<String, bool>,
+    pub(super) group_has_media: HashMap<String, bool>,
     #[serde(default)]
-    recent_seen_ids: Vec<i64>,
+    pub(super) recent_seen_ids: Vec<i64>,
     #[serde(default)]
-    task_api_unsupported: bool,
+    pub(super) task_api_unsupported: bool,
     #[serde(default)]
-    task_last_sync_sec: i64,
+    pub(super) task_last_sync_sec: i64,
     #[serde(default)]
-    task_backfill_done: bool,
+    pub(super) task_backfill_done: bool,
     #[serde(default)]
-    task_backfill_end_ts: i64,
+    pub(super) task_backfill_end_ts: i64,
     #[serde(default)]
-    task_backfill_page: usize,
+    pub(super) task_backfill_page: usize,
     #[serde(default)]
-    recent_seen_task_ids: Vec<i64>,
+    pub(super) recent_seen_task_ids: Vec<i64>,
     #[serde(default)]
-    sub2api_group_map: BTreeMap<i64, String>,
+    pub(super) sub2api_group_map: BTreeMap<i64, String>,
     #[serde(default)]
-    sub2api_backfill_page: usize,
+    pub(super) sub2api_backfill_page: usize,
     #[serde(skip)]
-    cooldown_until_sec: i64,
+    pub(super) cooldown_until_sec: i64,
     #[serde(skip)]
-    seen_order: VecDeque<i64>,
+    pub(super) seen_order: VecDeque<i64>,
     #[serde(skip)]
-    seen_set: HashSet<i64>,
+    pub(super) seen_set: HashSet<i64>,
     #[serde(skip)]
-    seen_task_order: VecDeque<i64>,
+    pub(super) seen_task_order: VecDeque<i64>,
     #[serde(skip)]
-    seen_task_set: HashSet<i64>,
+    pub(super) seen_task_set: HashSet<i64>,
     /// min_id -> group_name -> RawCounter (from /api/log and /api/log/export)
-    group_minutes: HashMap<i64, HashMap<String, RawCounter>>,
+    pub(super) group_minutes: HashMap<i64, HashMap<String, RawCounter>>,
     /// min_id -> group_name -> model_name -> RawCounter
-    model_minutes: HashMap<i64, HashMap<String, HashMap<String, RawCounter>>>,
+    pub(super) model_minutes: HashMap<i64, HashMap<String, HashMap<String, RawCounter>>>,
     /// min_id -> group_name -> RawCounter (from /api/task — isolated from /api/log/export slice replacement)
     #[serde(default)]
-    task_group_minutes: HashMap<i64, HashMap<String, RawCounter>>,
+    pub(super) task_group_minutes: HashMap<i64, HashMap<String, RawCounter>>,
     /// min_id -> group_name -> model_name -> RawCounter
     #[serde(default)]
-    task_model_minutes: HashMap<i64, HashMap<String, HashMap<String, RawCounter>>>,
+    pub(super) task_model_minutes: HashMap<i64, HashMap<String, HashMap<String, RawCounter>>>,
     /// Live in-flight async tasks per group (IN_PROGRESS / QUEUED / SUBMITTED / NOT_START)
     #[serde(skip)]
-    live_task_active_by_group: HashMap<String, u64>,
+    pub(super) live_task_active_by_group: HashMap<String, u64>,
 }
 
 impl SiteLogAccumulator {
@@ -468,8 +478,18 @@ impl SiteLogAccumulator {
             };
             let chan_id = item.get("channel_id").and_then(|v| v.as_i64()).unwrap_or(0);
             let event_ts = if finish_time > 0 { finish_time } else { bucket_ts };
-            let is_local_rejection = is_newapi_local_client_or_quota_rejection(st, reason, None);
-            if record_recent_errs && event_ts >= now_sec - 600 && st != 400 && st != 451 && !is_local_rejection {
+            let classified = crate::ops::fault_classifier::classify_site_error(
+                &crate::ops::fault_classifier::SiteErrorContext {
+                    origin: crate::ops::fault_classifier::SiteLogOrigin::NewApiTask,
+                    status: st,
+                    channel_id: chan_id,
+                    content: reason,
+                    other_json: None,
+                    sub2api_owner: "",
+                    sub2api_phase: "",
+                },
+            );
+            if record_recent_errs && event_ts >= now_sec - 600 && st != 400 && st != 451 && !classified.is_local_rejection {
                 recent_err = Some(NewApiRecentError {
                     ts_ms: event_ts.saturating_mul(1000),
                     site_id: site_id.to_string(),
@@ -483,22 +503,20 @@ impl SiteLogAccumulator {
                     },
                 });
             }
-            if record_recent_errs && chan_id > 0 && event_ts >= now_sec - 300 && !is_local_rejection {
-                if let Some(fault) = crate::config::detect_upstream_ops_fault(st, reason) {
-                    if !(st == 400 && fault.code == "upstream_quota_exhausted") {
-                        detected_fault = Some(NewApiDetectedOpsFault {
-                            site_id: site_id.to_string(),
-                            group: grp.clone(),
-                            channel_id: chan_id,
-                            model: model_name.clone(),
-                            status: st,
-                            fault,
-                            snippet: reason.chars().take(240).collect(),
-                        });
-                    }
+            if record_recent_errs && event_ts >= now_sec - 300 {
+                if let Some(fault) = classified.upstream_fault {
+                    detected_fault = Some(NewApiDetectedOpsFault {
+                        site_id: site_id.to_string(),
+                        group: grp.clone(),
+                        channel_id: chan_id,
+                        model: model_name.clone(),
+                        status: st,
+                        fault,
+                        snippet: reason.chars().take(240).collect(),
+                    });
                 }
             }
-            st
+            classified.counter_status
         };
 
         self.task_group_minutes
@@ -602,8 +620,18 @@ impl SiteLogAccumulator {
             let content = item.get("content").and_then(|v| v.as_str()).unwrap_or("");
             let st = parse_newapi_error_status_code(content, other_parsed.as_ref());
             let chan_id = item.get("channel").and_then(|v| v.as_i64()).unwrap_or(0);
-            let is_local_rejection = is_newapi_local_client_or_quota_rejection(st, content, other_parsed.as_ref());
-            if advance_tail_ts && created_at >= now_sec - 600 && st != 400 && st != 451 && !is_local_rejection {
+            let classified = crate::ops::fault_classifier::classify_site_error(
+                &crate::ops::fault_classifier::SiteErrorContext {
+                    origin: crate::ops::fault_classifier::SiteLogOrigin::NewApiLog,
+                    status: st,
+                    channel_id: chan_id,
+                    content,
+                    other_json: other_parsed.as_ref(),
+                    sub2api_owner: "",
+                    sub2api_phase: "",
+                },
+            );
+            if advance_tail_ts && created_at >= now_sec - 600 && st != 400 && st != 451 && !classified.is_local_rejection {
                 let trimmed_c = content.trim();
                 if !trimmed_c.is_empty() || st > 0 {
                     recent_err = Some(NewApiRecentError {
@@ -616,22 +644,20 @@ impl SiteLogAccumulator {
                     });
                 }
             }
-            if advance_tail_ts && chan_id > 0 && created_at >= now_sec - 300 && !is_local_rejection {
-                if let Some(fault) = crate::config::detect_upstream_ops_fault(st, content) {
-                    if !(st == 400 && fault.code == "upstream_quota_exhausted") {
-                        detected_fault = Some(NewApiDetectedOpsFault {
-                            site_id: site_id.to_string(),
-                            group: grp.clone(),
-                            channel_id: chan_id,
-                            model: model_name.clone(),
-                            status: st,
-                            fault,
-                            snippet: content.chars().take(240).collect(),
-                        });
-                    }
+            if advance_tail_ts && created_at >= now_sec - 300 {
+                if let Some(fault) = classified.upstream_fault {
+                    detected_fault = Some(NewApiDetectedOpsFault {
+                        site_id: site_id.to_string(),
+                        group: grp.clone(),
+                        channel_id: chan_id,
+                        model: model_name.clone(),
+                        status: st,
+                        fault,
+                        snippet: content.chars().take(240).collect(),
+                    });
                 }
             }
-            st
+            classified.counter_status
         };
 
         self.group_minutes
@@ -658,7 +684,7 @@ impl SiteLogAccumulator {
         (detected_fault, recent_err)
     }
 
-    fn ingest_sub2api_usage_item(
+    pub(super) fn ingest_sub2api_usage_item(
         &mut self,
         item: &Value,
         min_allowed: i64,
@@ -768,7 +794,7 @@ impl SiteLogAccumulator {
         true
     }
 
-    fn ingest_sub2api_error_item(
+    pub(super) fn ingest_sub2api_error_item(
         &mut self,
         site_id: &str,
         item: &Value,
@@ -854,19 +880,28 @@ impl SiteLogAccumulator {
 
         let owner = item.get("error_owner").and_then(|v| v.as_str()).unwrap_or("").trim();
         let phase = item.get("phase").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let is_local_rejection = owner.eq_ignore_ascii_case("client")
-            || matches!(phase.to_ascii_lowercase().as_str(), "request" | "auth")
-            || is_newapi_local_client_or_quota_rejection(st, message, None);
-
-        let counter_status = if is_local_rejection && (st == 429 || st >= 500) {
-            400u16
-        } else {
-            st
-        };
+        let chan_id = item
+            .get("account_id")
+            .and_then(|v| v.as_i64())
+            .filter(|&id| id > 0)
+            .or(gid_opt)
+            .unwrap_or(0);
+        let classified = crate::ops::fault_classifier::classify_site_error(
+            &crate::ops::fault_classifier::SiteErrorContext {
+                origin: crate::ops::fault_classifier::SiteLogOrigin::Sub2ApiError,
+                status: st,
+                channel_id: chan_id,
+                content: message,
+                other_json: None,
+                sub2api_owner: owner,
+                sub2api_phase: phase,
+            },
+        );
+        let counter_status = classified.counter_status;
 
         let mut recent_err = None;
         let mut detected_fault = None;
-        if record_recent_errs && created_at >= now_sec - 600 && counter_status != 400 && counter_status != 451 && !is_local_rejection {
+        if record_recent_errs && created_at >= now_sec - 600 && counter_status != 400 && counter_status != 451 && !classified.is_local_rejection {
             if !message.is_empty() || st > 0 {
                 recent_err = Some(NewApiRecentError {
                     ts_ms: created_at.saturating_mul(1000),
@@ -878,25 +913,17 @@ impl SiteLogAccumulator {
                 });
             }
         }
-        let chan_id = item
-            .get("account_id")
-            .and_then(|v| v.as_i64())
-            .filter(|&id| id > 0)
-            .or(gid_opt)
-            .unwrap_or(0);
-        if record_recent_errs && chan_id > 0 && created_at >= now_sec - 300 && !is_local_rejection {
-            if let Some(fault) = crate::config::detect_upstream_ops_fault(st, message) {
-                if !(st == 400 && fault.code == "upstream_quota_exhausted") {
-                    detected_fault = Some(NewApiDetectedOpsFault {
-                        site_id: site_id.to_string(),
-                        group: grp.clone(),
-                        channel_id: chan_id,
-                        model: model_name.clone(),
-                        status: st,
-                        fault,
-                        snippet: message.chars().take(240).collect(),
-                    });
-                }
+        if record_recent_errs && created_at >= now_sec - 300 {
+            if let Some(fault) = classified.upstream_fault {
+                detected_fault = Some(NewApiDetectedOpsFault {
+                    site_id: site_id.to_string(),
+                    group: grp.clone(),
+                    channel_id: chan_id,
+                    model: model_name.clone(),
+                    status: st,
+                    fault,
+                    snippet: message.chars().take(240).collect(),
+                });
             }
         }
 
@@ -1029,7 +1056,7 @@ impl SiteLogAccumulator {
         }
     }
 
-    fn prune(&mut self, min_allowed: i64) {
+    pub(super) fn prune(&mut self, min_allowed: i64) {
         self.group_minutes.retain(|k, _| *k >= min_allowed);
         self.model_minutes.retain(|k, _| *k >= min_allowed);
         self.task_group_minutes.retain(|k, _| *k >= min_allowed);
@@ -1039,9 +1066,9 @@ impl SiteLogAccumulator {
 }
 
 pub struct NewApiLogPoller {
-    sites: Mutex<HashMap<String, SiteLogAccumulator>>,
-    pending_ops_faults: Mutex<Vec<NewApiDetectedOpsFault>>,
-    pending_recent_errors: Mutex<Vec<NewApiRecentError>>,
+    pub(super) sites: Mutex<HashMap<String, SiteLogAccumulator>>,
+    pub(super) pending_ops_faults: Mutex<Vec<NewApiDetectedOpsFault>>,
+    pub(super) pending_recent_errors: Mutex<Vec<NewApiRecentError>>,
 }
 
 impl Default for NewApiLogPoller {
@@ -1942,504 +1969,6 @@ impl NewApiLogPoller {
         ))
     }
 
-    async fn poll_sub2api_site(
-        &self,
-        http: &Client,
-        site_cfg: &MonitorSiteEntry,
-        full_history: bool,
-        gateway_inflight_total: u64,
-        gateway_peak_total: u64,
-    ) -> Result<NativeSiteState, String> {
-        let site_key = site_cfg.id.as_str();
-        let origin = site_cfg.origin.trim().trim_end_matches('/');
-        let token = site_cfg.access_token.trim();
-        if origin.is_empty() {
-            return Err("未配置 Sub2API 服务地址".into());
-        }
-        if token.is_empty() {
-            return Err("未配置 Sub2API 管理员密钥 (x-api-key)".into());
-        }
-
-        let now_ms = now_unix_ms();
-        let now_sec = now_ms.div_euclid(1000);
-        let cur_min = now_ms.div_euclid(60_000);
-        let min_allowed = cur_min - (MINUTE_RING_SIZE as i64) + 1;
-        let min_ts_24h = now_sec - 86_400;
-
-        let (
-            is_init,
-            tail_cutoff_ts,
-            need_group_sync,
-            backfill_done,
-            backfill_page,
-            err_backfill_done,
-            known_group_map,
-        ) = {
-            let mut guard = self.sites.lock();
-            if let Some(acc) = guard.get_mut(site_key) {
-                if acc.cooldown_until_sec > now_sec {
-                    if acc.initialized || !acc.group_minutes.is_empty() || !acc.task_group_minutes.is_empty() {
-                        return Ok(build_native_site_state_from_acc(
-                            acc,
-                            site_cfg,
-                            now_ms,
-                            cur_min,
-                            gateway_inflight_total,
-                            gateway_peak_total,
-                        ));
-                    }
-                    return Err("Sub2API 接口限流冷却中，稍后自动恢复拉取".into());
-                }
-                (
-                    acc.initialized,
-                    if acc.initialized && acc.last_query_ts > 0 {
-                        (acc.last_query_ts - 30).max(min_ts_24h)
-                    } else {
-                        min_ts_24h
-                    },
-                    now_sec - acc.last_group_sync_sec >= GROUP_SYNC_INTERVAL_SEC,
-                    acc.backfill_done,
-                    acc.sub2api_backfill_page,
-                    acc.task_backfill_done,
-                    acc.sub2api_group_map.clone(),
-                )
-            } else {
-                (false, min_ts_24h, true, false, 0usize, false, BTreeMap::new())
-            }
-        };
-
-        let mut discovered_groups_map: BTreeMap<i64, String> = known_group_map;
-        let mut discovered_group_names: Vec<String> = Vec::new();
-
-        // 1. Periodic group discovery via `GET /api/v1/admin/groups/all?include_inactive=true` (fallback `/api/v1/admin/groups`)
-        if need_group_sync {
-            let mut grp_ok = false;
-            let mut grp_rate_limited = false;
-            for grp_path in [
-                "/api/v1/admin/groups/all?include_inactive=true",
-                "/api/v1/admin/groups?page=1&page_size=100",
-            ] {
-                let grp_url = format!("{}{}", origin, grp_path);
-                let req = apply_sub2api_admin_auth(
-                    http.get(&grp_url)
-                        .timeout(Duration::from_millis(3500))
-                        .header("Accept", "application/json"),
-                    token,
-                );
-                if let Ok(resp) = req.send().await {
-                    if resp.status().as_u16() == 429 {
-                        grp_rate_limited = true;
-                        break;
-                    }
-                    if resp.status().is_success() {
-                        if let Ok(payload) = resp.json::<Value>().await {
-                            let arr_opt = payload
-                                .get("data")
-                                .and_then(|v| v.as_array())
-                                .or_else(|| payload.pointer("/data/items").and_then(|v| v.as_array()));
-                            if let Some(arr) = arr_opt {
-                                grp_ok = true;
-                                for g in arr {
-                                    if let Some(gname) = g.get("name").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()) {
-                                        discovered_group_names.push(gname.to_string());
-                                        if let Some(gid) = g.get("id").and_then(|v| v.as_i64()).filter(|&id| id > 0) {
-                                            discovered_groups_map.insert(gid, gname.to_string());
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                if grp_ok {
-                    break;
-                }
-            }
-            if grp_rate_limited {
-                let mut guard = self.sites.lock();
-                let acc = guard.entry(site_key.to_string()).or_default();
-                acc.cooldown_until_sec = now_sec + RATE_LIMIT_COOLDOWN_SEC;
-                if acc.initialized || !acc.group_minutes.is_empty() || !acc.task_group_minutes.is_empty() {
-                    acc.prune(min_allowed);
-                    return Ok(build_native_site_state_from_acc(
-                        acc,
-                        site_cfg,
-                        now_ms,
-                        cur_min,
-                        gateway_inflight_total,
-                        gateway_peak_total,
-                    ));
-                }
-                return Err("Sub2API 接口触发限流保护 (HTTP 429)，正在自动退避重试".into());
-            }
-        }
-
-        // 2. Best-effort real-time per-group concurrency via `GET /api/v1/admin/ops/concurrency`
-        let mut live_group_concurrency: Option<HashMap<String, u64>> = None;
-        {
-            let conc_url = format!("{}/api/v1/admin/ops/concurrency", origin);
-            let req = apply_sub2api_admin_auth(
-                http.get(&conc_url)
-                    .timeout(Duration::from_millis(3000))
-                    .header("Accept", "application/json"),
-                token,
-            );
-            if let Ok(resp) = req.send().await {
-                if resp.status().is_success() {
-                    if let Ok(payload) = resp.json::<Value>().await {
-                        if payload.pointer("/data/enabled").and_then(|v| v.as_bool()) == Some(true) {
-                            let mut cmap: HashMap<String, u64> = HashMap::new();
-                            if let Some(gobj) = payload.pointer("/data/group").and_then(|v| v.as_object()) {
-                                for (gid_key, info) in gobj {
-                                    let in_use = info
-                                        .get("current_in_use")
-                                        .and_then(|v| v.as_i64())
-                                        .unwrap_or(0)
-                                        .max(0) as u64;
-                                    let gname = info
-                                        .get("group_name")
-                                        .and_then(|v| v.as_str())
-                                        .map(str::trim)
-                                        .filter(|s| !s.is_empty())
-                                        .map(str::to_string)
-                                        .or_else(|| {
-                                            info.get("group_id")
-                                                .and_then(|v| v.as_i64())
-                                                .or_else(|| gid_key.parse::<i64>().ok())
-                                                .and_then(|gid| discovered_groups_map.get(&gid).cloned())
-                                        });
-                                    if let Some(gn) = gname {
-                                        if in_use > 0 {
-                                            *cmap.entry(gn).or_insert(0) += in_use;
-                                        }
-                                    }
-                                }
-                            }
-                            live_group_concurrency = Some(cmap);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Usage logs via `GET /api/v1/admin/usage` (48h calendar buffer so timezone offsets never clip 24h)
-        let start_date_str = chrono::DateTime::from_timestamp(now_sec - 172_800, 0)
-            .map(|dt| dt.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| "1970-01-01".to_string());
-
-        let max_tail_pages = if is_init { 12usize } else { 15usize };
-        let mut fetched_usage_ok = false;
-        let mut hit_rate_limit = false;
-        let mut last_err_msg = String::new();
-        let mut usage_tail_items: Vec<Value> = Vec::new();
-        let mut tail_reached_24h_boundary = false;
-
-        for page in 1..=max_tail_pages {
-            let url = format!(
-                "{}/api/v1/admin/usage?page={}&page_size=100&sort_by=created_at&sort_order=desc&exact_total=false&start_date={}",
-                origin, page, start_date_str
-            );
-            let req = apply_sub2api_admin_auth(
-                http.get(&url)
-                    .timeout(Duration::from_millis(if is_init { 5000 } else { 8000 }))
-                    .header("Accept", "application/json"),
-                token,
-            );
-            let resp = match req.send().await {
-                Ok(r) => r,
-                Err(_) => {
-                    last_err_msg = "连接 Sub2API 服务超时或不可达".into();
-                    break;
-                }
-            };
-            let sc = resp.status();
-            if !sc.is_success() {
-                if sc.as_u16() == 429 {
-                    hit_rate_limit = true;
-                    last_err_msg = "Sub2API 接口触发限流保护 (HTTP 429)，正在自动退避重试".into();
-                } else if sc.as_u16() == 401 {
-                    last_err_msg = "Sub2API 管理员密钥无效或已过期 (HTTP 401)".into();
-                } else if sc.as_u16() == 403 {
-                    last_err_msg = "Sub2API 密钥权限不足，请使用全局管理员密钥或授予 usage.read 权限 (HTTP 403)".into();
-                } else {
-                    last_err_msg = format!("Sub2API 用量接口返回 HTTP {}", sc.as_u16());
-                }
-                break;
-            }
-            let Ok(payload) = resp.json::<Value>().await else {
-                last_err_msg = "解析 Sub2API 用量响应 JSON 失败".into();
-                break;
-            };
-            let env_code = payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0);
-            if env_code != 0 {
-                let msg = payload.get("message").and_then(|v| v.as_str()).unwrap_or("未知错误");
-                last_err_msg = format!("Sub2API 用量接口异常 ({}): {}", env_code, msg);
-                break;
-            }
-            let Some(items) = payload.pointer("/data/items").and_then(|v| v.as_array()) else {
-                last_err_msg = "Sub2API 用量响应缺少 data.items 数组".into();
-                break;
-            };
-            fetched_usage_ok = true;
-            if items.is_empty() {
-                tail_reached_24h_boundary = true;
-                break;
-            }
-            let page_len = items.len();
-            let mut oldest_ts_on_page = now_sec;
-            let mut already_seen_cnt = 0usize;
-            {
-                let guard = self.sites.lock();
-                let seen_opt = guard.get(site_key).map(|a| &a.seen_set);
-                for it in items {
-                    let ts = parse_sub2api_timestamp_sec(it.get("created_at"));
-                    if ts > 0 && ts < oldest_ts_on_page {
-                        oldest_ts_on_page = ts;
-                    }
-                    if let (Some(seen), Some(id)) = (seen_opt, it.get("id").and_then(|v| v.as_i64())) {
-                        if id > 0 && seen.contains(&id) {
-                            already_seen_cnt += 1;
-                        }
-                    }
-                }
-            }
-            usage_tail_items.extend(items.iter().cloned());
-            if page_len < 100 || oldest_ts_on_page < min_ts_24h {
-                tail_reached_24h_boundary = true;
-                break;
-            }
-            if is_init && (oldest_ts_on_page < tail_cutoff_ts || already_seen_cnt == page_len) {
-                break;
-            }
-        }
-
-        // Optional background 24h continuation backfill for high-RPM Sub2API sites (>1,500 rows/24h)
-        let mut usage_backfill_items: Vec<Value> = Vec::new();
-        let mut next_backfill_done = backfill_done;
-        let mut next_backfill_page = backfill_page;
-        if fetched_usage_ok && !hit_rate_limit {
-            if !is_init {
-                if tail_reached_24h_boundary {
-                    next_backfill_done = true;
-                    next_backfill_page = 0;
-                } else {
-                    next_backfill_done = false;
-                    next_backfill_page = max_tail_pages + 1;
-                }
-            } else if !backfill_done && (full_history || next_backfill_page > 0) {
-                let start_p = next_backfill_page.max(2);
-                let end_p = (start_p + 11).min(200);
-                let mut reached_end = false;
-                let mut cur_p = start_p;
-                while cur_p <= end_p {
-                    let url = format!(
-                        "{}/api/v1/admin/usage?page={}&page_size=100&sort_by=created_at&sort_order=desc&exact_total=false&start_date={}",
-                        origin, cur_p, start_date_str
-                    );
-                    let req = apply_sub2api_admin_auth(
-                        http.get(&url)
-                            .timeout(Duration::from_millis(6000))
-                            .header("Accept", "application/json"),
-                        token,
-                    );
-                    let Ok(resp) = req.send().await else { break };
-                    if resp.status().as_u16() == 429 {
-                        hit_rate_limit = true;
-                        break;
-                    }
-                    if !resp.status().is_success() {
-                        break;
-                    }
-                    let Ok(payload) = resp.json::<Value>().await else { break };
-                    let Some(items) = payload.pointer("/data/items").and_then(|v| v.as_array()) else {
-                        break;
-                    };
-                    if items.is_empty() {
-                        reached_end = true;
-                        break;
-                    }
-                    let mut oldest_ts = now_sec;
-                    for it in items {
-                        let ts = parse_sub2api_timestamp_sec(it.get("created_at"));
-                        if ts > 0 && ts < oldest_ts {
-                            oldest_ts = ts;
-                        }
-                    }
-                    usage_backfill_items.extend(items.iter().cloned());
-                    cur_p += 1;
-                    if items.len() < 100 || oldest_ts < min_ts_24h || cur_p > 200 {
-                        reached_end = true;
-                        break;
-                    }
-                }
-                if reached_end {
-                    next_backfill_done = true;
-                    next_backfill_page = 0;
-                } else {
-                    next_backfill_page = cur_p;
-                }
-            }
-        }
-
-        if !fetched_usage_ok {
-            let mut guard = self.sites.lock();
-            if let Some(acc) = guard.get_mut(site_key) {
-                if hit_rate_limit {
-                    acc.cooldown_until_sec = now_sec + RATE_LIMIT_COOLDOWN_SEC;
-                }
-                if hit_rate_limit && (acc.initialized || !acc.group_minutes.is_empty() || !acc.task_group_minutes.is_empty()) {
-                    acc.prune(min_allowed);
-                    return Ok(build_native_site_state_from_acc(
-                        acc,
-                        site_cfg,
-                        now_ms,
-                        cur_min,
-                        gateway_inflight_total,
-                        gateway_peak_total,
-                    ));
-                }
-            }
-            return Err(if last_err_msg.is_empty() {
-                "拉取 Sub2API 日志失败".into()
-            } else {
-                last_err_msg
-            });
-        }
-
-        // 4. Best-effort error logs via `GET /api/v1/admin/ops/errors?view=all`
-        let mut ops_error_items: Vec<Value> = Vec::new();
-        let mut next_err_backfill_done = err_backfill_done;
-        if !hit_rate_limit {
-            let (time_range, max_err_pages) = if !err_backfill_done {
-                ("24h", 10usize)
-            } else {
-                ("30m", 4usize)
-            };
-            let mut err_ok_any = false;
-            for ep in 1..=max_err_pages {
-                let err_url = format!(
-                    "{}/api/v1/admin/ops/errors?view=all&time_range={}&page={}&page_size=200",
-                    origin, time_range, ep
-                );
-                let req = apply_sub2api_admin_auth(
-                    http.get(&err_url)
-                        .timeout(Duration::from_millis(5000))
-                        .header("Accept", "application/json"),
-                    token,
-                );
-                let Ok(resp) = req.send().await else { break };
-                if resp.status().as_u16() == 429 {
-                    hit_rate_limit = true;
-                    break;
-                }
-                if !resp.status().is_success() {
-                    break;
-                }
-                let Ok(payload) = resp.json::<Value>().await else { break };
-                if payload.get("code").and_then(|v| v.as_i64()).unwrap_or(0) != 0 {
-                    break;
-                }
-                let Some(items) = payload.pointer("/data/items").and_then(|v| v.as_array()) else {
-                    break;
-                };
-                err_ok_any = true;
-                if items.is_empty() {
-                    break;
-                }
-                let page_len = items.len();
-                let mut oldest_ts = now_sec;
-                let mut already_seen = 0usize;
-                {
-                    let guard = self.sites.lock();
-                    let seen_opt = guard.get(site_key).map(|a| &a.seen_task_set);
-                    for it in items {
-                        let ts = parse_sub2api_timestamp_sec(it.get("created_at"));
-                        if ts > 0 && ts < oldest_ts {
-                            oldest_ts = ts;
-                        }
-                        if let (Some(seen), Some(id)) = (seen_opt, it.get("id").and_then(|v| v.as_i64())) {
-                            if id > 0 && seen.contains(&id) {
-                                already_seen += 1;
-                            }
-                        }
-                    }
-                }
-                ops_error_items.extend(items.iter().cloned());
-                if page_len < 200 || oldest_ts < min_ts_24h || (err_backfill_done && already_seen == page_len) {
-                    break;
-                }
-            }
-            if err_ok_any && !err_backfill_done {
-                next_err_backfill_done = true;
-            }
-        }
-
-        // 5. Commit all ingested Sub2API telemetry under mutex
-        let mut newly_detected_faults: Vec<NewApiDetectedOpsFault> = Vec::new();
-        let mut newly_recent_errs: Vec<NewApiRecentError> = Vec::new();
-        let next_state = {
-            let mut guard = self.sites.lock();
-            let acc = guard.entry(site_key.to_string()).or_default();
-            if hit_rate_limit {
-                acc.cooldown_until_sec = now_sec + RATE_LIMIT_COOLDOWN_SEC;
-            }
-            if need_group_sync {
-                acc.last_group_sync_sec = now_sec;
-                for (gid, gname) in discovered_groups_map {
-                    acc.sub2api_group_map.insert(gid, gname);
-                }
-                for gname in discovered_group_names {
-                    acc.api_known_groups.insert(gname);
-                }
-            }
-            if let Some(cmap) = live_group_concurrency {
-                acc.live_task_active_by_group = cmap;
-            }
-            // Ingest oldest-first so `last_query_ts` advances monotonically
-            for it in usage_tail_items.iter().rev() {
-                acc.ingest_sub2api_usage_item(it, min_allowed, true);
-            }
-            for it in usage_backfill_items.iter().rev() {
-                acc.ingest_sub2api_usage_item(it, min_allowed, false);
-            }
-            for it in ops_error_items.iter().rev() {
-                let (_, fault_opt, err_opt) = acc.ingest_sub2api_error_item(site_key, it, min_allowed, true, now_sec);
-                if let Some(f) = fault_opt {
-                    newly_detected_faults.push(f);
-                }
-                if let Some(re) = err_opt {
-                    newly_recent_errs.push(re);
-                }
-            }
-            acc.initialized = true;
-            acc.export_unsupported = true;
-            acc.task_api_unsupported = true;
-            acc.backfill_done = next_backfill_done;
-            acc.sub2api_backfill_page = next_backfill_page;
-            acc.task_backfill_done = next_err_backfill_done;
-            if acc.last_query_ts == 0 {
-                acc.last_query_ts = now_sec;
-            }
-            acc.prune(min_allowed);
-            build_native_site_state_from_acc(
-                acc,
-                site_cfg,
-                now_ms,
-                cur_min,
-                gateway_inflight_total,
-                gateway_peak_total,
-            )
-        };
-
-        if !newly_detected_faults.is_empty() {
-            self.pending_ops_faults.lock().extend(newly_detected_faults);
-        }
-        if !newly_recent_errs.is_empty() {
-            self.pending_recent_errors.lock().extend(newly_recent_errs);
-        }
-
-        Ok(next_state)
-    }
 
     pub(crate) fn rebuild_site_state(
         &self,
@@ -2578,7 +2107,7 @@ fn advance_task_backfill_cursor(
     }
 }
 
-fn build_native_site_state_from_acc(
+pub(super) fn build_native_site_state_from_acc(
     acc: &SiteLogAccumulator,
     site_cfg: &MonitorSiteEntry,
     now_ms: i64,
@@ -2995,110 +2524,9 @@ fn infer_family_from_group_and_models(group_name: &str, models: &HashSet<String>
     "custom".into()
 }
 
-/// Distinguishes New-API's own local downstream user/token quota & client request rejections
-/// (which New-API may log with a selected `channel` ID when `Distribute()` runs before `PreConsumeBilling`)
-/// from genuine upstream channel errors (`openai_error`, `upstream_error`, `channel:*`, etc.).
-pub fn is_newapi_local_client_or_quota_rejection(
-    status: u16,
-    content: &str,
-    other_json: Option<&Value>,
-) -> bool {
-    let mut err_type = "";
-    if let Some(op) = other_json {
-        err_type = op.get("error_type").and_then(|v| v.as_str()).unwrap_or("").trim();
-        let err_code = op.get("error_code").and_then(|v| v.as_str()).unwrap_or("").trim();
-        if err_type.eq_ignore_ascii_case("new_api_error") {
-            let ec_low = err_code.to_ascii_lowercase();
-            // In New-API (`relaykit/types/error.go`), `WithOpenAIError` / upstream vendor errors use
-            // `openai_error`, `claude_error`, `gemini_error`, `midjourney_error`, or `upstream_error`.
-            // Only `channel:*` and explicit upstream transport/response error codes under `new_api_error`
-            // represent upstream channel failures; all other `new_api_error` codes (such as
-            // `insufficient_user_quota`, `pre_consume_token_quota_failed`, `invalid_request`,
-            // `request_rejected`, `access_denied`) are local downstream rejections.
-            let is_upstream_newapi_code = ec_low.starts_with("channel:")
-                || matches!(
-                    ec_low.as_str(),
-                    "bad_response_status_code"
-                        | "bad_response"
-                        | "bad_response_body"
-                        | "empty_response"
-                        | "do_request_failed"
-                        | "read_response_body_failed"
-                        | "aws_invoke_error"
-                );
-            if !ec_low.is_empty() && !is_upstream_newapi_code {
-                return true;
-            }
-        }
-    }
+pub use crate::ops::fault_classifier::is_newapi_local_client_or_quota_rejection;
 
-    // If `other.error_type` explicitly marks an upstream vendor error (`openai_error`, `upstream_error`, etc.),
-    // do not treat quota phrases returned by a commercial upstream New-API vendor as local customer errors.
-    let explicitly_upstream_vendor = !err_type.is_empty()
-        && !err_type.eq_ignore_ascii_case("new_api_error");
-    if explicitly_upstream_vendor {
-        return false;
-    }
-
-    let low = content.to_lowercase();
-    // Local New-API user/token wallet & pre-consume rejections (HTTP 401/403) when `other` metadata is absent:
-    if (status == 401 || status == 403)
-        && !low.contains("\"error\"")
-        && (low.contains("not enough quota to pre-consume")
-            || low.contains("insufficient user quota")
-            || low.contains("subscription quota is insufficient")
-            || low.contains("token quota is not enough")
-            || low.contains("token is expired")
-            || low.contains("token is disabled")
-            || content.contains("预扣费额度失败")
-            || content.contains("预扣费额度不足")
-            || content.contains("預扣費額度失敗")
-            || content.contains("用户额度不足")
-            || content.contains("使用者額度不足")
-            || content.contains("订阅额度不足")
-            || content.contains("令牌额度已用尽")
-            || content.contains("该令牌状态不可用")
-            || content.contains("该令牌已过期"))
-    {
-        return true;
-    }
-
-    false
-}
-
-fn apply_sub2api_admin_auth(req: reqwest::RequestBuilder, raw_token: &str) -> reqwest::RequestBuilder {
-    let tok = raw_token
-        .trim()
-        .strip_prefix("Bearer ")
-        .or_else(|| raw_token.trim().strip_prefix("bearer "))
-        .unwrap_or(raw_token.trim())
-        .trim();
-    if tok.starts_with("eyJ") && tok.matches('.').count() == 2 {
-        req.header("Authorization", format!("Bearer {}", tok))
-    } else {
-        req.header("x-api-key", tok)
-    }
-}
-
-pub fn parse_sub2api_timestamp_sec(val: Option<&Value>) -> i64 {
-    let Some(v) = val else { return 0 };
-    if let Some(n) = v.as_i64() {
-        return if n > 10_000_000_000 { n.div_euclid(1000) } else { n };
-    }
-    let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
-        return 0;
-    };
-    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(s) {
-        return dt.timestamp();
-    }
-    if let Ok(n) = s.parse::<i64>() {
-        return if n > 10_000_000_000 { n.div_euclid(1000) } else { n };
-    }
-    if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S") {
-        return naive.and_utc().timestamp();
-    }
-    0
-}
+pub use crate::ops::sub2api::parse_sub2api_timestamp_sec;
 
 pub fn parse_newapi_error_status_code(content: &str, other_json: Option<&Value>) -> u16 {
     if let Some(op) = other_json {
@@ -3360,14 +2788,46 @@ mod tests {
         assert!(fault2.is_none());
         assert!(err2.is_none());
 
-        // 3. Genuine commercial upstream New-API channel out of balance (`error_type = openai_error`) MUST still alert
+        // 3. Exact production reproduction (task-plugin `/v1/images/tasks` route):
+        //    New-API wraps local downstream pre-consume / insufficient-user-quota 403 under
+        //    `error_type=openai_error`, `error_code=bad_response_status_code`, `task_plugin` metadata,
+        //    and fullwidth `＄` currency sign. Must NEVER emit an upstream quota alert!
+        let task_plugin_preconsume = json!({
+            "id": 88004,
+            "type": 5,
+            "created_at": now_sec - 6,
+            "channel": 46,
+            "group": "gpt-image",
+            "model_name": "gpt-image-2.5",
+            "content": "status_code=403, Not enough quota to pre-consume for this request: ＄0.001060 remaining, ＄0.010000 required",
+            "other": "{\"admin_info\":{\"task_plugin\":{\"key\":\"image-async\",\"version\":\"1.1.7\"}},\"error_code\":\"bad_response_status_code\",\"error_type\":\"openai_error\",\"request_path\":\"/v1/images/tasks\",\"status_code\":403}"
+        });
+        let (fault_tp1, err_tp1) = acc.ingest_log_item("api", &task_plugin_preconsume, min_allowed, true, now_sec);
+        assert!(fault_tp1.is_none(), "task-plugin downstream pre-consume 403 must never alert");
+        assert!(err_tp1.is_none());
+
+        let task_plugin_user_quota = json!({
+            "id": 88005,
+            "type": 5,
+            "created_at": now_sec - 6,
+            "channel": 46,
+            "group": "gpt-image",
+            "model_name": "gpt-image-2.5",
+            "content": "status_code=403, Insufficient user quota, remaining quota: ＄-0.017626",
+            "other": "{\"admin_info\":{\"task_plugin\":{\"key\":\"image-async\",\"version\":\"1.1.7\"}},\"error_code\":\"bad_response_status_code\",\"error_type\":\"openai_error\",\"request_path\":\"/v1/images/tasks\",\"status_code\":403}"
+        });
+        let (fault_tp2, err_tp2) = acc.ingest_log_item("api", &task_plugin_user_quota, min_allowed, true, now_sec);
+        assert!(fault_tp2.is_none(), "task-plugin downstream insufficient user quota 403 must never alert");
+        assert!(err_tp2.is_none());
+
+        // 4. Genuine commercial upstream New-API channel out of balance (`error_type = openai_error`) MUST still alert
         let upstream_exhausted_item = json!({
             "id": 88003,
             "type": 5,
             "created_at": now_sec - 5,
             "channel": 99,
-            "group": "画图分组",
-            "model_name": "nano-banana-2",
+            "group": "image-group",
+            "model_name": "gemini-3.1-flash-image",
             "content": "status_code=403, Not enough quota to pre-consume for this request: $ 0.000100 remaining, $ 0.050000 required",
             "other": "{\"error_type\":\"openai_error\",\"error_code\":\"insufficient_user_quota\",\"status_code\":403}"
         });
@@ -3375,6 +2835,22 @@ mod tests {
         assert!(fault3.is_some(), "genuine upstream commercial channel quota exhaustion must still alert");
         assert_eq!(fault3.unwrap().fault.code, "upstream_quota_exhausted");
         assert!(err3.is_some());
+
+        // 5. Genuine upstream JSON quota error even on a task-plugin route MUST still alert
+        let upstream_json_quota = json!({
+            "id": 88006,
+            "type": 5,
+            "created_at": now_sec - 4,
+            "channel": 99,
+            "group": "gpt-image",
+            "model_name": "gpt-image-2.5",
+            "content": "status_code=403, {\"error\":{\"message\":\"Not enough quota to pre-consume\",\"type\":\"new_api_error\"}}",
+            "other": "{\"admin_info\":{\"task_plugin\":{\"key\":\"image-async\",\"version\":\"1.1.7\"}},\"error_code\":\"bad_response_status_code\",\"error_type\":\"openai_error\",\"status_code\":403}"
+        });
+        let (fault4, err4) = acc.ingest_log_item("api", &upstream_json_quota, min_allowed, true, now_sec);
+        assert!(fault4.is_some(), "genuine upstream JSON 403 quota error must still alert");
+        assert_eq!(fault4.unwrap().fault.code, "upstream_quota_exhausted");
+        assert!(err4.is_some());
     }
 
     #[tokio::test]

@@ -16,11 +16,29 @@ import UpdateModal from "./components/UpdateModal.vue";
 import { store, IS_GUEST_PAGE, getActiveSeriesSlice, refreshStats, switchSite, openSettingsForSiteToken, dismissToast } from "./state/store";
 import { t } from "./i18n";
 
-const zoomOptions = computed(() => [
-  { value: 60, label: t("zoom.h1") },
-  { value: 360, label: t("zoom.h6") },
-  { value: 1440, label: t("zoom.h24") },
-]);
+const zoomOptions = computed(() => {
+  if (store.isGuest) {
+    return [
+      { value: 360, label: t("zoom.h6") },
+      { value: 1440, label: t("zoom.h24") },
+    ];
+  }
+  return [
+    { value: 60, label: t("zoom.h1") },
+    { value: 360, label: t("zoom.h6") },
+    { value: 1440, label: t("zoom.h24") },
+  ];
+});
+
+watch(
+  () => [store.isGuest, store.zoomMins],
+  ([guest, mins]) => {
+    if (guest && mins < 360) {
+      store.zoomMins = 1440;
+    }
+  },
+  { immediate: true }
+);
 
 const siteOptions = computed(() => {
   const sites = Array.isArray(store.data?.monitorSites) ? store.data.monitorSites : [];

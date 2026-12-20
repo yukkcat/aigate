@@ -1267,6 +1267,8 @@ pub struct FailoverRule {
     #[serde(default = "default_shrink_policy")]
     pub shrink_policy: String,
     #[serde(default)]
+    pub shrink_exclude_models: Vec<String>,
+    #[serde(default)]
     pub exclude_models: Vec<String>,
     #[serde(default = "default_max_retries")]
     pub max_retries: usize,
@@ -1280,6 +1282,7 @@ impl Default for FailoverRule {
             retry_keywords: Vec::new(),
             abort_keywords: default_abort_keywords(),
             shrink_policy: default_shrink_policy(),
+            shrink_exclude_models: Vec::new(),
             exclude_models: Vec::new(),
             max_retries: default_max_retries(),
         }
@@ -1331,6 +1334,15 @@ impl FailoverRule {
             return false;
         }
         self.exclude_models
+            .iter()
+            .any(|pat| wildcard_match_ci(pat, model))
+    }
+
+    pub fn matches_shrink_excluded_model(&self, model: &str) -> bool {
+        if model.trim().is_empty() {
+            return false;
+        }
+        self.shrink_exclude_models
             .iter()
             .any(|pat| wildcard_match_ci(pat, model))
     }

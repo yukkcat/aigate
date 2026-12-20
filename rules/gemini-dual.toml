@@ -18,5 +18,6 @@ abort_status = [400, 401, 403, 413, 422, 451]
 retry_keywords = []
 abort_keywords = ["unsafe", "safety", "policy", "nudity", "prohibited", "image_other", "recitation", "违反了", "裸露", "色情"]
 shrink_policy = "audit"
+shrink_exclude_models = []
 exclude_models = []
 max_retries = 2

@@ -755,7 +755,8 @@ pub async fn handle_image_async_relay(
             )
             .await;
             if !verdict.allowed {
-                state.ops.push_event(
+                state.ops.push_event_for_site(
+                    site,
                     "content_blocked",
                     &format!(
                         "前置内容拦截 [{}] `{}` ({}) | {}",

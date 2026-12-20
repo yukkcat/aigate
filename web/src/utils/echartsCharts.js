@@ -8,12 +8,19 @@ echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, CanvasRendere
 
 const LAT_VAL_KEYS = ["latGen", "latPri", "latFb", "latMax"];
 
-function buildVisualBuckets(series, plotW, dynIds, focusGid) {
+function buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest = false) {
   const n = series.length;
   if (!n) return { span: 1, buckets: [] };
   let span = 1;
-  if (n > 400) span = plotW < 360 ? 20 : (plotW >= 680 ? 10 : 15);
-  else if (n > 90) span = plotW < 360 ? 6 : 4;
+  if (isGuest) {
+    // Align visual buckets to coarse 15m/30m guest windows so ECharts renders fluid splines without flat-top staircases
+    if (n > 400) span = plotW < 420 ? 45 : 30;
+    else span = 15;
+  } else if (n > 400) {
+    span = plotW < 360 ? 20 : (plotW >= 680 ? 10 : 15);
+  } else if (n > 90) {
+    span = plotW < 360 ? 6 : 4;
+  }
 
   const groupIds = dynIds || [];
   const bCount = Math.ceil(n / span);
@@ -201,7 +208,7 @@ export function renderLatencyEChart(chart, {
     return;
   }
 
-  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, focusGid);
+  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest);
   const xLabels = buckets.map((b) => b.time);
   const nextAxisKey = `${span}|${xLabels.length}`;
   const axisChanged = chart.__aigateAxisKey !== nextAxisKey;
@@ -236,7 +243,7 @@ export function renderLatencyEChart(chart, {
       name: sp.label,
       type: "line",
       yAxisIndex: 0,
-      smooth: 0.28,
+      smooth: isGuest ? 0.42 : 0.28,
       connectNulls: true,
       showSymbol: false,
       symbol: "circle",
@@ -274,7 +281,7 @@ export function renderLatencyEChart(chart, {
       name: t("overview.chartSuccessRate"),
       type: "line",
       yAxisIndex: 1,
-      smooth: 0.22,
+      smooth: isGuest ? 0.35 : 0.22,
       connectNulls: true,
       showSymbol: false,
       symbol: "circle",
@@ -332,7 +339,10 @@ export function renderLatencyEChart(chart, {
         let badgeFg = pal.idleFg;
         let badgeText = t("common.idle");
         if (effRate >= 0) {
-          badgeText = t("overview.tipRate", { pct: effRate.toFixed(1) });
+          const pctFmt = isGuest
+            ? (Math.abs(effRate - Math.round(effRate)) < 0.05 ? String(Math.round(effRate)) : effRate.toFixed(1))
+            : effRate.toFixed(1);
+          badgeText = t("overview.tipRate", { pct: pctFmt });
           if (effRate >= 95) {
             badgeBg = pal.okBg;
             badgeFg = pal.okFg;
@@ -358,7 +368,7 @@ export function renderLatencyEChart(chart, {
 
         for (const sp of visibleSpecs) {
           const v = bk[sp.key] || 0;
-          const valStr = v > 0 ? `${v.toFixed(1)}s` : "—";
+          const valStr = v > 0 ? (isGuest ? `${Math.round(v)}s` : `${v.toFixed(1)}s`) : "—";
           html += `<div style="display:flex;align-items:center;justify-content:space-between;gap:12px;font-size:11px;line-height:1.7">`;
           html += `<span style="color:${pal.tipSub};display:inline-flex;align-items:center;gap:5px"><span style="width:6px;height:6px;border-radius:50%;background:${sp.color};display:inline-block"></span>${escHtml(sp.label)}</span>`;
           html += `<span style="color:${pal.tipText};font-weight:600">${valStr}</span>`;
@@ -480,7 +490,10 @@ export function renderVolumeEChart(chart, {
         let badgeFg = pal.idleFg;
         let badgeText = t("common.idle");
         if (effRate >= 0) {
-          badgeText = t("overview.tipRate", { pct: effRate.toFixed(1) });
+          const pctFmt = isGuest
+            ? (Math.abs(effRate - Math.round(effRate)) < 0.05 ? String(Math.round(effRate)) : effRate.toFixed(1))
+            : effRate.toFixed(1);
+          badgeText = t("overview.tipRate", { pct: pctFmt });
           if (effRate >= 95) {
             badgeBg = pal.okBg;
             badgeFg = pal.okFg;

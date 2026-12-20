@@ -28,6 +28,8 @@ pub fn normalize_origin_key(raw: &str) -> String {
 pub struct OpsEvent {
     pub time: String,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub site: String,
     pub summary: String,
 }
 

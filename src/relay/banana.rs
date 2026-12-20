@@ -61,6 +61,55 @@ fn cap_tail_vec<T>(items: &mut Vec<T>, max_len: usize) {
     }
 }
 
+fn model_eligible_for_shrink_check(
+    model_hint: &str,
+    target_gemini_model: &str,
+    failover_rule: &crate::rules::FailoverRule,
+) -> bool {
+    if failover_rule.shrink_policy.eq_ignore_ascii_case("off") {
+        return false;
+    }
+    !is_1k_only_banana_model(model_hint)
+        && !is_1k_only_banana_model(target_gemini_model)
+        && !failover_rule.matches_shrink_excluded_model(model_hint)
+        && !failover_rule.matches_shrink_excluded_model(target_gemini_model)
+}
+
+fn evaluate_and_record_shrink(
+    ops: &crate::ops::OpsState,
+    dims: Option<ImageDimensions>,
+    check_min_pixels: u64,
+    is_internal_fallback: bool,
+    site: &str,
+    route_tag: &str,
+    model_hint: &str,
+    upstream_label: &str,
+    intercept_enabled: bool,
+) -> Option<(&'static str, String)> {
+    if check_min_pixels == 0 {
+        return None;
+    }
+    let d = dims?;
+    if d.is_vector || d.pixel_area() >= check_min_pixels {
+        return None;
+    }
+    let exp_tier = tier_from_min_pixels(check_min_pixels);
+    let dims_str = format!("{}x{}", d.width, d.height);
+    if !is_internal_fallback {
+        ops.record_size_shrink(
+            site,
+            route_tag,
+            model_hint,
+            exp_tier,
+            check_min_pixels,
+            &dims_str,
+            upstream_label,
+            intercept_enabled,
+        );
+    }
+    Some((exp_tier, dims_str))
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn run_gemini_images_bridge(
     state: &GatewayState,
@@ -99,7 +148,7 @@ async fn run_gemini_images_bridge(
     let max_batch_n = state.cfg.active_max_image_batch_n();
     let effective_requested_n = requested_n.clamp(1, max_batch_n);
     let count = if allow_batch_fanout { effective_requested_n } else { 1 };
-    let supports_multi_k = !is_1k_only_banana_model(model_hint) && !is_1k_only_banana_model(target_gemini_model);
+    let supports_multi_k = model_eligible_for_shrink_check(model_hint, target_gemini_model, failover_rule);
     let check_min_pixels: u64 = if supports_multi_k && (size_detect_enabled || size_intercept_enabled) {
         match req_tier {
             "8K" => MIN_PIXELS_8K,
@@ -512,32 +561,27 @@ async fn run_gemini_images_bridge(
                         }
                     }
                     if !has_vector {
-                        if let Some(d) = best_raster_dims {
-                            if d.pixel_area() < check_min_pixels {
-                                let exp_tier = tier_from_min_pixels(check_min_pixels);
-                                if !is_internal_fallback {
-                                    state.ops.record_size_shrink(
-                                        site,
-                                        route_metric_tag,
-                                        model_hint,
-                                        exp_tier,
-                                        check_min_pixels,
-                                        &format!("{}x{}", d.width, d.height),
-                                        upstream_label,
-                                        size_intercept_enabled,
-                                    );
-                                    if size_intercept_enabled {
-                                        return BridgeCallOutcome {
-                                            ok: false,
-                                            status: 502,
-                                            shrank: true,
-                                            error_detail: format!("像素缩水拦截 ({} -> {}x{})", exp_tier, d.width, d.height),
-                                            out_json: None,
-                                            response: None,
-                                            error_response: None,
-                                        };
-                                    }
-                                }
+                        if let Some((exp_tier, dims_str)) = evaluate_and_record_shrink(
+                            &state.ops,
+                            best_raster_dims,
+                            check_min_pixels,
+                            is_internal_fallback,
+                            site,
+                            route_metric_tag,
+                            model_hint,
+                            upstream_label,
+                            size_intercept_enabled,
+                        ) {
+                            if !is_internal_fallback && size_intercept_enabled {
+                                return BridgeCallOutcome {
+                                    ok: false,
+                                    status: 502,
+                                    shrank: true,
+                                    error_detail: format!("像素缩水拦截 ({} -> {})", exp_tier, dims_str),
+                                    out_json: None,
+                                    response: None,
+                                    error_response: None,
+                                };
                             }
                         }
                     }
@@ -2101,7 +2145,8 @@ async fn handle_banana_relay_inner(
                         )
                         .await;
                         if !verdict.allowed {
-                            state.ops.push_event(
+                            state.ops.push_event_for_site(
+                                site,
                                 "content_blocked",
                                 &format!(
                                     "前置内容拦截 [{}] `{}` ({}) | {}",
@@ -2150,7 +2195,7 @@ async fn handle_banana_relay_inner(
                 let eff_size_detect = ctrl_snap.size_detect_enabled || eff_size_intercept;
 
                 let resolved_gem_tier = resolve_target_gemini_model(&model_hint, route_cfg.is_self_pool, model_map.as_ref(), state);
-                let supports_multi_k = !is_1k_only_banana_model(&model_hint) && !is_1k_only_banana_model(&resolved_gem_tier);
+                let supports_multi_k = model_eligible_for_shrink_check(&model_hint, &resolved_gem_tier, &route_rule.failover);
                 if supports_multi_k && (eff_size_detect || eff_size_intercept) {
                     requested_min_edge_for_detect = detect_requested_min_pixels(Some(&payload), None, &model_hint);
                     if eff_size_intercept {
@@ -2782,7 +2827,8 @@ async fn handle_banana_relay_inner(
                         )
                         .await;
                         if !verdict.allowed {
-                            state.ops.push_event(
+                            state.ops.push_event_for_site(
+                                site,
                                 "content_blocked",
                                 &format!(
                                     "前置内容拦截 [{}] `{}` ({}) | {}",
@@ -2824,7 +2870,7 @@ async fn handle_banana_relay_inner(
                 let eff_size_detect = ctrl_snap.size_detect_enabled || eff_size_intercept;
 
                 let resolved_gem_tier = resolve_target_gemini_model(&model_hint, route_cfg.is_self_pool, model_map.as_ref(), state);
-                let supports_multi_k = !is_1k_only_banana_model(&model_hint) && !is_1k_only_banana_model(&resolved_gem_tier);
+                let supports_multi_k = model_eligible_for_shrink_check(&model_hint, &resolved_gem_tier, &route_rule.failover);
                 if supports_multi_k && (eff_size_detect || eff_size_intercept) {
                     requested_min_edge_for_detect = detect_requested_min_pixels(None, Some(&tmp_fields), &model_hint);
                     if eff_size_intercept {
@@ -3562,39 +3608,35 @@ async fn handle_banana_relay_inner(
                         }
                     }
 
-                    if check_min_edge > 0 {
-                        if let Some(d) = measured_dims {
-                            if !d.is_vector && d.pixel_area() < check_min_edge {
-                                if !is_internal_fallback {
-                                    let exp_tier = tier_from_min_pixels(check_min_edge);
-                                    state.ops.record_size_shrink(
-                                        site,
-                                        &fb_group_key,
-                                        &model_hint,
-                                        exp_tier,
-                                        check_min_edge,
-                                        &format!("{}x{}", d.width, d.height),
-                                        "主线路",
-                                        min_required_long_edge > 0,
-                                    );
-                                }
-                                if min_required_long_edge > 0 && can_shrink_fallback {
-                                    if let Some(fb_resp) = attempt_self_pool_fallback(
-                                        "像素缩水拦截",
-                                        &model_hint,
-                                        &fb_group_key,
-                                        min_required_long_edge,
-                                        headers.clone(),
-                                        method.clone(),
-                                        raw_bytes.clone(),
-                                        route_cfg.clone(),
-                                        true,
-                                    )
-                                    .await
-                                    {
-                                        return fb_resp;
-                                    }
-                                }
+                    let up_lbl = if route_cfg.is_self_pool { "自建号池" } else { "主线路" };
+                    if evaluate_and_record_shrink(
+                        &state.ops,
+                        measured_dims,
+                        check_min_edge,
+                        is_internal_fallback,
+                        site,
+                        &fb_group_key,
+                        &model_hint,
+                        up_lbl,
+                        min_required_long_edge > 0,
+                    )
+                    .is_some()
+                    {
+                        if min_required_long_edge > 0 && can_shrink_fallback {
+                            if let Some(fb_resp) = attempt_self_pool_fallback(
+                                "像素缩水拦截",
+                                &model_hint,
+                                &fb_group_key,
+                                min_required_long_edge,
+                                headers.clone(),
+                                method.clone(),
+                                raw_bytes.clone(),
+                                route_cfg.clone(),
+                                true,
+                            )
+                            .await
+                            {
+                                return fb_resp;
                             }
                         }
                     }
@@ -3632,39 +3674,35 @@ async fn handle_banana_relay_inner(
                         return crate::moderation::build_upstream_safety_response(true, gcfg);
                     }
 
-                    if check_min_edge > 0 {
-                        if let Some(d) = measured_dims {
-                            if !d.is_vector && d.pixel_area() < check_min_edge {
-                                if !is_internal_fallback {
-                                    let exp_tier = tier_from_min_pixels(check_min_edge);
-                                    state.ops.record_size_shrink(
-                                        site,
-                                        &fb_group_key,
-                                        &model_hint,
-                                        exp_tier,
-                                        check_min_edge,
-                                        &format!("{}x{}", d.width, d.height),
-                                        "主线路",
-                                        min_required_long_edge > 0,
-                                    );
-                                }
-                                if min_required_long_edge > 0 && can_shrink_fallback {
-                                    if let Some(fb_resp) = attempt_self_pool_fallback(
-                                        "像素缩水拦截",
-                                        &model_hint,
-                                        &fb_group_key,
-                                        min_required_long_edge,
-                                        headers.clone(),
-                                        method.clone(),
-                                        raw_bytes.clone(),
-                                        route_cfg.clone(),
-                                        true,
-                                    )
-                                    .await
-                                    {
-                                        return fb_resp;
-                                    }
-                                }
+                    let up_lbl = if route_cfg.is_self_pool { "自建号池" } else { "主线路" };
+                    if evaluate_and_record_shrink(
+                        &state.ops,
+                        measured_dims,
+                        check_min_edge,
+                        is_internal_fallback,
+                        site,
+                        &fb_group_key,
+                        &model_hint,
+                        up_lbl,
+                        min_required_long_edge > 0,
+                    )
+                    .is_some()
+                    {
+                        if min_required_long_edge > 0 && can_shrink_fallback {
+                            if let Some(fb_resp) = attempt_self_pool_fallback(
+                                "像素缩水拦截",
+                                &model_hint,
+                                &fb_group_key,
+                                min_required_long_edge,
+                                headers.clone(),
+                                method.clone(),
+                                raw_bytes.clone(),
+                                route_cfg.clone(),
+                                true,
+                            )
+                            .await
+                            {
+                                return fb_resp;
                             }
                         }
                     }
@@ -4441,7 +4479,20 @@ mod tests {
         assert!(3168u64 * 1344 < MIN_PIXELS_4K);  // 3168x1344 (4.26M) 21:9 2K downgrade on 4K request is caught!
         assert!(2048u64 * 512 < MIN_PIXELS_2K);   // 2048x512  (1.05M) 4:1  1K downgrade on 2K request is caught!
         assert!(1376u64 * 768 < MIN_PIXELS_2K);   // 1376x768  (1.06M) 16:9 1K downgrade on 2K request is caught
+        assert!(800u64 * 800 < MIN_PIXELS_2K);    // 800x800   (0.64M) 1:1  1K downgrade on 2K request is caught
+        assert!(896u64 * 1200 < MIN_PIXELS_4K);   // 896x1200  (1.08M) 3:4  1K downgrade on 4K request is caught
+        assert!(3000u64 * 600 >= MIN_PIXELS_2K);  // 3000x600  (1.80M) 5:1  2K ultrawide banner is valid
         assert!(1120u64 * 840 < MIN_PIXELS_8K);   // 1120x840  (0.94M) 1K downgrade on 8K request is caught
+        assert!(is_1k_only_banana_model("gemini-2.5-flash-image"));
+        assert!(is_1k_only_banana_model("gemini-3.1-flash-lite-image"));
+        assert!(!is_1k_only_banana_model("gemini-3-pro-image-preview"));
+        let mut fr = crate::rules::FailoverRule::default();
+        fr.shrink_exclude_models = vec!["fast-1k*".into(), "legacy-alias".into()];
+        assert!(!model_eligible_for_shrink_check("legacy-alias", "legacy-alias", &fr));
+        assert!(!model_eligible_for_shrink_check("fast-1k-model", "gemini-3-pro-image-preview", &fr));
+        assert!(model_eligible_for_shrink_check("gemini-3-pro-image-preview", "gemini-3-pro-image-preview", &fr));
+        fr.shrink_policy = "off".into();
+        assert!(!model_eligible_for_shrink_check("gemini-3-pro-image-preview", "gemini-3-pro-image-preview", &fr));
     }
 
     #[test]

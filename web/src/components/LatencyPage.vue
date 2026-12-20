@@ -28,10 +28,13 @@ function selectLatChip(id, ev) {
 
 const latCtx = computed(() => {
   const catalog = allCatalog.value;
+  if (store.isGuest && store.latGroup === "peak") {
+    store.latGroup = "multi";
+  }
   if (store.latGroup !== "multi" && store.latGroup !== "peak" && !catalog.some((r) => r.id === store.latGroup)) {
     store.latGroup = "multi";
   }
-  if (store.latGroup === "peak") {
+  if (store.latGroup === "peak" && !store.isGuest) {
     return {
       title: t("latency.peakTitle"),
       focusGid: null,
@@ -46,14 +49,17 @@ const latCtx = computed(() => {
     const idx = catalog.findIndex((r) => r.id === store.latGroup);
     const found = idx >= 0 ? catalog[idx] : null;
     if (found) {
+      const specs = [
+        { key: "g_lat_" + found.id, toggleId: found.id, label: t("latency.singleAvgLabel", { label: found.label }), color: groupCurveColor(idx), fill: true },
+      ];
+      if (!store.isGuest) {
+        specs.push({ key: "g_max_" + found.id, toggleId: "max_" + found.id, label: t("latency.peakShortLabel"), color: "#fbbf24", fill: false });
+      }
       return {
         title: t("latency.singleTitle", { label: found.label }),
         focusGid: found.id,
         allowFullPeak: false,
-        specs: [
-          { key: "g_lat_" + found.id, toggleId: found.id, label: t("latency.singleAvgLabel", { label: found.label }), color: groupCurveColor(idx), fill: true },
-          { key: "g_max_" + found.id, toggleId: "max_" + found.id, label: t("latency.peakShortLabel"), color: "#fbbf24", fill: false },
-        ],
+        specs,
       };
     }
   }
@@ -72,7 +78,7 @@ const peakBadge = computed(() => {
     const v = fg ? (slice[i]["g_max_" + fg] || 0) : (slice[i].latMax || 0);
     if (v > mx) mx = v;
   }
-  return `${t("latency.peak")} ${mx > 0 ? mx.toFixed(1) + "s" : "—"}`;
+  return `${t("latency.peak")} ${mx > 0 ? (store.isGuest ? Math.round(mx) : mx.toFixed(1)) + "s" : "—"}`;
 });
 
 function ensureChart() {
@@ -109,11 +115,13 @@ function paint(animate = false) {
 
 function benchStat(def) {
   const d = store.data;
-  const r5 = d?.windows?.m5?.routes?.[def.id] || { total: 0, avgLatencySec: 0 };
+  const rShort = store.isGuest
+    ? (d?.windows?.h1?.routes?.[def.id] || { total: 0, avgLatencySec: 0 })
+    : (d?.windows?.m5?.routes?.[def.id] || { total: 0, avgLatencySec: 0 });
   const r24 = d?.windows?.h24?.routes?.[def.id] || d?.windows?.today?.routes?.[def.id] || { total: 0, ok2xx: 0, validTotal: 0, hasValid: false, validSuccessPct: 100, avgLatencySec: 0 };
   const hasValid = Boolean(r24.hasValid || (r24.validTotal || 0) > 0);
   const rateCls = !hasValid ? "" : (r24.validSuccessPct >= 95 ? "ok" : (r24.validSuccessPct >= 80 ? "warn" : "danger"));
-  return { r5, r24, hasValid, rateCls };
+  return { rShort, r24, hasValid, rateCls };
 }
 
 watch(() => store.seriesRev, () => {
@@ -171,7 +179,7 @@ onBeforeUnmount(() => {
       <div class="st-panel-head">
         <div class="st-panel-title">
           <span>{{ latCtx.title }}</span>
-          <span class="ka-badge mono">{{ peakBadge }}</span>
+          <span v-if="!store.isGuest" class="ka-badge mono">{{ peakBadge }}</span>
         </div>
         <div class="st-legend">
           <button
@@ -208,7 +216,7 @@ onBeforeUnmount(() => {
             @scroll="syncLatFilterMask"
           >
             <button type="button" class="ka-filter-chip" :class="{ active: store.latGroup === 'multi' }" @click="selectLatChip('multi', $event)">{{ t("latency.multiTab") }}</button>
-            <button type="button" class="ka-filter-chip" :class="{ active: store.latGroup === 'peak' }" @click="selectLatChip('peak', $event)">{{ t("latency.peakTab") }}</button>
+            <button v-if="!store.isGuest" type="button" class="ka-filter-chip" :class="{ active: store.latGroup === 'peak' }" @click="selectLatChip('peak', $event)">{{ t("latency.peakTab") }}</button>
             <button
               v-for="item in latCatalogChips"
               :key="item.def.id"
@@ -249,14 +257,13 @@ onBeforeUnmount(() => {
               <span class="route-name">{{ def.label }}</span>
             </span>
             <span class="ka-badge mono" :class="bs.rateCls">
-              {{ bs.hasValid ? bs.r24.validSuccessPct.toFixed(1) + "%" : t("common.idle") }}
+              {{ bs.hasValid ? (store.isGuest && Math.abs(bs.r24.validSuccessPct - Math.round(bs.r24.validSuccessPct)) < 0.05 ? Math.round(bs.r24.validSuccessPct) : bs.r24.validSuccessPct.toFixed(1)) + "%" : t("common.idle") }}
             </span>
           </div>
-          <div class="m-route-grid mono" style="grid-template-columns:repeat(3,minmax(0,1fr))">
-            <div><div class="m-kv-l">{{ t("zoom.m5") }}</div><div class="m-kv-v">{{ bs.r5.avgLatencySec > 0 ? bs.r5.avgLatencySec + "s" : "—" }}</div></div>
+          <div class="m-route-grid mono" :style="{ gridTemplateColumns: store.isGuest ? 'repeat(2,minmax(0,1fr))' : 'repeat(3,minmax(0,1fr))' }">
+            <div><div class="m-kv-l">{{ store.isGuest ? t("zoom.h1Full") : t("zoom.m5") }}</div><div class="m-kv-v">{{ bs.rShort.avgLatencySec > 0 ? bs.rShort.avgLatencySec + "s" : "—" }}</div></div>
             <div><div class="m-kv-l">{{ t("latency.h24Avg") }}</div><div class="m-kv-v">{{ bs.r24.avgLatencySec > 0 ? bs.r24.avgLatencySec + "s" : "—" }}</div></div>
-            <div v-if="store.isGuest"><div class="m-kv-l">{{ t("latency.h24Peak") }}</div><div class="m-kv-v">{{ bs.r24.maxLatencySec > 0 ? bs.r24.maxLatencySec + "s" : "—" }}</div></div>
-            <div v-else><div class="m-kv-l">{{ t("latency.h24Ok") }}</div><div class="m-kv-v">{{ fmtNum(bs.r24.ok2xx || 0) }}</div></div>
+            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("latency.h24Ok") }}</div><div class="m-kv-v">{{ fmtNum(bs.r24.ok2xx || 0) }}</div></div>
           </div>
         </template>
       </div>

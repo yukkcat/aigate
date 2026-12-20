@@ -2031,7 +2031,8 @@ async fn run_video_content_guard(
     )
     .await;
     if !verdict.allowed {
-        state.ops.push_event(
+        state.ops.push_event_for_site(
+            site,
             "content_blocked",
             &format!(
                 "前置内容拦截 [{}] `{}` ({}) | {}",

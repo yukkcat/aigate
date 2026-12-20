@@ -72,11 +72,6 @@ fn strip_stat_block(v: &Value, include_model: bool) -> Value {
         .and_then(|x| x.as_f64())
         .map(quantize_guest_latency_sec)
         .unwrap_or(0.0);
-    let max_lat = v
-        .get("maxLatencySec")
-        .and_then(|x| x.as_f64())
-        .map(quantize_guest_latency_sec)
-        .unwrap_or(0.0);
 
     let mut m = serde_json::Map::new();
     if include_model {
@@ -92,29 +87,26 @@ fn strip_stat_block(v: &Value, include_model: bool) -> Value {
     );
     m.insert("validSuccessPct".into(), json!(pct));
     m.insert("avgLatencySec".into(), json!(avg_lat));
-    m.insert("maxLatencySec".into(), json!(max_lat));
     Value::Object(m)
 }
 
-/// Coarsens a 1-minute columnar series into 60-minute (hourly) quantized steps.
-/// Keeps the same array length so existing ECharts views work untouched while
-/// completely preventing minute-level RPM / denominator inference.
+/// Coarsens a 1-minute columnar series into 15-minute quantized windows.
+/// Omits peak latency outliers and counts so minute-level RPM / continued-fraction
+/// denominator inference and single-request latency probing are prevented.
 fn coarsen_series_columns(
     len: usize,
     ok_arr: Option<&Vec<Value>>,
     err_arr: Option<&Vec<Value>>,
     rate_arr: Option<&Vec<Value>>,
     lat_arr: Option<&Vec<Value>>,
-    max_lat_arr: Option<&Vec<Value>>,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> (Vec<f64>, Vec<f64>) {
     let mut out_rate = vec![-1.0f64; len];
     let mut out_lat = vec![0.0f64; len];
-    let mut out_max_lat = vec![0.0f64; len];
     if len == 0 {
-        return (out_rate, out_lat, out_max_lat);
+        return (out_rate, out_lat);
     }
 
-    let step = 60usize;
+    let step = 15usize;
     let mut start = 0usize;
     while start < len {
         let end = (start + step).min(len);
@@ -124,7 +116,6 @@ fn coarsen_series_columns(
         let mut fallback_rates: Vec<f64> = Vec::new();
         let mut lat_sum = 0.0f64;
         let mut lat_cnt = 0u64;
-        let mut max_lat_blk = 0.0f64;
 
         for idx in start..end {
             if let (Some(oa), Some(ea)) = (ok_arr, err_arr) {
@@ -145,13 +136,6 @@ fn coarsen_series_columns(
                     if l > 0.0 {
                         lat_sum += l;
                         lat_cnt += 1;
-                    }
-                }
-            }
-            if let Some(ma) = max_lat_arr {
-                if let Some(ml) = ma.get(idx).and_then(|v| v.as_f64()) {
-                    if ml > max_lat_blk {
-                        max_lat_blk = ml;
                     }
                 }
             }
@@ -176,17 +160,15 @@ fn coarsen_series_columns(
         } else {
             0.0
         };
-        let blk_max = quantize_guest_latency_sec(max_lat_blk);
 
         for idx in start..end {
             out_rate[idx] = blk_rate;
             out_lat[idx] = blk_lat;
-            out_max_lat[idx] = blk_max;
         }
         start = end;
     }
 
-    (out_rate, out_lat, out_max_lat)
+    (out_rate, out_lat)
 }
 
 fn quantize_uptime_array(val: Option<&Value>) -> Value {
@@ -207,7 +189,10 @@ fn quantize_uptime_array(val: Option<&Value>) -> Value {
     Value::Array(out)
 }
 
-fn sanitize_uptime24h_for_guest(uptime: Option<&Value>) -> Value {
+fn sanitize_uptime24h_for_guest(
+    uptime: Option<&Value>,
+    valid_models: &HashSet<(String, String)>,
+) -> Value {
     let start_min = uptime
         .and_then(|u| u.get("startMin"))
         .cloned()
@@ -227,7 +212,9 @@ fn sanitize_uptime24h_for_guest(uptime: Option<&Value>) -> Value {
             let mut inner = serde_json::Map::new();
             if let Some(m_inner) = m_obj.as_object() {
                 for (m_name, arr) in m_inner {
-                    inner.insert(m_name.clone(), quantize_uptime_array(Some(arr)));
+                    if valid_models.contains(&(rid.clone(), m_name.clone())) {
+                        inner.insert(m_name.clone(), quantize_uptime_array(Some(arr)));
+                    }
                 }
             }
             models_q.insert(rid.clone(), Value::Object(inner));
@@ -289,9 +276,36 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
         })
         .unwrap_or_default();
 
+    // Collect models that had at least one valid (non-client-filtered) call in 24H (or 1H fallback)
+    // so phantom/invalid model names rejected solely by 400/451 never pollute public /status.
+    let mut valid_models: HashSet<(String, String)> = HashSet::new();
+    let ref_win = snap
+        .pointer("/windows/h24/routes")
+        .or_else(|| snap.pointer("/windows/h1/routes"))
+        .and_then(|v| v.as_object());
+    if let Some(r_obj) = ref_win {
+        for (rid, rv) in r_obj {
+            if let Some(marr) = rv.get("models").and_then(|v| v.as_array()) {
+                for mr in marr {
+                    let vt = mr.get("validTotal").and_then(|x| x.as_u64()).unwrap_or(0);
+                    let hv = mr.get("hasValid").and_then(|x| x.as_bool()).unwrap_or(false);
+                    if vt > 0 || hv {
+                        if let Some(mn) = mr.get("model").and_then(|x| x.as_str()) {
+                            valid_models.insert((rid.clone(), mn.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     let mut windows_clean = serde_json::Map::new();
     if let Some(w_obj) = snap.get("windows").and_then(|v| v.as_object()) {
         for (wk, wv) in w_obj {
+            // Expose only coarse h1 & h24 windows to public guests (strip m5 live activity & today midnight resets)
+            if wk != "h1" && wk != "h24" {
+                continue;
+            }
             let gen_clean = wv
                 .get("gen")
                 .map(|g| strip_stat_block(g, false))
@@ -301,8 +315,7 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
                         "hasValid": false,
                         "onlyClientFiltered": false,
                         "validSuccessPct": 100.0,
-                        "avgLatencySec": 0.0,
-                        "maxLatencySec": 0.0
+                        "avgLatencySec": 0.0
                     })
                 });
             let mut routes_clean = serde_json::Map::new();
@@ -312,7 +325,17 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
                     let mut models_clean: Vec<Value> = rv
                         .get("models")
                         .and_then(|v| v.as_array())
-                        .map(|marr| marr.iter().map(|mr| strip_stat_block(mr, true)).collect())
+                        .map(|marr| {
+                            marr.iter()
+                                .filter(|mr| {
+                                    mr.get("model")
+                                        .and_then(|x| x.as_str())
+                                        .map(|mn| valid_models.contains(&(rid.clone(), mn.to_string())))
+                                        .unwrap_or(false)
+                                })
+                                .map(|mr| strip_stat_block(mr, true))
+                                .collect()
+                        })
                         .unwrap_or_default();
                     // Sort alphabetically to eliminate traffic-volume rank leakage
                     models_clean.sort_by(|a, b| {
@@ -340,25 +363,23 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
         .pointer("/series24h/len")
         .and_then(|v| v.as_u64())
         .unwrap_or(0) as usize;
-    let (gen_rate_q, gen_lat_q, gen_max_lat_q) = coarsen_series_columns(
+    let (gen_rate_q, gen_lat_q) = coarsen_series_columns(
         series_len,
         snap.pointer("/series24h/ok").and_then(|v| v.as_array()),
         snap.pointer("/series24h/err").and_then(|v| v.as_array()),
         snap.pointer("/series24h/rate").and_then(|v| v.as_array()),
         snap.pointer("/series24h/latGen").and_then(|v| v.as_array()),
-        snap.pointer("/series24h/latMax").and_then(|v| v.as_array()),
     );
 
     let mut by_grp_clean = serde_json::Map::new();
     if let Some(bg) = snap.pointer("/series24h/byGroup").and_then(|v| v.as_object()) {
         for (gid, gv) in bg {
-            let (gr, gl, gml) = coarsen_series_columns(
+            let (gr, gl) = coarsen_series_columns(
                 series_len,
                 gv.get("ok").and_then(|v| v.as_array()),
                 gv.get("err").and_then(|v| v.as_array()),
                 gv.get("rate").and_then(|v| v.as_array()),
                 gv.get("lat").and_then(|v| v.as_array()),
-                gv.get("maxLat").and_then(|v| v.as_array()),
             );
             by_grp_clean.insert(
                 gid.clone(),
@@ -366,7 +387,6 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
                     "label": gv.get("label").and_then(|x| x.as_str()).unwrap_or(gid),
                     "rate": gr,
                     "lat": gl,
-                    "maxLat": gml,
                 }),
             );
         }
@@ -376,7 +396,6 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
         "len": series_len,
         "rate": gen_rate_q,
         "latGen": gen_lat_q,
-        "latMax": gen_max_lat_q,
         "byGroup": Value::Object(by_grp_clean),
     });
 
@@ -395,7 +414,7 @@ pub fn sanitize_snapshot_for_guest(snap: Value, hidden_sites: &[String]) -> Valu
         "accountPools": { "pools": [], "globalSummary": {}, "siteSummary": {} },
         "concurrency": {},
         "windows": Value::Object(windows_clean),
-        "uptime24h": sanitize_uptime24h_for_guest(snap.get("uptime24h")),
+        "uptime24h": sanitize_uptime24h_for_guest(snap.get("uptime24h"), &valid_models),
         "series24h": series_clean,
         "recentEvents": [],
         "shrinkRecords": [],
@@ -420,7 +439,7 @@ pub fn empty_guest_snapshot(service: &str, server_time_cst: &str) -> Value {
         "concurrency": {},
         "windows": {},
         "uptime24h": { "startMin": 0, "gen": [], "routes": {}, "models": {} },
-        "series24h": { "startMin": 0, "len": 0, "rate": [], "latGen": [], "latMax": [], "byGroup": {} },
+        "series24h": { "startMin": 0, "len": 0, "rate": [], "latGen": [], "byGroup": {} },
         "recentEvents": [],
         "shrinkRecords": [],
     })
@@ -473,6 +492,14 @@ mod tests {
             ],
             "routeCatalog": [],
             "windows": {
+                "m5": {
+                    "gen": { "total": 5, "ok2xx": 5, "validTotal": 5, "validSuccessPct": 100.0, "avgLatencySec": 12.0, "maxLatencySec": 20.0 },
+                    "routes": {}
+                },
+                "today": {
+                    "gen": { "total": 24, "ok2xx": 23, "validTotal": 24, "validSuccessPct": 95.83, "avgLatencySec": 22.3, "maxLatencySec": 58.7 },
+                    "routes": {}
+                },
                 "h1": {
                     "gen": { "total": 24, "ok2xx": 23, "validTotal": 24, "validSuccessPct": 95.83, "avgLatencySec": 22.3, "maxLatencySec": 58.7 },
                     "routes": {
@@ -480,6 +507,20 @@ mod tests {
                             "total": 24, "ok2xx": 23, "validTotal": 24, "validSuccessPct": 95.83, "avgLatencySec": 22.3, "maxLatencySec": 58.7,
                             "models": [
                                 { "model": "z-model", "total": 200, "ok2xx": 199, "validTotal": 200, "validSuccessPct": 99.5, "avgLatencySec": 5.4, "maxLatencySec": 9.8 },
+                                { "model": "phantom-400", "total": 7, "ok2xx": 0, "validTotal": 0, "s400": 7, "s451": 0, "validSuccessPct": 100.0, "avgLatencySec": 0.0, "maxLatencySec": 0.0 },
+                                { "model": "a-model", "total": 10, "ok2xx": 8, "validTotal": 10, "validSuccessPct": 80.0, "avgLatencySec": 3.2, "maxLatencySec": 6.1 }
+                            ]
+                        }
+                    }
+                },
+                "h24": {
+                    "gen": { "total": 24, "ok2xx": 23, "validTotal": 24, "validSuccessPct": 95.83, "avgLatencySec": 22.3, "maxLatencySec": 58.7 },
+                    "routes": {
+                        "grp_1": {
+                            "total": 24, "ok2xx": 23, "validTotal": 24, "validSuccessPct": 95.83, "avgLatencySec": 22.3, "maxLatencySec": 58.7,
+                            "models": [
+                                { "model": "z-model", "total": 200, "ok2xx": 199, "validTotal": 200, "validSuccessPct": 99.5, "avgLatencySec": 5.4, "maxLatencySec": 9.8 },
+                                { "model": "phantom-400", "total": 7, "ok2xx": 0, "validTotal": 0, "s400": 7, "s451": 0, "validSuccessPct": 100.0, "avgLatencySec": 0.0, "maxLatencySec": 0.0 },
                                 { "model": "a-model", "total": 10, "ok2xx": 8, "validTotal": 10, "validSuccessPct": 80.0, "avgLatencySec": 3.2, "maxLatencySec": 6.1 }
                             ]
                         }
@@ -490,7 +531,7 @@ mod tests {
                 "startMin": 1000,
                 "gen": [99.94, 99.6, 100.0, -1],
                 "routes": { "grp_1": [95.83, 100.0] },
-                "models": { "grp_1": { "a-model": [99.92, 97.4] } }
+                "models": { "grp_1": { "a-model": [99.92, 97.4], "phantom-400": [-1, -1] } }
             },
             "series24h": {
                 "startMin": 1000,
@@ -511,24 +552,35 @@ mod tests {
         assert_eq!(sites[0]["id"], "api");
         // Version stripped
         assert_eq!(out["version"], "");
-        // Quantized window pct + alphabetical model sort + small-N -> 100.0
+        // Short-window m5 & today stripped; only h1 & h24 exposed
+        assert!(out["windows"].get("m5").is_none());
+        assert!(out["windows"].get("today").is_none());
+        assert!(out["windows"].get("h1").is_some());
+        assert!(out["windows"].get("h24").is_some());
+        // Quantized window pct + alphabetical model sort + small-N -> 100.0 + peak latency stripped + phantom 400-only model filtered out
         assert_eq!(out["windows"]["h1"]["gen"]["validSuccessPct"], 95.0);
         assert_eq!(out["windows"]["h1"]["gen"]["avgLatencySec"], 22.0);
+        assert!(out["windows"]["h1"]["gen"].get("maxLatencySec").is_none());
         let models = out["windows"]["h1"]["routes"]["grp_1"]["models"].as_array().unwrap();
+        assert_eq!(models.len(), 2);
         assert_eq!(models[0]["model"], "a-model");
         assert_eq!(models[0]["validSuccessPct"], 100.0);
         assert_eq!(models[1]["model"], "z-model");
         assert_eq!(models[1]["validSuccessPct"], 99.0);
-        // Uptime quantized
+        // Uptime quantized & phantom model removed
         assert_eq!(out["uptime24h"]["gen"], json!([99.9, 99.0, 100.0, -1]));
         assert_eq!(out["uptime24h"]["routes"]["grp_1"], json!([95.0, 100.0]));
-        // Series coarsened to hourly blocks (all 60 mins in hour 0 identical = 99.9; hour 1 small-N = 100.0)
+        assert!(out["uptime24h"]["models"]["grp_1"].get("phantom-400").is_none());
+        assert!(out["uptime24h"]["models"]["grp_1"].get("a-model").is_some());
+        // Series coarsened to 15-minute quantized windows & peak latency stripped
         let sr = out["series24h"]["rate"].as_array().unwrap();
         assert_eq!(sr[0], json!(99.9));
-        assert_eq!(sr[59], json!(99.9));
+        assert_eq!(sr[14], json!(99.9));
+        assert_eq!(sr[15], json!(-1.0));
         assert_eq!(sr[60], json!(100.0));
-        assert_eq!(sr[119], json!(100.0));
+        assert_eq!(sr[74], json!(100.0));
         assert!(out["series24h"].get("ok").is_none());
         assert!(out["series24h"].get("err").is_none());
+        assert!(out["series24h"].get("latMax").is_none());
     }
 }

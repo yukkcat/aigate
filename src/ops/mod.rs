@@ -1,9 +1,12 @@
+pub mod alerts;
 pub mod errors;
+pub mod fault_classifier;
 pub mod feishu;
 pub mod guest;
 pub mod http;
 pub mod newapi;
 pub mod poller;
+pub mod sub2api;
 pub mod ui;
 pub mod updater;
 
@@ -542,6 +545,27 @@ impl OpsState {
         "all".into()
     }
 
+    pub fn normalize_pool_site(&self, raw: &str) -> String {
+        let s = raw.trim();
+        if s.eq_ignore_ascii_case("shared") || s.eq_ignore_ascii_case("all") {
+            return "shared".into();
+        }
+        for ms in self.cfg.active_monitor_sites() {
+            if ms.id.eq_ignore_ascii_case(s) {
+                return ms.id;
+            }
+        }
+        if s.eq_ignore_ascii_case("dedicated") || s.eq_ignore_ascii_case("api") {
+            return s.to_ascii_lowercase();
+        }
+        self.cfg
+            .active_monitor_sites()
+            .into_iter()
+            .next()
+            .map(|ms| ms.id)
+            .unwrap_or_else(|| "shared".into())
+    }
+
     pub fn begin_request(self: &Arc<Self>, site: &str, route_id: &str) -> RequestTracker {
         self.begin_request_with_group(site, route_id, None)
     }
@@ -854,7 +878,8 @@ impl OpsState {
             }
         }
         let g_disp = self.friendly_group_display(sk, group);
-        self.push_event(
+        self.push_event_for_site(
+            sk,
             "fallback_cap_skipped",
             &format!("兜底并发达上限跳过 ({}/{}) | {} | 模型 {}", active, limit, g_disp, model),
         );
@@ -911,7 +936,8 @@ impl OpsState {
             self.record_recent_group_error_at(now_unix_ms(), sk, bare_grp, model, 0, reason);
         }
         if rescued {
-            self.push_event(
+            self.push_event_for_site(
+                sk,
                 "fallback_rescued",
                 &format!(
                     "兜底成功救回 `{}` ({}) | {} | {:.1}s",
@@ -927,7 +953,8 @@ impl OpsState {
             } else {
                 format!("主渠道 {}", reason.trim())
             };
-            self.push_event(
+            self.push_event_for_site(
+                sk,
                 "fallback_safety",
                 &format!(
                     "兜底触发内容拦截 `{}` ({}) | {} -> 备池 HTTP 451 | {:.1}s",
@@ -943,7 +970,8 @@ impl OpsState {
             } else {
                 format!("主渠道 {} -> 备池 {}", reason, fb_outcome.trim())
             };
-            self.push_event(
+            self.push_event_for_site(
+                sk,
                 "fallback_failed",
                 &format!("兜底未能救回 `{}` ({}) | {} | {:.1}s", model, g_disp, fb_note, (dur_ms as f64) / 1000.0),
             );
@@ -1050,13 +1078,26 @@ impl OpsState {
     }
 
     pub fn push_event(&self, kind: &str, summary: &str) {
+        self.push_event_for_site("all", kind, summary);
+    }
+
+    pub fn push_event_for_site(&self, site: &str, kind: &str, summary: &str) {
+        let norm_site = {
+            let s = site.trim().to_ascii_lowercase();
+            if s.is_empty() || s == "all" {
+                String::new()
+            } else {
+                s
+            }
+        };
         let mut evs = self.events.lock();
         evs.push_front(OpsEvent {
             time: format_cst_time(now_unix_ms()),
             kind: kind.to_string(),
+            site: norm_site,
             summary: self.cfg.scrubber.scrub(summary, None),
         });
-        while evs.len() > 60 {
+        while evs.len() > 200 {
             evs.pop_back();
         }
         drop(evs);
@@ -1875,19 +1916,7 @@ impl OpsState {
 
         let is_internal_or_legacy = |x: &str| -> bool {
             internal_route_keys.iter().any(|rk| rk == x)
-                || matches!(
-                    x,
-                    "ded_banana"
-                        | "ded_ent_banana"
-                        | "ded_ent_pro"
-                        | "ded_b64_pro"
-                        | "ded_b64_flash"
-                        | "ded_special"
-                        | "api_banana"
-                        | "api_draw"
-                        | "default"
-                        | "auto"
-                )
+                || matches!(x, "default" | "auto")
         };
 
         let configured_sites = self.cfg.active_monitor_sites();
@@ -3269,12 +3298,8 @@ impl OpsState {
                 if name.is_empty() {
                     return Err("请填写号池名称".into());
                 }
-                let site_raw = payload.get("site").and_then(|v| v.as_str()).unwrap_or("api");
-                let site = if matches!(site_raw, "dedicated" | "api" | "shared") {
-                    site_raw.to_string()
-                } else {
-                    "api".to_string()
-                };
+                let site_raw = payload.get("site").and_then(|v| v.as_str()).unwrap_or("shared");
+                let site = self.normalize_pool_site(site_raw);
                 let provider = match payload.get("provider").and_then(|v| v.as_str()) {
                     Some("relay-only") => "relay-only".to_string(),
                     Some("new-api") => "new-api".to_string(),
@@ -3355,8 +3380,9 @@ impl OpsState {
                         cur.name = n.to_string();
                     }
                     if let Some(s) = payload.get("site").and_then(|v| v.as_str()) {
-                        if matches!(s, "dedicated" | "api" | "shared") {
-                            cur.site = s.to_string();
+                        let clean = s.trim();
+                        if !clean.is_empty() {
+                            cur.site = self.normalize_pool_site(clean);
                         }
                     }
                     if let Some(pr) = payload.get("provider").and_then(|v| v.as_str()) {
@@ -4574,7 +4600,14 @@ impl OpsState {
         let account_pools = self.build_account_pools_payload(sk);
         let site_pool_sum = &account_pools["siteSummary"];
         let online_pools = site_pool_sum.get("onlinePools").and_then(|v| v.as_u64()).unwrap_or(0);
-        let recent_events: Vec<OpsEvent> = self.events.lock().iter().take(60).cloned().collect();
+        let recent_events: Vec<OpsEvent> = self
+            .events
+            .lock()
+            .iter()
+            .filter(|ev| sk == "all" || ev.site.is_empty() || ev.site == "all" || ev.site == sk)
+            .take(60)
+            .cloned()
+            .collect();
         let filtered_shrinks: Vec<ShrinkRecord> = self
             .shrinks
             .lock()
@@ -5187,7 +5220,7 @@ impl OpsState {
                     };
                     self.invalidate_snapshot_caches();
                     if !was_online {
-                        self.push_event("ops_control", &format!("{} 原版 New-API 分组日志监控已接入", site_cfg.name));
+                        self.push_event_for_site(&site_cfg.id, "ops_control", &format!("{} 原版 New-API 分组日志监控已接入", site_cfg.name));
                     }
                 }
                 Err(err_msg) => {
@@ -5232,415 +5265,6 @@ impl OpsState {
         }
     }
 
-    pub fn spawn_upstream_ops_fault_alert(
-        self: &Arc<Self>,
-        site: &str,
-        scope_label: &str,
-        model: &str,
-        status: u16,
-        fault: crate::config::UpstreamOpsFault,
-        raw_snippet: &str,
-    ) {
-        let ops = self.clone();
-        let site_s = site.to_string();
-        let scope_s = scope_label.to_string();
-        let model_s = model.to_string();
-        let snippet_s = raw_snippet.chars().take(280).collect::<String>();
-        tokio::spawn(async move {
-            ops.notify_upstream_ops_fault_async(&site_s, &scope_s, &model_s, status, fault, &snippet_s)
-                .await;
-        });
-    }
-
-    pub async fn notify_upstream_ops_fault_async(
-        &self,
-        site: &str,
-        scope_label: &str,
-        model: &str,
-        status: u16,
-        fault: crate::config::UpstreamOpsFault,
-        raw_snippet: &str,
-    ) {
-        let now_ms = now_unix_ms();
-        let ctrl = self.cfg.controls.read().clone();
-        let policy = ctrl.alert_policy.normalized();
-        let clean_model = if model.trim().is_empty() { "unknown" } else { model.trim() };
-        let clean_scope = if scope_label.trim().is_empty() { "未命名渠道" } else { scope_label.trim() };
-        // Aggregate per (site, scope, fault.code) so multiple models on one channel don't fan out separate alerts
-        let inc_key = format!("upfault:{}:{}:{}", site, clean_scope, fault.code);
-
-        // Require configured burst hits within a 5-minute window before raising an incident
-        let hit_count = {
-            let mut hits_map = self.fault_hits.lock();
-            if hits_map.len() > 256 {
-                hits_map.retain(|_, q| q.back().map_or(false, |&ts| now_ms - ts <= 5 * 60_000));
-            }
-            let q = hits_map.entry(inc_key.clone()).or_default();
-            while let Some(&front) = q.front() {
-                if now_ms - front > 5 * 60_000 {
-                    q.pop_front();
-                } else {
-                    break;
-                }
-            }
-            q.push_back(now_ms);
-            q.len()
-        };
-        if hit_count < policy.fault_hit_threshold as usize {
-            return;
-        }
-
-        let cooldown_ms = (policy.fault_cooldown_min as i64).saturating_mul(60_000);
-        let should_send = {
-            let mut g = self.incidents.lock();
-            if g.get(&inc_key).map_or(false, |r| now_ms - r.last_alert_ms < cooldown_ms) {
-                false
-            } else {
-                let started = g.get(&inc_key).map_or(now_ms, |r| r.started_at_ms);
-                g.insert(inc_key, IncidentRecord { started_at_ms: started, last_alert_ms: now_ms, active: true });
-                true
-            }
-        };
-        if !should_send {
-            return;
-        }
-
-        let site_label = self.resolve_site_label(site);
-        let summary_excerpt: String = raw_snippet
-            .replace('\n', " ")
-            .replace('\r', " ")
-            .trim()
-            .chars()
-            .take(220)
-            .collect();
-        self.push_event(
-            "route_error",
-            &format!(
-                "[上游账务/渠道告警] {} / {} (`{}`) | {} (HTTP {}, 5分命中 {} 次)",
-                site_label, clean_scope, clean_model, fault.label, status, hit_count
-            ),
-        );
-
-        if !ctrl.alerts_enabled
-            || !policy.notify_upstream_fault
-            || now_ms < ctrl.alerts_muted_until_ms
-            || !self.feishu.is_configured()
-        {
-            return;
-        }
-
-        let kpis = [
-            ("站点 / 路由", format!("{} / {}", site_label, clean_scope)),
-            ("最近影响模型", clean_model.to_string()),
-            ("故障分类", fault.label.to_string()),
-            ("状态码 / 5分命中", format!("HTTP {} / {} 次", status, hit_count)),
-        ];
-        let sections = [(
-            "原始报错摘要与处理建议（对外已自动收敛脱敏为 503）",
-            vec![
-                format!("摘要：`{}`", summary_excerpt),
-                format!("建议：{}", fault.advice),
-            ],
-        )];
-        let card = self.feishu.build_digest_card(
-            "red",
-            &format!("上游异常预警 | {} / {}", site_label, clean_scope),
-            fault.label,
-            "red",
-            &kpis,
-            &sections,
-            &format!(
-                "告警时间：{} CST（同渠道同原因 {} 分钟内免重复推送）",
-                format_cst_time(now_ms),
-                policy.fault_cooldown_min
-            ),
-            &self.dashboard_url(),
-        );
-        let _ = self.feishu.send_card(card).await;
-    }
-
-    pub async fn patrol_alerts(&self) {
-        if !self.feishu.is_configured() {
-            return;
-        }
-        let now_ms = now_unix_ms();
-        let policy = {
-            let ctrl = self.cfg.controls.read();
-            if !ctrl.alerts_enabled || ctrl.alerts_muted_until_ms > now_ms {
-                return;
-            }
-            ctrl.alert_policy.normalized()
-        };
-
-        // Prune inactive cooldown tombstones older than 24 hours to bound memory
-        self.incidents
-            .lock()
-            .retain(|_, rec| rec.active || (now_ms - rec.last_alert_ms < 86_400_000));
-
-        // 1. Account pool patrol (with consecutive failure streak debounce; skips passive commercial balance relays)
-        let pool_cooldown_ms = (policy.pool_cooldown_min as i64).saturating_mul(60_000);
-        let entries = self.pools_cfg.read().clone();
-        let snaps = self.pool_snaps.read().clone();
-        for cfg in &entries {
-            if !cfg.enabled || cfg.is_relay_upstream() {
-                continue;
-            }
-            let Some(snap) = snaps.get(&cfg.id) else { continue };
-            let inc_key = format!("pool:{}", cfg.id);
-            let is_offline = !snap.connected && !snap.last_error.is_empty();
-            let is_depleted = snap.connected
-                && snap.accounts.total >= 100
-                && snap.accounts.active < 50
-                && snap.accounts.remaining_quota < 500;
-            let site_label = self.resolve_site_label(&cfg.site);
-
-            if is_offline || is_depleted {
-                let streak = {
-                    let mut st = self.patrol_streaks.lock();
-                    let c = st.entry(inc_key.clone()).or_insert(0);
-                    *c = c.saturating_add(1);
-                    *c
-                };
-                if streak < policy.pool_fail_streak || !policy.notify_pool_health {
-                    continue;
-                }
-                let should_send = {
-                    let g = self.incidents.lock();
-                    g.get(&inc_key).map_or(true, |r| now_ms - r.last_alert_ms >= pool_cooldown_ms)
-                };
-                if should_send {
-                    let reason = if is_offline { "节点连接离线" } else { "可用账号与余量告急" };
-                    let kpis = [
-                        ("连接状态", if snap.connected { "在线".into() } else { "离线".into() }),
-                        ("正常 / 总号", format!("{} / {}", snap.accounts.active, snap.accounts.total)),
-                        ("限流 / 异常", format!("{} / {}", snap.accounts.limited, snap.accounts.abnormal + snap.accounts.disabled)),
-                        ("余量 / 槽位", format!("{} / {}:{}", snap.accounts.remaining_quota, snap.concurrency.inflight, snap.concurrency.slot_limit)),
-                    ];
-                    let detail = if is_offline {
-                        format!(
-                            "探测端点 `{}` 连续 {} 次连接异常（{}），请检查节点服务状态",
-                            snap.origin_display, streak, snap.last_error
-                        )
-                    } else {
-                        format!("端点 `{}` 当前可用账号 **{}**，剩余余量 **{}** 次", snap.origin_display, snap.accounts.active, snap.accounts.remaining_quota)
-                    };
-                    let sections = [("异常诊断详情", vec![detail])];
-                    let card = self.feishu.build_digest_card(
-                        "red",
-                        &format!("节点告警 | {} / {}", site_label, cfg.name),
-                        reason,
-                        "red",
-                        &kpis,
-                        &sections,
-                        &format!(
-                            "告警时间：{} CST（同节点 {} 分钟内免重复推送）",
-                            format_cst_time(now_ms),
-                            policy.pool_cooldown_min
-                        ),
-                        &self.dashboard_url(),
-                    );
-                    let _ = self.feishu.send_card(card).await;
-                    self.push_event("route_error", &format!("[号池告警] {} / {} {}", site_label, cfg.name, reason));
-                    let mut g = self.incidents.lock();
-                    let started = g
-                        .get(&inc_key)
-                        .filter(|r| r.active)
-                        .map_or(now_ms, |r| r.started_at_ms);
-                    g.insert(
-                        inc_key,
-                        IncidentRecord {
-                            started_at_ms: started,
-                            last_alert_ms: now_ms,
-                            active: true,
-                        },
-                    );
-                }
-            } else if snap.connected {
-                self.patrol_streaks.lock().remove(&inc_key);
-                let recovered_prev = {
-                    let mut g = self.incidents.lock();
-                    if let Some(rec) = g.get_mut(&inc_key) {
-                        if rec.active {
-                            rec.active = false;
-                            Some(rec.clone())
-                        } else {
-                            None
-                        }
-                    } else {
-                        None
-                    }
-                };
-                if let Some(prev) = recovered_prev {
-                    self.push_event("feishu_recovery", &format!("[号池恢复] {} / {} 已恢复正常", site_label, cfg.name));
-                    if policy.notify_pool_health && policy.notify_recovery {
-                        let dur_min = ((now_ms - prev.started_at_ms) / 60_000).max(1);
-                        let kpis = [
-                            ("持续时长", format!("约 {} 分钟", dur_min)),
-                            ("正常可用", format!("{} 个", snap.accounts.active)),
-                            ("剩余总余量", format!("{} 次", snap.accounts.remaining_quota)),
-                            ("实时槽位", format!("{} / {}", snap.concurrency.inflight, snap.concurrency.slot_limit)),
-                        ];
-                        let card = self.feishu.build_digest_card(
-                            "green",
-                            &format!("节点已恢复 | {} / {}", site_label, cfg.name),
-                            "恢复正常",
-                            "green",
-                            &kpis,
-                            &[],
-                            &format!("恢复时间：{} CST", format_cst_time(now_ms)),
-                            &self.dashboard_url(),
-                        );
-                        let _ = self.feishu.send_card(card).await;
-                    }
-                }
-            }
-        }
-
-        // 2. Site group 5-minute success-rate patrol across all active configured sites
-        let group_cooldown_ms = (policy.group_cooldown_min as i64).saturating_mul(60_000);
-        for ms in self.cfg.active_monitor_sites() {
-            if !ms.enabled {
-                continue;
-            }
-            let sk = ms.id.as_str();
-            let site_label = if ms.name.trim().is_empty() { sk } else { ms.name.trim() };
-            let snap = self.build_snapshot(sk, 5);
-            let Some(catalog) = snap.get("routeCatalog").and_then(|v| v.as_array()) else { continue };
-            for def in catalog {
-                let rid = def.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let label = def.get("label").and_then(|v| v.as_str()).unwrap_or(rid);
-                let Some(rs) = snap.pointer(&format!("/windows/m5/routes/{}", rid)) else { continue };
-                let valid_total = rs.get("validTotal").and_then(|v| v.as_u64()).unwrap_or(0);
-                let valid_pct = rs.get("validSuccessPct").and_then(|v| v.as_f64()).unwrap_or(100.0);
-                let err_cnt = rs.get("errCount").and_then(|v| v.as_u64()).unwrap_or(0);
-                let total = rs.get("total").and_then(|v| v.as_u64()).unwrap_or(0);
-                let ok2xx = rs.get("ok2xx").and_then(|v| v.as_u64()).unwrap_or(0);
-                let s400 = rs.get("s400").and_then(|v| v.as_u64()).unwrap_or(0);
-                let s451 = rs.get("s451").and_then(|v| v.as_u64()).unwrap_or(0);
-                let s429 = rs.get("s429").and_then(|v| v.as_u64()).unwrap_or(0);
-                let s5xx = rs.get("s5xx").and_then(|v| v.as_u64()).unwrap_or(0);
-                let avg_sec_v = rs.get("avgLatencySec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let max_sec_v = rs.get("maxLatencySec").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                let act = snap.pointer(&format!("/concurrency/byRoute/{}", rid)).and_then(|v| v.as_u64()).unwrap_or(0);
-
-                let inc_key = format!("{}:{}", sk, rid);
-                let unhealthy = valid_total >= policy.group_min_samples && valid_pct < policy.group_fail_rate_pct;
-                if unhealthy {
-                    let streak = {
-                        let mut st = self.patrol_streaks.lock();
-                        let c = st.entry(inc_key.clone()).or_insert(0);
-                        *c = c.saturating_add(1);
-                        *c
-                    };
-                    if streak < policy.group_consecutive_checks || !policy.notify_group_health {
-                        continue;
-                    }
-                    let should_send = {
-                        let g = self.incidents.lock();
-                        g.get(&inc_key).map_or(true, |r| now_ms - r.last_alert_ms >= group_cooldown_ms)
-                    };
-                    if should_send {
-                        let tpl = if valid_pct < 60.0 { "red" } else { "orange" };
-                        let kpis = [
-                            ("实时并发", format!("{} 在途", act)),
-                            ("近5分实收成功率", format!("{:.1}%", valid_pct)),
-                            ("总单 / 有效报错", format!("{} / {}", total, err_cnt)),
-                            ("均耗 / 峰值", format!("{:.1}s / {:.1}s", avg_sec_v, max_sec_v)),
-                        ];
-                        let mut sections = vec![(
-                            "近 5 分钟状态码分布",
-                            vec![format!(
-                                "2xx 成功 **{}** | 400 参数 **{}** | 451 违规 **{}** | 429 限流 **{}** | 5xx 报错 **{}**",
-                                ok2xx, s400, s451, s429, s5xx
-                            )],
-                        )];
-                        let top_errs = self.top_recent_group_errors(sk, &[rid, label], 5 * 60_000, 3);
-                        let top_cause_brief = top_errs.first().cloned().unwrap_or_default();
-                        if !top_errs.is_empty() {
-                            sections.push(("近 5 分钟主要上游报错原因（Top 3）", top_errs));
-                        }
-                        let card = self.feishu.build_digest_card(
-                            tpl,
-                            &format!("分组告警 | {} / {}", site_label, label),
-                            &format!("实收成功率 {:.1}%", valid_pct),
-                            tpl,
-                            &kpis,
-                            &sections,
-                            &format!(
-                                "告警时间：{} CST | 同分组 {} 分钟内免重复推送（400/451 不计入失败）",
-                                format_cst_time(now_ms),
-                                policy.group_cooldown_min
-                            ),
-                            &self.dashboard_url(),
-                        );
-                        let _ = self.feishu.send_card(card).await;
-                        let ev_msg = if top_cause_brief.is_empty() {
-                            format!("[飞书告警] {} / {} 近5分实收成功率 {:.1}%", site_label, label, valid_pct)
-                        } else {
-                            format!("[飞书告警] {} / {} 近5分实收成功率 {:.1}% | {}", site_label, label, valid_pct, top_cause_brief)
-                        };
-                        self.push_event("route_error", &ev_msg);
-                        let mut g = self.incidents.lock();
-                        let started = g
-                            .get(&inc_key)
-                            .filter(|r| r.active)
-                            .map_or(now_ms, |r| r.started_at_ms);
-                        g.insert(
-                            inc_key,
-                            IncidentRecord {
-                                started_at_ms: started,
-                                last_alert_ms: now_ms,
-                                active: true,
-                            },
-                        );
-                    }
-                } else {
-                    self.patrol_streaks.lock().remove(&inc_key);
-                    let recovered_prev = {
-                        let mut g = self.incidents.lock();
-                        if let Some(rec) = g.get_mut(&inc_key) {
-                            if rec.active
-                                && ((valid_total >= 4 && valid_pct >= 93.0)
-                                    || (err_cnt == 0 && now_ms - rec.last_alert_ms >= 3 * 60_000))
-                            {
-                                rec.active = false;
-                                Some(rec.clone())
-                            } else {
-                                None
-                            }
-                        } else {
-                            None
-                        }
-                    };
-                    if let Some(prev) = recovered_prev {
-                        {
-                            self.push_event("feishu_recovery", &format!("[已恢复] {} / {} 恢复平稳", site_label, label));
-                            if policy.notify_group_health && policy.notify_recovery {
-                                let dur_min = ((now_ms - prev.started_at_ms) / 60_000).max(1);
-                                let kpis = [
-                                    ("持续时长", format!("约 {} 分钟", dur_min)),
-                                    ("当前成功率", format!("{:.1}%", valid_pct)),
-                                    ("近5分成功", format!("{} 单", ok2xx)),
-                                    ("当前均耗", if avg_sec_v > 0.0 { format!("{:.1}s", avg_sec_v) } else { "-".into() }),
-                                ];
-                                let card = self.feishu.build_digest_card(
-                                    "green",
-                                    &format!("分组已恢复 | {} / {}", site_label, label),
-                                    "恢复正常",
-                                    "green",
-                                    &kpis,
-                                    &[],
-                                    &format!("恢复时间：{} CST", format_cst_time(now_ms)),
-                                    &self.dashboard_url(),
-                                );
-                                let _ = self.feishu.send_card(card).await;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
 }
 
 fn parse_model_map(val: Option<&Value>) -> HashMap<String, String> {
@@ -6817,15 +6441,15 @@ mod tests {
         let now = now_unix_ms();
 
         // 400 and 451 must be ignored
-        ops.record_recent_group_error_at(now, "dedicated", "香蕉分组", "image-alias-3", 400, "bad param");
-        ops.record_recent_group_error_at(now, "dedicated", "香蕉分组", "image-alias-3", 451, "safety block");
+        ops.record_recent_group_error_at(now, "dedicated", "image-group", "image-alias-3", 400, "bad param");
+        ops.record_recent_group_error_at(now, "dedicated", "image-group", "image-alias-3", 451, "safety block");
 
         // 3x identical 429 with different request ids -> collapses into [x3]
         for rid in ["req1", "req2", "req3"] {
             ops.record_recent_group_error_at(
                 now,
                 "dedicated",
-                "香蕉分组",
+                "image-group",
                 "gemini-image-alias-3",
                 429,
                 &format!(r#"status_code=429, {{"error":{{"message":"Resource has been exhausted (request id: {})"}}}}"#, rid),
@@ -6835,13 +6459,13 @@ mod tests {
         ops.record_recent_group_error_at(
             now,
             "dedicated",
-            "香蕉分组",
+            "image-group",
             "gemini-3.1-flash-image-preview",
             502,
             "bad gateway",
         );
 
-        let top = ops.top_recent_group_errors("dedicated", &["grp_x", "香蕉分组"], 5 * 60_000, 3);
+        let top = ops.top_recent_group_errors("dedicated", &["grp_x", "image-group"], 5 * 60_000, 3);
         assert_eq!(top.len(), 2);
         assert!(top[0].contains("[x3]"), "top error should aggregate x3, got: {}", top[0]);
         assert!(top[0].contains("HTTP 429: Resource has been exhausted"));
@@ -7114,5 +6738,57 @@ mod tests {
         assert!(!sc_http.contains("; Secure"));
 
         server.abort();
+    }
+
+    #[tokio::test]
+    async fn recent_events_are_strictly_filtered_per_site() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        ops.push_event_for_site("dedicated", "fallback_safety", "ded-only-event");
+        ops.push_event_for_site("api", "fallback_rescued", "api-only-event");
+        ops.push_event("ops_control", "global-policy-event");
+
+        let api_snap = ops.build_snapshot("api", 60);
+        let api_evs = api_snap["recentEvents"].to_string();
+        assert!(api_evs.contains("api-only-event"));
+        assert!(api_evs.contains("global-policy-event"));
+        assert!(!api_evs.contains("ded-only-event"), "dedicated events must not bleed into api view");
+
+        let ded_snap = ops.build_snapshot("dedicated", 60);
+        let ded_evs = ded_snap["recentEvents"].to_string();
+        assert!(ded_evs.contains("ded-only-event"));
+        assert!(ded_evs.contains("global-policy-event"));
+        assert!(!ded_evs.contains("api-only-event"), "api events must not bleed into dedicated view");
+
+        let all_snap = ops.build_snapshot("all", 60);
+        let all_evs = all_snap["recentEvents"].to_string();
+        assert!(all_evs.contains("ded-only-event"));
+        assert!(all_evs.contains("api-only-event"));
+        assert!(all_evs.contains("global-policy-event"));
+    }
+
+    #[tokio::test]
+    async fn normalize_pool_site_accepts_dynamic_custom_monitor_sites() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        let mut ov = ops.cfg.load_web_overrides();
+        ov.monitor_sites = Some(vec![crate::config::MonitorSiteEntry {
+            id: "prod-us".into(),
+            name: "Prod US".into(),
+            provider: "new-api".into(),
+            origin: "https://example.invalid".into(),
+            user_id: "1".into(),
+            access_token: String::new(),
+            ops_key: String::new(),
+            enabled: true,
+            enabled_groups: Vec::new(),
+            hidden_groups: Vec::new(),
+        }]);
+        ops.cfg.apply_web_overrides_live(&ov);
+        assert_eq!(ops.normalize_pool_site("prod-us"), "prod-us");
+        assert_eq!(ops.normalize_pool_site("PROD-US"), "prod-us");
+        assert_eq!(ops.normalize_pool_site("shared"), "shared");
+        assert_eq!(ops.normalize_pool_site("all"), "shared");
+        assert_eq!(ops.normalize_pool_site("unknown-site"), "prod-us");
     }
 }
