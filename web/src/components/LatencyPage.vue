@@ -70,17 +70,6 @@ const latCtx = computed(() => {
   return { title: t("latency.multiTitle"), focusGid: null, allowFullPeak: false, specs };
 });
 
-const peakBadge = computed(() => {
-  const slice = getActiveSeriesSlice();
-  const fg = latCtx.value.focusGid;
-  let mx = 0;
-  for (let i = 0; i < slice.length; i++) {
-    const v = fg ? (slice[i]["g_max_" + fg] || 0) : (slice[i].latMax || 0);
-    if (v > mx) mx = v;
-  }
-  return `${t("latency.peak")} ${mx > 0 ? (store.isGuest ? Math.round(mx) : mx.toFixed(1)) + "s" : "—"}`;
-});
-
 function ensureChart() {
   if (detailChartEl.value && !detailChart) {
     detailChart = createEChart(detailChartEl.value);
@@ -179,7 +168,6 @@ onBeforeUnmount(() => {
       <div class="st-panel-head">
         <div class="st-panel-title">
           <span>{{ latCtx.title }}</span>
-          <span v-if="!store.isGuest" class="ka-badge mono">{{ peakBadge }}</span>
         </div>
         <div class="st-legend">
           <button
@@ -205,7 +193,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
 
-      <div style="padding:8px 16px;border-bottom:1px solid var(--st-border);background:var(--st-table-head);display:flex;align-items:center;min-width:0">
+      <div class="lat-filter-bar">
         <div class="ka-filter-wrap">
           <div
             ref="latFilterStripEl"
@@ -247,11 +235,11 @@ onBeforeUnmount(() => {
         v-for="(def, idx) in allCatalog"
         :key="def.id"
         class="bench-card"
-        :style="{ cursor: 'pointer', borderColor: store.latGroup === def.id ? 'var(--st-border-focus)' : '' }"
+        :class="{ 'is-selected': store.latGroup === def.id }"
         @click="store.latGroup = def.id"
       >
         <template v-for="bs in [benchStat(def)]" :key="def.id + '_bs'">
-          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+          <div class="bench-card-head">
             <span class="route-title-line">
               <span class="st-leg-dot" :style="{ background: groupCurveColor(idx) }"></span>
               <span class="route-name">{{ def.label }}</span>
@@ -260,10 +248,19 @@ onBeforeUnmount(() => {
               {{ bs.hasValid ? (store.isGuest && Math.abs(bs.r24.validSuccessPct - Math.round(bs.r24.validSuccessPct)) < 0.05 ? Math.round(bs.r24.validSuccessPct) : bs.r24.validSuccessPct.toFixed(1)) + "%" : t("common.idle") }}
             </span>
           </div>
-          <div class="m-route-grid mono" :style="{ gridTemplateColumns: store.isGuest ? 'repeat(2,minmax(0,1fr))' : 'repeat(3,minmax(0,1fr))' }">
-            <div><div class="m-kv-l">{{ store.isGuest ? t("zoom.h1Full") : t("zoom.m5") }}</div><div class="m-kv-v">{{ bs.rShort.avgLatencySec > 0 ? bs.rShort.avgLatencySec + "s" : "—" }}</div></div>
-            <div><div class="m-kv-l">{{ t("latency.h24Avg") }}</div><div class="m-kv-v">{{ bs.r24.avgLatencySec > 0 ? bs.r24.avgLatencySec + "s" : "—" }}</div></div>
-            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("latency.h24Ok") }}</div><div class="m-kv-v">{{ fmtNum(bs.r24.ok2xx || 0) }}</div></div>
+          <div class="bench-kv-tray mono" :class="{ 'is-2col': store.isGuest }">
+            <div class="bench-kv-cell">
+              <div class="bench-kv-v">{{ bs.rShort.avgLatencySec > 0 ? bs.rShort.avgLatencySec + "s" : "—" }}</div>
+              <div class="bench-kv-l">{{ store.isGuest ? t("zoom.h1Full") : t("zoom.m5") }}</div>
+            </div>
+            <div class="bench-kv-cell">
+              <div class="bench-kv-v">{{ bs.r24.avgLatencySec > 0 ? bs.r24.avgLatencySec + "s" : "—" }}</div>
+              <div class="bench-kv-l">{{ t("latency.h24Avg") }}</div>
+            </div>
+            <div v-if="!store.isGuest" class="bench-kv-cell">
+              <div class="bench-kv-v">{{ fmtNum(bs.r24.ok2xx || 0) }}</div>
+              <div class="bench-kv-l">{{ t("latency.h24Ok") }}</div>
+            </div>
           </div>
         </template>
       </div>

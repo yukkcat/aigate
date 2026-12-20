@@ -576,7 +576,6 @@ onBeforeUnmount(() => {
         <div class="ov-val-row">
           <div class="ov-val mono">
             {{ kpis.avgLatS > 0 ? kpis.avgLatS.toFixed(1) + "s" : "—" }}
-            <small v-if="kpis.maxLatS > 0">{{ t("common.peakFull", { v: kpis.maxLatS.toFixed(1) }) }}</small>
           </div>
         </div>
         <div class="ov-sub mono">
@@ -675,17 +674,24 @@ onBeforeUnmount(() => {
           </button>
         </div>
       </div>
-      <div class="dt-toolbar-right">
-        <button type="button" class="pill-toggle" :class="{ active: store.showModels }" @click="toggleAllModels">
-          <svg width="12.5" height="12.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
-          <span>{{ store.showModels ? t("overview.collapseModels") : t("overview.expandModels") }}</span>
+      <div class="dt-toolbar-right ov-toolbar-right">
+        <button
+          type="button"
+          class="pill-toggle ov-models-toggle"
+          :class="{ active: store.showModels }"
+          :title="store.showModels ? t('overview.collapseModels') : t('overview.expandModels')"
+          :aria-label="store.showModels ? t('overview.collapseModels') : t('overview.expandModels')"
+          @click="toggleAllModels"
+        >
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          <span class="ov-models-toggle-lbl">{{ store.showModels ? t("overview.collapseModels") : t("overview.expandModels") }}</span>
         </button>
         <SegmentedTabs v-model="store.routeWin" :options="winOptions" size="sm" />
       </div>
     </div>
 
     <!-- Group & Model Table -->
-    <div class="dt-container">
+    <div class="dt-container is-ov-table">
       <div class="dt-scroll desktop-table-wrap">
         <table class="dt-table" :class="{ 'is-guest-table': store.isGuest }">
           <thead>

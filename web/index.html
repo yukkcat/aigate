@@ -2,7 +2,10 @@
 <html lang="zh-CN" data-theme="dark">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#171719" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="robots" content="noindex, nofollow, noarchive, nosnippet" />
   <title>{{BRAND_TITLE}}</title>
   <link rel="icon" type="image/svg+xml" href="/ops/logo.svg?v=__AIGATE_VERSION__" />
@@ -26,6 +29,8 @@
       }
       document.documentElement.dataset.theme = theme;
       document.documentElement.style.colorScheme = theme;
+      var tc = document.querySelector('meta[name="theme-color"]');
+      if (tc) tc.setAttribute("content", theme === "light" ? "#ffffff" : "#171719");
       var savedLang = localStorage.getItem("aigate-locale");
       function _matchLang(tag) {
         if (!tag) return "";

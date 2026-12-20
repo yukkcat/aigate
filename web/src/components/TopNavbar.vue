@@ -149,6 +149,13 @@ function toggleSettingsPage() {
   openSettingsPage();
 }
 
+function selectPage(pageVal) {
+  if (store.page !== pageVal) {
+    store.page = pageVal;
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
+}
+
 async function logout() {
   try {
     await fetch("/ops/logout", { method: "POST" });
@@ -262,4 +269,16 @@ async function logout() {
       </div>
     </div>
   </header>
+
+  <!-- Mobile Bottom Navigation (Header-Unified Frosted Bar + Capsule SegmentedTabs, <= 820px) -->
+  <nav class="ios-tabbar" :class="{ 'is-guest-tabs': store.isGuest }" :aria-label="t('nav.mainAria')">
+    <div class="ios-tabbar-inner">
+      <SegmentedTabs
+        :modelValue="store.page"
+        :options="navOptions"
+        block
+        @update:modelValue="selectPage"
+      />
+    </div>
+  </nav>
 </template>

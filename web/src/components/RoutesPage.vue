@@ -721,9 +721,9 @@ function hasAnyErr(row) {
 <template>
   <section class="section-page">
     <!-- Unified Rock-Steady Top Toolbar (Zero Vertical Jump Across All 3 Sub-Tabs) -->
-    <div class="dt-toolbar">
+    <div class="dt-toolbar gw-toolbar" :class="{ 'is-rules-tab': subTab === 'rules' }">
       <div class="up-toolbar-left">
-        <SegmentedTabs v-model="subTab" :options="subTabOptions" size="sm" />
+        <SegmentedTabs v-model="subTab" class="gw-subtabs" :options="subTabOptions" size="sm" />
         <div v-if="subTab === 'channels' && mergedRoutes.length" class="up-filter-select">
           <CustomSelect v-model="routeFilter" :options="routeFilterOptions" :minWidth="164" />
         </div>
@@ -760,16 +760,40 @@ function hasAnyErr(row) {
           </button>
         </div>
 
-        <SegmentedTabs v-if="subTab !== 'rules'" v-model="winKey" :options="winOptions" size="xs" />
+        <SegmentedTabs v-if="subTab !== 'rules'" v-model="winKey" class="gw-win-tabs" :options="winOptions" size="xs" />
 
-        <button v-if="subTab === 'channels'" type="button" class="ka-btn sm primary" @click="openAddChannelDirect">
-          {{ t("settings.addChannel") }}
+        <button
+          v-if="subTab === 'channels'"
+          type="button"
+          class="ka-btn sm primary gw-add-btn"
+          :title="t('settings.addChannel')"
+          :aria-label="t('settings.addChannel')"
+          @click="openAddChannelDirect"
+        >
+          <svg class="gw-add-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span class="gw-add-label">{{ t("settings.addChannel") }}</span>
         </button>
-        <button v-else-if="subTab === 'nodes'" type="button" class="ka-btn sm primary" @click="openDirectAddPool">
-          {{ t("settings.addUpstreamBtn") }}
+        <button
+          v-else-if="subTab === 'nodes'"
+          type="button"
+          class="ka-btn sm primary gw-add-btn"
+          :title="t('settings.addUpstreamBtn')"
+          :aria-label="t('settings.addUpstreamBtn')"
+          @click="openDirectAddPool"
+        >
+          <svg class="gw-add-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span class="gw-add-label">{{ t("settings.addUpstreamBtn") }}</span>
         </button>
-        <button v-else type="button" class="ka-btn sm primary" @click="openRuleEditorModal(null, false)">
-          {{ t("settings.newRuleBtn") }}
+        <button
+          v-else
+          type="button"
+          class="ka-btn sm primary gw-add-btn"
+          :title="t('settings.newRuleBtn')"
+          :aria-label="t('settings.newRuleBtn')"
+          @click="openRuleEditorModal(null, false)"
+        >
+          <svg class="gw-add-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span class="gw-add-label">{{ t("settings.newRuleBtn") }}</span>
         </button>
       </div>
     </div>
@@ -829,59 +853,78 @@ function hasAnyErr(row) {
               </span>
             </div>
 
-            <!-- Zone 2: Core Topology Body -->
+            <!-- Zone 2: Core Topology Body (Vertical Hop Pipeline) -->
             <div class="gw-card-body">
-              <div class="up-route-topo mono" :title="channelChainSummary(item.rc) || item.ch?.primaryOriginDisplay || item.rc.primary_origin">
-                <span class="up-topo-chip">{{ item.ch?.primaryOriginDisplay || item.rc.primary_origin || t("common.unconfigured") }}</span>
+              <div
+                class="up-route-topo mono"
+                :class="{ 'has-hops': Boolean((item.ch && Array.isArray(item.ch.chainHealth) && item.ch.chainHealth.length) || channelChainSummary(item.rc)) }"
+                :title="channelChainSummary(item.rc) || item.ch?.primaryOriginDisplay || item.rc.primary_origin"
+              >
+                <span class="up-hop-item is-primary">
+                  <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
+                  <span class="up-hop-tier" aria-hidden="true">{{ t("pools.modeShortPrimary") }}</span>
+                  <span class="up-hop-label">{{ item.ch?.primaryOriginDisplay || item.rc.primary_origin || t("common.unconfigured") }}</span>
+                </span>
                 <template v-if="item.ch && Array.isArray(item.ch.chainHealth) && item.ch.chainHealth.length">
-                  <template v-for="st in item.ch.chainHealth" :key="st.tier">
-                    <span class="up-muted">-></span>
-                    <span
-                      class="up-topo-chip"
-                      :class="!routeEnableFallback(item) ? 'is-paused' : (!st.connected ? 'is-danger' : (st.lowAlert ? 'is-warn' : 'is-ok'))"
-                    >
-                      <span class="tag-dot"></span>#{{ st.tier }} {{ st.label }}
-                    </span>
-                  </template>
+                  <span
+                    v-for="st in item.ch.chainHealth"
+                    :key="st.tier"
+                    class="up-hop-item is-backup"
+                    :class="!routeEnableFallback(item) ? 'is-paused' : (!st.connected ? 'is-danger' : (st.lowAlert ? 'is-warn' : 'is-ok'))"
+                  >
+                    <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
+                    <span class="up-hop-tier" aria-hidden="true">#{{ st.tier }}</span>
+                    <span class="up-hop-label">{{ st.label }}</span>
+                  </span>
                 </template>
                 <template v-else-if="channelChainSummary(item.rc)">
-                  <span class="up-muted">-></span>
-                  <span class="up-foot-meta">{{ channelChainSummary(item.rc) }}</span>
+                  <span class="up-hop-item is-backup is-ok">
+                    <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
+                    <span class="up-hop-tier" aria-hidden="true">#1</span>
+                    <span class="up-hop-label">{{ channelChainSummary(item.rc) }}</span>
+                  </span>
                 </template>
               </div>
             </div>
 
-            <!-- Zone 3: Unified Single-Line Metrics Bar -->
-            <div class="rt-metrics-bar mono">
+            <!-- Zone 3: Unified Single-Line Metrics Bar (Desktop) / Symmetrical iOS KPI Grid (Mobile) -->
+            <div class="rt-metrics-bar mono" :class="{ 'has-kpi-grid': Boolean(item.ch && (item.ch.total || 0) > 0) }">
               <template v-if="item.ch && (item.ch.total || 0) > 0">
                 <span class="rt-metric-item">
-                  <strong :style="{ color: rateColor(routeEffectivePct(item.ch), (item.ch.deliveredValidTotal || 0) || (item.ch.primaryValidTotal || 0)) }">
+                  <strong class="rt-metric-val" :style="{ color: rateColor(routeEffectivePct(item.ch), (item.ch.deliveredValidTotal || 0) || (item.ch.primaryValidTotal || 0)) }">
                     {{ routeHasValidSamples(item.ch) ? `${routeEffectivePct(item.ch).toFixed(1)}%` : "—" }}
                   </strong>
-                  <span class="up-muted">{{ t("pools.deliveredShortLbl") }}</span>
+                  <span class="up-muted rt-metric-lbl">{{ t("pools.deliveredShortLbl") }}</span>
                 </span>
                 <span class="rt-metric-sep">/</span>
                 <span class="rt-metric-item">
-                  <strong>{{ fmtNum(item.ch.total) }}</strong>
-                  <span class="up-muted">{{ t("pools.callsShortLbl") }}</span>
+                  <strong class="rt-metric-val">{{ fmtNum(item.ch.total) }}</strong>
+                  <span class="up-muted rt-metric-lbl">{{ t("pools.callsShortLbl") }}</span>
                 </span>
                 <template v-if="(item.ch.fbTriggered || 0) > 0 || (item.ch.fbRescued || 0) > 0">
                   <span class="rt-metric-sep">/</span>
                   <span class="rt-metric-item">
-                    <strong style="color:var(--st-ok)">{{ fmtNum(item.ch.fbRescued || 0) }}</strong>
-                    <span class="up-muted">/{{ fmtNum(item.ch.fbTriggered || 0) }} {{ t("pools.failoverShortLbl") }}</span>
+                    <span class="rt-metric-val">
+                      <strong style="color:var(--st-ok)">{{ fmtNum(item.ch.fbRescued || 0) }}</strong><span class="up-muted">/{{ fmtNum(item.ch.fbTriggered || 0) }}</span>
+                    </span>
+                    <span class="up-muted rt-metric-lbl">{{ t("pools.failoverShortLbl") }}</span>
                   </span>
                 </template>
                 <template v-else-if="hasAnyErr(item.ch)">
                   <span class="rt-metric-sep">/</span>
-                  <span class="up-err-bits">
-                    <span v-if="(item.ch.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(item.ch.s429) }}</b></span>
-                    <span v-if="(item.ch.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(item.ch.s5xx) }}</b></span>
+                  <span class="rt-metric-item is-err-col">
+                    <span class="up-err-bits">
+                      <span v-if="(item.ch.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(item.ch.s429) }}</b></span>
+                      <span v-if="(item.ch.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(item.ch.s5xx) }}</b></span>
+                    </span>
                   </span>
                 </template>
                 <template v-if="(item.ch.avgSec || 0) > 0">
                   <span class="rt-metric-sep">/</span>
-                  <span class="rt-metric-item">{{ item.ch.avgSec }}s</span>
+                  <span class="rt-metric-item">
+                    <strong class="rt-metric-val rt-lat-val">{{ item.ch.avgSec }}s</strong>
+                    <span class="up-muted rt-metric-lbl rt-mobile-only-lbl">{{ t("pools.avgLatShortLbl") }}</span>
+                  </span>
                 </template>
               </template>
               <template v-else>
@@ -977,16 +1020,13 @@ function hasAnyErr(row) {
                         :class="routeIsAlert(item) ? 'danger' : ((item.ch?.total || 0) > 0 || (routeHasConfiguredChain(item) && routeEnableFallback(item)) ? '' : 'muted')"
                       ></span>
                       <strong class="up-node-name" :title="item.rc.label || item.rc.prefix">{{ item.rc.label || item.rc.prefix }}</strong>
+                    </div>
+                    <div class="up-route-sub-line mono">
                       <button type="button" class="ch-copy-pill mono" @click="copyPrefixUrl(item.rc.prefix)">
                         <span>{{ item.rc.prefix }}</span>
                       </button>
-                    </div>
-                    <div class="up-cell-sub up-cell-clip mono">
-                      <span>{{ categoryBadgeInfo(resolveRouteCategory(item.rc)).short }}</span>
-                      <template v-if="item.rc.rule">
-                        <span> | </span>
-                        <button type="button" class="up-rule-link mono" @click="jumpToRuleInWorkspace(item.rc.rule)">{{ item.rc.rule }}</button>
-                      </template>
+                      <button v-if="item.rc.rule" type="button" class="up-rule-link mono" @click="jumpToRuleInWorkspace(item.rc.rule)">{{ item.rc.rule }}</button>
+                      <span v-else class="up-cell-sub up-cell-clip">{{ categoryBadgeInfo(resolveRouteCategory(item.rc)).short }}</span>
                     </div>
                   </div>
                 </td>

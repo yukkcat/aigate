@@ -9,11 +9,11 @@ use std::collections::HashMap;
 
 // Aspect-ratio-invariant total pixel area (`width * height`) thresholds for 2K / 4K / 8K tiers:
 // - 1K across all ratios (1:1 1024x1024, 16:9 1376x768, 4:1 2048x512, 8:1 2896x362, 3:2 1536x1024) is ~0.64M - 1.57M px
-// - 2K across all ratios (5:1 3000x600 = 1.80M, HD 1920x1080 = 2.07M, 1:1 1752x1752 = 3.07M, 16:9 2752x1536 = 4.23M) is >= 1.60M px
-// - 4K across all ratios (UHD 3840x2160 = 8.29M, 4:5 2664x3200 = 8.52M, 1:1 4096x4096 = 16.78M) is ~8.21M - 17.03M px
+// - 2K across all ratios (5:1 3000x600 = 1.80M, HD 1920x1080 = 2.07M, 1:1 2048x2048 = 4.19M, 21:9 3168x1344 = 4.26M) is ~1.80M - 4.30M px
+// - 4K across all ratios (6:1 6000x1000 = 6.00M, 5:1 6000x1200 = 7.20M, UHD 3840x2160 = 8.29M, 1:1 4096x4096 = 16.78M) is >= 6.00M px
 // - 8K across all ratios (UHD 7680x4320 = 33.18M, 1:1 8192x8192 = 67.11M) is ~33.18M - 67.11M px
 pub(crate) const MIN_PIXELS_8K: u64 = 28_000_000;
-pub(crate) const MIN_PIXELS_4K: u64 = 7_500_000;
+pub(crate) const MIN_PIXELS_4K: u64 = 6_000_000;
 pub(crate) const MIN_PIXELS_2K: u64 = 1_600_000;
 
 pub(crate) fn tier_from_min_pixels(min_pixels: u64) -> &'static str {

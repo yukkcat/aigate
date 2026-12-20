@@ -4482,6 +4482,7 @@ mod tests {
         assert!(800u64 * 800 < MIN_PIXELS_2K);    // 800x800   (0.64M) 1:1  1K downgrade on 2K request is caught
         assert!(896u64 * 1200 < MIN_PIXELS_4K);   // 896x1200  (1.08M) 3:4  1K downgrade on 4K request is caught
         assert!(3000u64 * 600 >= MIN_PIXELS_2K);  // 3000x600  (1.80M) 5:1  2K ultrawide banner is valid
+        assert!(6000u64 * 1200 >= MIN_PIXELS_4K); // 6000x1200 (7.20M) 5:1  4K ultrawide banner is valid
         assert!(1120u64 * 840 < MIN_PIXELS_8K);   // 1120x840  (0.94M) 1K downgrade on 8K request is caught
         assert!(is_1k_only_banana_model("gemini-2.5-flash-image"));
         assert!(is_1k_only_banana_model("gemini-3.1-flash-lite-image"));

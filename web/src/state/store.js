@@ -187,6 +187,10 @@ function applyEffectiveTheme(resolved) {
   store.theme = resolved;
   document.documentElement.dataset.theme = resolved;
   document.documentElement.style.colorScheme = resolved;
+  try {
+    const tc = document.querySelector('meta[name="theme-color"]');
+    if (tc) tc.setAttribute("content", resolved === "light" ? "#ffffff" : "#171719");
+  } catch (e) {}
   syncDynamicFavicon(resolved);
   store.seriesRev += 1;
 }

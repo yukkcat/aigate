@@ -23,12 +23,15 @@ function measure() {
   const rootRect = root.getBoundingClientRect();
   const btnRect = activeBtn.getBoundingClientRect();
   if (btnRect.width <= 0) return;
-  const x = btnRect.left - rootRect.left - (root.clientLeft || 0) + root.scrollLeft;
-  const y = btnRect.top - rootRect.top - (root.clientTop || 0) + root.scrollTop;
+  const cs = window.getComputedStyle(root);
+  const borderL = parseFloat(cs.borderLeftWidth) || 0;
+  const x = btnRect.left - rootRect.left - borderL + root.scrollLeft;
+  const innerH = root.clientHeight || (rootRect.height - (parseFloat(cs.borderTopWidth) || 0) - (parseFloat(cs.borderBottomWidth) || 0));
+  const y = Math.max(0, (innerH - btnRect.height) / 2) + root.scrollTop;
   gliderStyle.value = {
-    width: btnRect.width.toFixed(1) + "px",
-    height: btnRect.height.toFixed(1) + "px",
-    transform: `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`,
+    width: btnRect.width.toFixed(2) + "px",
+    height: btnRect.height.toFixed(2) + "px",
+    transform: `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`,
     opacity: "1",
   };
   if (!ready.value) {
@@ -78,8 +81,8 @@ defineExpose({ measure });
       :class="{ active: String(opt.value) === String(modelValue) }"
       @click="selectVal(opt.value)"
     >
-      <span v-if="opt.icon" v-html="opt.icon" style="display:inline-flex;align-items:center"></span>
-      <span>{{ opt.label }}</span>
+      <span v-if="opt.icon" class="ka-tabs-icon" v-html="opt.icon"></span>
+      <span class="ka-tabs-lbl">{{ opt.label }}</span>
       <span v-if="opt.count !== undefined && opt.count !== '' && opt.count !== null" class="ka-tabs-cnt mono">
         {{ opt.count }}
       </span>

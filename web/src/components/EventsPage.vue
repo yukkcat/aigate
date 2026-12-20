@@ -36,7 +36,7 @@ const feishuMeta = computed(() => {
   <section class="section-page">
     <div class="dt-toolbar">
       <SegmentedTabs v-model="store.eventFilter" :options="filterOptions" size="sm" />
-      <div class="dt-toolbar-right">
+      <div class="dt-toolbar-right ev-toolbar-badges">
         <span class="ka-badge mono">{{ t("events.h24ShrinkBadge", { n: h24ShrinkCnt }) }}</span>
         <span class="ka-badge mono">{{ feishuMeta }}</span>
       </div>
