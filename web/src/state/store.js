@@ -506,6 +506,9 @@ export async function fastPolicyPatch(patch, okMsg) {
       if (store.settings.data) store.settings.data.controls = d.controls;
       if (store.data) store.data = markRaw({ ...store.data, controls: d.controls });
     }
+    if (typeof d.backfillImageUsage === "boolean" && store.settings.data?.sources) {
+      store.settings.data.sources.backfillImageUsage = d.backfillImageUsage;
+    }
     markPersistedNow();
     refreshStats(false, false);
   } catch (err) {
@@ -689,7 +692,7 @@ export function openSettingsPage(tab = null) {
     loadSettingsCenter(false);
     return;
   }
-  const validTabs = ["policies", "storage", "sources"];
+  const validTabs = ["policies", "storage", "guard", "sources"];
   if (tab && validTabs.includes(tab)) {
     store.settings.activeTab = tab;
   } else if (!validTabs.includes(store.settings.activeTab)) {

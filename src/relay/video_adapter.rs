@@ -1148,7 +1148,7 @@ pub async fn handle_gemini_files_passthrough(
     let mut rb = state
         .http
         .request(req_method, format!("{}{}{}", eff_origin, sub_path, clean_q))
-        .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()));
+        .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)));
     if !eff_bearer.is_empty() {
         rb = rb.header("Authorization", &eff_bearer);
     }
@@ -1289,7 +1289,7 @@ where
         let ct_s = ct_val.to_string();
         let body_cl = body_val;
         let xh = rule.compat.extra_headers.clone();
-        let req_to = std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms());
+        let req_to = std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg));
         async move {
             let up_guard = ops_cl.begin_upstream_attempt(&orig_s, &pfx_s, is_fb);
             let make_rb = |force_fresh: bool| {
@@ -1691,7 +1691,7 @@ async fn poll_and_update_record(
         let mut rb = state
             .http
             .get(&url)
-            .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()))
+            .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)))
             .header("Accept", "application/json");
         if !poll_bearer.is_empty() {
             rb = rb.header("Authorization", &poll_bearer);
@@ -1800,7 +1800,7 @@ async fn poll_and_update_record(
         let mut rb = state
             .http
             .get(&url)
-            .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()))
+            .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)))
             .header("Accept", "application/json");
         if !poll_bearer.is_empty() {
             rb = rb.header("Authorization", &poll_bearer);
@@ -1938,7 +1938,7 @@ async fn poll_and_update_record(
         rb = rb.header("Authorization", &poll_bearer);
     }
     rb = rb
-        .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()))
+        .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)))
         .header("Accept", "application/json");
     for (hk, hv) in &rule.compat.extra_headers {
         if !hk.trim().is_empty() && !hv.trim().is_empty() {
@@ -2824,7 +2824,7 @@ pub async fn handle_video_async_adapter(
             let mut rb = state
                 .http
                 .request(req_method, parsed_url)
-                .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()));
+                .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)));
             if matches_pinned {
                 let (poll_bearer, poll_raw_k) = resolve_record_poll_auth(state, route_cfg, &rec, caller_bearer);
                 if !poll_bearer.is_empty() {
@@ -3470,7 +3470,7 @@ pub async fn handle_gemini_video_endpoint(
             let mut rb = state
                 .http
                 .get(&url)
-                .timeout(std::time::Duration::from_millis(state.cfg.active_upstream_timeout_ms()))
+                .timeout(std::time::Duration::from_millis(state.cfg.effective_route_upstream_timeout_ms(route_cfg)))
                 .header("Accept", "application/json");
             if !eff_bearer.is_empty() {
                 rb = rb.header("Authorization", &eff_bearer);

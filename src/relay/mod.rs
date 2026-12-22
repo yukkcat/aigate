@@ -290,12 +290,32 @@ pub fn build_effective_model_map(
     route_map: &std::collections::BTreeMap<String, String>,
     headers: &HeaderMap,
 ) -> Option<HashMap<String, String>> {
+    build_effective_model_map_with_pool(rule_map, None, route_map, headers)
+}
+
+/// Resolves effective model aliasing with clear precedence:
+/// `rule.compat.model_map` < `primary_pool.model_map` < `route.model_map` < `X-Model-Map` header.
+pub fn build_effective_model_map_with_pool(
+    rule_map: &std::collections::BTreeMap<String, String>,
+    pool_map: Option<&HashMap<String, String>>,
+    route_map: &std::collections::BTreeMap<String, String>,
+    headers: &HeaderMap,
+) -> Option<HashMap<String, String>> {
     let mut merged = HashMap::new();
     for (k, v) in rule_map {
         let kt = k.trim();
         let vt = v.trim();
         if !kt.is_empty() && !vt.is_empty() {
             merged.insert(kt.to_string(), vt.to_string());
+        }
+    }
+    if let Some(pm) = pool_map {
+        for (k, v) in pm {
+            let kt = k.trim();
+            let vt = v.trim();
+            if !kt.is_empty() && !vt.is_empty() {
+                merged.insert(kt.to_string(), vt.to_string());
+            }
         }
     }
     for (k, v) in route_map {

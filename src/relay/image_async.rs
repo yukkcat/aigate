@@ -790,7 +790,7 @@ pub async fn handle_image_async_relay(
     let input_media_cnt = if has_refs { 1 } else { 0 };
     let submit_sub_path = rule.image_async.resolve_submit_path(has_refs, &model_name);
     let submit_bytes = Bytes::from(serde_json::to_vec(&upstream_payload).unwrap_or_default());
-    let timeout_ms = state.cfg.active_upstream_timeout_ms();
+    let timeout_ms = state.cfg.effective_route_upstream_timeout_ms(route_cfg);
     let extra_hdrs = rule.compat.extra_headers.clone();
 
     let send_submit = |orig: &str, bearer: &str, cur_model: &str, is_fb: bool| {

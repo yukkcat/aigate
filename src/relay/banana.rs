@@ -1435,12 +1435,19 @@ async fn handle_banana_relay_inner(
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
     let mut primary_pool_key_override: Option<String> = None;
+    let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some((pid, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
-            active_pool_id = pid;
-            route_cfg.primary_origin = p_orig;
-            if !p_key.is_empty() {
-                primary_pool_key_override = Some(p_key);
+        if let Some(resolved) = state.ops.select_best_primary_pool(&route_cfg.primary_pools) {
+            active_pool_id = resolved.pool_id;
+            route_cfg.primary_origin = resolved.origin;
+            if !resolved.api_key.is_empty() {
+                primary_pool_key_override = Some(resolved.api_key);
+            }
+            if !resolved.model_map.is_empty() {
+                primary_pool_model_map = Some(resolved.model_map);
+            }
+            if resolved.is_commercial_relay {
+                route_cfg.is_self_pool = false;
             }
         }
     }
@@ -1513,8 +1520,9 @@ async fn handle_banana_relay_inner(
     }
     let is_gemini_standard = route_rule.protocol.eq_ignore_ascii_case("gemini_standard")
         || route_rule.protocol.eq_ignore_ascii_case("gemini-standard");
-    let mut model_map = crate::relay::build_effective_model_map(
+    let mut model_map = crate::relay::build_effective_model_map_with_pool(
         &route_rule.compat.model_map,
+        primary_pool_model_map.as_ref(),
         &route_cfg.model_map,
         &headers,
     );
@@ -1840,8 +1848,8 @@ async fn handle_banana_relay_inner(
     };
 
     // Total wall-clock budget across primary + all fallback hops combined (prevents multi-hop 10m+10m hangs)
-    let total_budget_ms = state.cfg.active_upstream_timeout_ms();
-    let configured_hop_ms = state.cfg.active_hop_timeout_ms();
+    let total_budget_ms = state.cfg.effective_route_upstream_timeout_ms(&route_cfg);
+    let configured_hop_ms = state.cfg.effective_route_hop_timeout_ms(&route_cfg);
     let req_deadline_ms: i64 = if is_internal_fallback {
         headers
             .get("x-aigate-deadline-ms")

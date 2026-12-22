@@ -443,6 +443,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         size_intercept_enabled: false,
         enable_reverse_fallback: rev_fb,
         fallback_retries: None,
+        timeout_sec: None,
         metric_route_id: if is_self { "banana_as".into() } else if furl { "banana_url".into() } else { "banana_b64".into() },
         family: "banana".into(),
         in_draw_group: grp == "画图分组",
@@ -498,6 +499,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "oai_codex".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -535,6 +537,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "seedream".into(),
             family: "other_image".into(),
             in_draw_group: true,
@@ -572,6 +575,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "grok".into(),
             family: "other_image".into(),
             in_draw_group: true,
@@ -3268,6 +3272,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "oai_nofb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3305,6 +3310,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
+            timeout_sec: None,
             metric_route_id: "oai_withfb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3342,6 +3348,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "gem_nofb".into(),
             family: "banana".into(),
             in_draw_group: false,
@@ -3720,6 +3727,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "oai_ad".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3757,6 +3765,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "oai_passthrough".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -4164,6 +4173,7 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
+            timeout_sec: None,
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -4201,6 +4211,7 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
+            timeout_sec: None,
             metric_route_id: "oai_dual".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -4571,6 +4582,7 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         size_intercept_enabled: false,
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
+        timeout_sec: None,
         metric_route_id: "oai_v014".into(),
         family: "gpt_image".into(),
         in_draw_group: true,
@@ -5137,6 +5149,7 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         size_intercept_enabled: false,
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
+        timeout_sec: None,
         metric_route_id: "vid_custom".into(),
         family: "video".into(),
         in_draw_group: false,
@@ -5439,6 +5452,7 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         size_intercept_enabled: false,
         enable_reverse_fallback: false,
         fallback_retries: None,
+        timeout_sec: None,
         metric_route_id: "banana_url".into(),
         family: "banana".into(),
         in_draw_group: true,
@@ -5785,6 +5799,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "oai_f".into(),
             family: "image".into(),
             in_draw_group: true,
@@ -5822,6 +5837,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "gem_f".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6214,6 +6230,7 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6251,6 +6268,7 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "banana_as_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6660,6 +6678,7 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(4),
+            timeout_sec: None,
             metric_route_id: "oai_chain".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -6697,6 +6716,7 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(3),
+            timeout_sec: None,
             metric_route_id: "gem_chain".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -10806,6 +10826,7 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         size_intercept_enabled: false,
         enable_reverse_fallback: false,
         fallback_retries: Some(2),
+        timeout_sec: None,
         metric_route_id: "banana_chain_400".into(),
         family: "banana".into(),
         in_draw_group: true,
@@ -11083,6 +11104,7 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
+            timeout_sec: None,
             metric_route_id: "banana_as_dual_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11126,6 +11148,7 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
+            timeout_sec: None,
             metric_route_id: "banana_dual_comm_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11273,6 +11296,512 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
     assert_eq!(
         body["modelVersion"], "gemini-nano-banana-3",
         "modelVersion mapped by backup model_map must be restored to requested model_hint"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_route_timeout() {
+    let seen_oai_model: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let seen_oai_auth: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let seen_gem_path: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let seen_gem_key: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+
+    let m_oai = seen_oai_model.clone();
+    let a_oai = seen_oai_auth.clone();
+    let p_gem = seen_gem_path.clone();
+    let k_gem = seen_gem_key.clone();
+    let png_b64 = aigate::media::encode_base64(&make_fake_png(1024, 1024));
+    let png_cl = png_b64.clone();
+
+    let up_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|req: Request| async move {
+                let auth = req
+                    .headers()
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                if auth != "Bearer sk-clean-biz-key-01" {
+                    return (StatusCode::UNAUTHORIZED, Json(json!({ "error": "bad key" }))).into_response();
+                }
+                Json(json!({
+                    "object": "list",
+                    "data": [
+                        { "id": "nano-banana-3" },
+                        { "id": "gpt-5-mini" },
+                        { "id": "models/gemini-3-pro-image-preview" }
+                    ]
+                }))
+                .into_response()
+            }),
+        )
+        .route(
+            "/api/usage/token",
+            get(|| async move {
+                Json(json!({
+                    "code": true,
+                    "data": {
+                        "total_available": 5_000_000i64,
+                        "total_used": 1_000_000i64,
+                        "total_granted": 6_000_000i64,
+                        "unlimited_quota": false
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/api/user/self",
+            get(|| async move {
+                Json(json!({
+                    "success": true,
+                    "data": {
+                        "id": 7,
+                        "username": "ops",
+                        "quota": 25_000_000i64,
+                        "used_quota": 5_000_000i64
+                    }
+                }))
+            }),
+        )
+        .route(
+            "/v1/chat/completions",
+            post(move |req: Request| {
+                let m_oai = m_oai.clone();
+                let a_oai = a_oai.clone();
+                async move {
+                    let auth = req
+                        .headers()
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    *a_oai.lock() = auth;
+                    let bytes = to_bytes(req.into_body(), 1024 * 1024).await.unwrap();
+                    let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+                    *m_oai.lock() = body["model"].as_str().unwrap_or("").to_string();
+                    Json(json!({
+                        "id": "chatcmpl-v019",
+                        "object": "chat.completion",
+                        "model": body["model"],
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": "ok" },
+                            "finish_reason": "stop"
+                        }]
+                    }))
+                }
+            }),
+        )
+        .fallback(move |req: Request| {
+            let p_gem = p_gem.clone();
+            let k_gem = k_gem.clone();
+            let png = png_cl.clone();
+            async move {
+                *p_gem.lock() = req.uri().path().to_string();
+                let gk = req
+                    .headers()
+                    .get("x-goog-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                *k_gem.lock() = gk;
+                Json(json!({
+                    "modelVersion": "nano-banana-3",
+                    "candidates": [{
+                        "content": {
+                            "parts": [{ "inlineData": { "mimeType": "image/png", "data": png } }]
+                        },
+                        "finishReason": "STOP"
+                    }]
+                }))
+            }
+        });
+
+    let up_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_origin = format!("http://{}", up_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(up_l, up_app).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_v019_{}", uuid::Uuid::new_v4().simple()));
+
+    let routes = vec![RouteConfig {
+        id: "seed_oai".into(),
+        label: "Seed".into(),
+        prefix: "/seed".into(),
+        kind: RouteKind::OpenAi,
+        rule: "openai-standard".into(),
+        primary_origin: up_origin.clone(),
+        primary_pools: Vec::new(),
+        model_map: BTreeMap::new(),
+        oss_origin: String::new(),
+        fallback_origin: String::new(),
+        fallback_pools: Vec::new(),
+        fallback_chain: Vec::new(),
+        fallback_group: String::new(),
+        oai_fallback_group: String::new(),
+        direct_fallback_models: Vec::new(),
+        direct_fallback_sites: Vec::new(),
+        asset_proxy_prefix: String::new(),
+        async_model_prefixes: Vec::new(),
+        folder: "oai".into(),
+        is_self_pool: false,
+        dual_protocol: false,
+        force_base64: false,
+        force_url: false,
+        allow_text_modality_url: false,
+        keep_external_url: false,
+        inject_ratio_prompt: false,
+        keep_ext_fields: false,
+        enable_fallback: false,
+        size_intercept_enabled: false,
+        enable_reverse_fallback: false,
+        fallback_retries: None,
+        timeout_sec: None,
+        metric_route_id: "seed_oai".into(),
+        family: "openai".into(),
+        in_draw_group: false,
+        internal_alias: false,
+    }];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_v019".into(),
+        ops_token: "v019_ops_token".into(),
+        internal_ops_key: "v019_internal_key".into(),
+        tasks_dir: tmp_dir.join("data/tasks"),
+        data_dir: tmp_dir.join("data"),
+        local_storage_dir: tmp_dir.join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: up_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 600_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([up_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            upstream_timeout_sec: 600,
+            hop_timeout_sec: 310,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[up_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // 1. Strict ASCII key validator rejects non-ASCII / newline / space keys on /ops/pools add
+    let bad_pool_resp = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "action": "add",
+            "name": "Bad Key Channel",
+            "provider": "new-api",
+            "origin": up_origin,
+            "authKey": "sk-clean-biz-key-01\n填入"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_pool_resp.status(), StatusCode::BAD_REQUEST);
+
+    // 2. Add clean single-key New-API Upstream Channel with channel-level modelMap
+    let add_pool_resp = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "action": "add",
+            "name": "UnifiedRelay",
+            "provider": "new-api",
+            "origin": up_origin,
+            "authKey": "sk-clean-biz-key-01",
+            "modelMap": {
+                "alias-chat": "gpt-5-mini",
+                "alias-override": "gpt-5-mini",
+                "gemini-nano-banana-3": "nano-banana-3"
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(add_pool_resp.status(), StatusCode::OK);
+    let add_body: Value = add_pool_resp.json().await.unwrap();
+    let pool_id = add_body["pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "UnifiedRelay")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Safe single-key -> dual-key migration preserves existing business key in relay_key automatically!
+    let mig_resp = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "action": "update",
+            "id": pool_id,
+            "authKey": "sys-access-token-777",
+            "apiUserId": "7"
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(mig_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ops.pool_auth_key_by_id(&pool_id).as_deref(),
+        Some("sk-clean-biz-key-01"),
+        "upgrading to system token must preserve existing business inference key"
+    );
+
+    // 4. `fetch_models` queries upstream /v1/models using the stored channel key by id
+    let fm_resp = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "action": "fetch_models",
+            "id": pool_id
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(fm_resp.status(), StatusCode::OK);
+    let fm_body: Value = fm_resp.json().await.unwrap();
+    let models_arr = fm_body["models"].as_array().unwrap();
+    assert!(models_arr.iter().any(|v| v == "nano-banana-3"));
+    assert!(models_arr.iter().any(|v| v == "gpt-5-mini"));
+    assert!(models_arr.iter().any(|v| v == "gemini-3-pro-image-preview"));
+
+    // 5. Turning off separate system token (`clearSystemToken: true`) restores single-key mode cleanly
+    let clear_resp = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "action": "update",
+            "id": pool_id,
+            "clearSystemToken": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(clear_resp.status(), StatusCode::OK);
+    assert_eq!(
+        ops.pool_auth_key_by_id(&pool_id).as_deref(),
+        Some("sk-clean-biz-key-01"),
+        "clearing system token must promote relay_key back to auth_key"
+    );
+
+    // 6. Save routes using `primary_pools` (empty `primary_origin`) + per-route `timeout_sec` (1200s)
+    //    First verify invalid key in custom fallback step is rejected with 400
+    let bad_route_resp = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "section": "routes",
+            "routes": [{
+                "id": "bad_step_key",
+                "label": "Bad",
+                "prefix": "/bad-step",
+                "kind": "openai",
+                "rule": "openai-standard",
+                "primary_pools": [pool_id],
+                "primary_origin": "",
+                "fallback_chain": [{
+                    "origin": up_origin,
+                    "api_key": "sk-bad key\n中文",
+                    "enabled": true
+                }]
+            }]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_route_resp.status(), StatusCode::BAD_REQUEST);
+
+    let save_routes_resp = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "v019_ops_token")
+        .json(&json!({
+            "section": "routes",
+            "routes": [
+                {
+                    "id": "oai_via_pool",
+                    "label": "OAI Via Channel",
+                    "prefix": "/oai-ch",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "primary_pools": [pool_id],
+                    "primary_origin": "",
+                    "timeout_sec": 1200,
+                    "model_map": { "alias-override": "gpt-route-win" }
+                },
+                {
+                    "id": "gem_via_pool",
+                    "label": "Gem Via Channel",
+                    "prefix": "/gem-ch",
+                    "kind": "gemini_dual",
+                    "rule": "gemini-dual",
+                    "dual_protocol": true,
+                    "primary_pools": [pool_id],
+                    "primary_origin": ""
+                }
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(save_routes_resp.status(), StatusCode::OK);
+    let save_body: Value = save_routes_resp.json().await.unwrap();
+
+    // 7. Verify zombie legacy fields are omitted from /ops/settings & /ops/stats controls payload,
+    //    while legacy RuntimeControls JSON files on disk still deserialize cleanly
+    let ctrl_obj = save_body["controls"].as_object().unwrap();
+    for dead_k in [
+        "fallbackGroups",
+        "fallbackModels",
+        "groupModels",
+        "preferSelfPoolSites",
+        "sizeDetectGroups",
+        "sizeInterceptGroups",
+        "sizeInterceptModels",
+        "sizeInterceptEnabled",
+    ] {
+        assert!(!ctrl_obj.contains_key(dead_k), "zombie key `{}` must not be emitted", dead_k);
+    }
+    let legacy_disk: RuntimeControls = serde_json::from_str(
+        r#"{"fallbackEnabled":true,"fallbackGroups":{"g1":true},"preferSelfPoolSites":{"api":true},"fallbackConcurrencyLimit":60,"sizeDetectEnabled":true,"sizeInterceptEnabled":false,"alertsEnabled":true,"alertsMutedUntilMs":0}"#,
+    )
+    .expect("legacy ops-monitor-config.json must still deserialize cleanly");
+    assert!(legacy_disk.fallback_enabled);
+    let reserialized = serde_json::to_value(&legacy_disk).unwrap();
+    assert!(reserialized.get("fallbackGroups").is_none());
+    assert!(reserialized.get("preferSelfPoolSites").is_none());
+
+    // 8. Verify per-route timeout_sec helper behavior
+    let active_routes = cfg_arc.active_routes();
+    let oai_rc = active_routes.iter().find(|r| r.prefix == "/oai-ch").unwrap();
+    let gem_rc = active_routes.iter().find(|r| r.prefix == "/gem-ch").unwrap();
+    assert_eq!(cfg_arc.effective_route_upstream_timeout_ms(oai_rc), 1_200_000);
+    assert_eq!(
+        cfg_arc.effective_route_hop_timeout_ms(oai_rc),
+        None,
+        "route requesting 1200s > global 600s must not be prematurely cut at 310s global hop timeout"
+    );
+    assert_eq!(cfg_arc.effective_route_upstream_timeout_ms(gem_rc), 600_000);
+    assert_eq!(cfg_arc.effective_route_hop_timeout_ms(gem_rc), Some(310_000));
+
+    // 9. OpenAI route using `primary_pools` inherits key + channel modelMap, and route model_map overrides on top
+    let r_oai1 = http
+        .post(format!("{}/oai-ch/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&json!({ "model": "alias-chat", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_oai1.status(), StatusCode::OK);
+    assert_eq!(seen_oai_auth.lock().as_str(), "Bearer sk-clean-biz-key-01");
+    assert_eq!(seen_oai_model.lock().as_str(), "gpt-5-mini");
+
+    let r_oai2 = http
+        .post(format!("{}/oai-ch/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&json!({ "model": "alias-override", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_oai2.status(), StatusCode::OK);
+    assert_eq!(seen_oai_model.lock().as_str(), "gpt-route-win");
+
+    // 10. Gemini route using `primary_pools` inherits key + channel modelMap + commercial relay semantics
+    let r_gem = http
+        .post(format!("{}/gem-ch/v1beta/models/gemini-nano-banana-3:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }],
+            "generationConfig": { "responseModalities": ["TEXT", "IMAGE"] }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_gem.status(), StatusCode::OK);
+    assert_eq!(seen_gem_key.lock().as_str(), "sk-clean-biz-key-01");
+    assert!(
+        seen_gem_path.lock().contains("/models/nano-banana-3:generateContent"),
+        "expected inherited channel model_map in path, got: {}",
+        seen_gem_path.lock()
     );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

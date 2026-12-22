@@ -193,6 +193,26 @@ function onToggleRouteShrink(item) {
   );
 }
 
+function routePrimaryDisplay(item) {
+  if (item?.ch?.primaryOriginDisplay) return item.ch.primaryOriginDisplay;
+  const pPools = Array.isArray(item?.rc?.primary_pools) ? item.rc.primary_pools.filter(Boolean) : [];
+  if (pPools.length > 0) {
+    const all = Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : [];
+    return pPools
+      .map((pid) => {
+        const found = all.find((p) => p.id === pid || p.name === pid);
+        return found ? found.name : pid;
+      })
+      .join(" + ");
+  }
+  return item?.rc?.primary_origin || "";
+}
+
+function routeCustomTimeoutSec(item) {
+  const v = Number(item?.rc?.timeout_sec || item?.ch?.timeoutSec || 0);
+  return Number.isFinite(v) && v >= 30 ? Math.floor(v) : 0;
+}
+
 function channelChainSummary(rc) {
   const all = Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : [];
   const resolvePoolName = (id) => {
@@ -845,6 +865,7 @@ function hasAnyErr(row) {
                     :title="t('routes.openRuleTip')"
                     @click="jumpToRuleInWorkspace(item.rc.rule)"
                   >{{ item.rc.rule }}</button>
+                  <span v-if="routeCustomTimeoutSec(item) > 0" class="ka-badge mono" style="height:18px;padding:0 6px;font-size:10px">{{ routeCustomTimeoutSec(item) }}s</span>
                 </div>
               </div>
               <span class="ka-badge up-tag" :class="routeStatusBadge(item).cls">
@@ -858,12 +879,12 @@ function hasAnyErr(row) {
               <div
                 class="up-route-topo mono"
                 :class="{ 'has-hops': Boolean((item.ch && Array.isArray(item.ch.chainHealth) && item.ch.chainHealth.length) || channelChainSummary(item.rc)) }"
-                :title="channelChainSummary(item.rc) || item.ch?.primaryOriginDisplay || item.rc.primary_origin"
+                :title="channelChainSummary(item.rc) || routePrimaryDisplay(item)"
               >
                 <span class="up-hop-item is-primary">
                   <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
                   <span class="up-hop-tier" aria-hidden="true">{{ t("pools.modeShortPrimary") }}</span>
-                  <span class="up-hop-label">{{ item.ch?.primaryOriginDisplay || item.rc.primary_origin || t("common.unconfigured") }}</span>
+                  <span class="up-hop-label">{{ routePrimaryDisplay(item) || t("common.unconfigured") }}</span>
                 </span>
                 <template v-if="item.ch && Array.isArray(item.ch.chainHealth) && item.ch.chainHealth.length">
                   <span
@@ -1032,7 +1053,7 @@ function hasAnyErr(row) {
                 </td>
                 <td class="up-wrap-cell">
                   <div class="up-chain-chips mono">
-                    <span class="ka-badge up-tag">{{ item.ch?.primaryOriginDisplay || item.rc.primary_origin || "—" }}</span>
+                    <span class="ka-badge up-tag">{{ routePrimaryDisplay(item) || "—" }}</span>
                     <template v-for="st in (item.ch?.chainHealth || [])" :key="st.tier">
                       <span class="up-muted" style="font-size:10.5px">-></span>
                       <span

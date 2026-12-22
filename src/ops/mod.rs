@@ -371,6 +371,15 @@ pub struct ResolvedFallbackCandidate {
     pub pool_id: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ResolvedPrimaryPool {
+    pub pool_id: String,
+    pub origin: String,
+    pub api_key: String,
+    pub model_map: HashMap<String, String>,
+    pub is_commercial_relay: bool,
+}
+
 pub struct OpsState {
     pub cfg: Arc<AppConfig>,
     pub http: Client,
@@ -1567,12 +1576,24 @@ impl OpsState {
         let entries = self.pools_cfg.read();
         let mut out: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
+        let mut primary_origins: HashSet<String> = HashSet::new();
         let primary_low = rc.primary_origin.trim().trim_end_matches('/').to_ascii_lowercase();
+        if !primary_low.is_empty() {
+            primary_origins.insert(primary_low);
+        }
+        for pid in &rc.primary_pools {
+            if let Some(p) = entries.iter().find(|e| e.id == pid.trim() || e.name.eq_ignore_ascii_case(pid.trim())) {
+                let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                if !po.is_empty() {
+                    primary_origins.insert(po);
+                }
+            }
+        }
 
         let mut push_target = |orig: String, lbl: String| {
             let clean = orig.trim().trim_end_matches('/').to_string();
             let low = clean.to_ascii_lowercase();
-            if clean.is_empty() || low == primary_low || !seen.insert(low) {
+            if clean.is_empty() || primary_origins.contains(&low) || !seen.insert(low) {
                 return;
             }
             out.push((clean, lbl));
@@ -1676,8 +1697,20 @@ impl OpsState {
             return (false, "未绑定备用渠道".into());
         }
         let is_gem = matches!(rc.kind, crate::config::RouteKind::GeminiDual);
-        let primary_low = rc.primary_origin.trim().trim_end_matches('/').to_ascii_lowercase();
         let entries = self.pools_cfg.read();
+        let mut primary_origins: HashSet<String> = HashSet::new();
+        let primary_low = rc.primary_origin.trim().trim_end_matches('/').to_ascii_lowercase();
+        if !primary_low.is_empty() {
+            primary_origins.insert(primary_low);
+        }
+        for pid in &rc.primary_pools {
+            if let Some(p) = entries.iter().find(|e| e.id == pid.trim() || e.name.eq_ignore_ascii_case(pid.trim())) {
+                let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                if !po.is_empty() {
+                    primary_origins.insert(po);
+                }
+            }
+        }
 
         for step in chain {
             if !step.matches_model(model_name, &self.cfg, is_gem) {
@@ -1701,7 +1734,7 @@ impl OpsState {
                         continue;
                     }
                     let ro = e.effective_relay_origin();
-                    if ro.is_empty() || ro.eq_ignore_ascii_case(&primary_low) {
+                    if ro.is_empty() || primary_origins.contains(&ro.trim_end_matches('/').to_ascii_lowercase()) {
                         continue;
                     }
                     if !e.allows_model(model_name, &self.cfg, is_gem) {
@@ -1721,7 +1754,7 @@ impl OpsState {
                 }
             } else if !step.origin.trim().is_empty() {
                 let orig = step.origin.trim().trim_end_matches('/');
-                if orig.eq_ignore_ascii_case(&primary_low) {
+                if primary_origins.contains(&orig.to_ascii_lowercase()) {
                     continue;
                 }
                 let map_opt = if step.model_map.is_empty() { None } else { Some(&step.model_map) };
@@ -1857,16 +1890,9 @@ impl OpsState {
         let now = now_unix_ms();
         json!({
             "fallbackEnabled": ctrl.fallback_enabled,
-            "fallbackGroups": ctrl.fallback_groups,
-            "fallbackModels": ctrl.fallback_models,
-            "groupModels": ctrl.group_models,
-            "preferSelfPoolSites": ctrl.prefer_self_pool_sites,
             "guestModeEnabled": ctrl.guest_mode_enabled,
             "guestHiddenSites": ctrl.guest_hidden_sites,
             "videoRehostEnabled": ctrl.video_rehost_enabled,
-            "sizeDetectGroups": ctrl.size_detect_groups,
-            "sizeInterceptGroups": ctrl.size_intercept_groups,
-            "sizeInterceptModels": ctrl.size_intercept_models,
             "fallbackConcurrencyLimit": ctrl.fallback_concurrency_limit,
             "maxImageBatchN": if ctrl.max_image_batch_n == 0 {
                 crate::config::DEFAULT_MAX_IMAGE_BATCH_N
@@ -1877,7 +1903,6 @@ impl OpsState {
             "hopTimeoutSec": self.cfg.active_hop_timeout_sec(),
             "imageBatchFanout": ctrl.image_batch_fanout,
             "sizeDetectEnabled": ctrl.size_detect_enabled,
-            "sizeInterceptEnabled": ctrl.size_intercept_enabled,
             "alertsEnabled": ctrl.alerts_enabled,
             "alertsMuted": ctrl.alerts_muted_until_ms > now,
             "alertsMutedUntilMs": ctrl.alerts_muted_until_ms,
@@ -2588,6 +2613,7 @@ impl OpsState {
                 } else {
                     self.update_controls(body);
                 }
+                let bf_opt = body.get("backfillImageUsage").and_then(|v| v.as_bool());
                 let add_grp = body
                     .get("addCustomGroup")
                     .and_then(|v| v.as_str())
@@ -2600,8 +2626,11 @@ impl OpsState {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                if !add_grp.is_empty() || !add_mdl.is_empty() {
+                if bf_opt.is_some() || !add_grp.is_empty() || !add_mdl.is_empty() {
                     let mut ov = self.cfg.load_web_overrides();
+                    if let Some(bf) = bf_opt {
+                        ov.backfill_image_usage = Some(bf);
+                    }
                     if !add_grp.is_empty() && !ov.custom_groups.iter().any(|x| x.eq_ignore_ascii_case(&add_grp)) {
                         ov.custom_groups.push(add_grp.clone());
                         self.note_seen_policy_entities(&add_grp, "", true);
@@ -2611,12 +2640,18 @@ impl OpsState {
                         self.note_seen_policy_entities("", &add_mdl, false);
                     }
                     self.cfg.save_web_overrides(&ov).map_err(|e| e.to_string())?;
-                } else if body.get("fastPatch").and_then(|v| v.as_bool()) == Some(true) {
+                    self.cfg.apply_web_overrides_live(&ov);
+                }
+                if body.get("fastPatch").and_then(|v| v.as_bool()) == Some(true)
+                    && add_grp.is_empty()
+                    && add_mdl.is_empty()
+                {
                     return Ok((
                         json!({
                             "ok": true,
                             "fastPatch": true,
                             "controls": self.get_controls_payload(),
+                            "backfillImageUsage": self.cfg.active_backfill_image_usage(),
                         }),
                         None,
                     ));
@@ -2710,12 +2745,16 @@ impl OpsState {
                             .trim_start_matches('/')
                             .replace(['/', '-'], "_");
                     }
+                    rc.primary_pools.retain(|p| !p.trim().is_empty());
                     if !rc.primary_origin.trim().is_empty() {
                         rc.primary_origin = validate_pool_origin_url(&rc.primary_origin).map_err(|e| format!("路由 `{}` 主上游地址无效: {}", rc.prefix, e))?;
+                    } else if rc.primary_pools.is_empty() {
+                        return Err(format!("路由 `{}` 需选择主上游渠道或填写主上游地址", rc.prefix));
                     }
                     if !rc.fallback_origin.trim().is_empty() {
                         rc.fallback_origin = validate_pool_origin_url(&rc.fallback_origin).map_err(|e| format!("路由 `{}` 备上游地址无效: {}", rc.prefix, e))?;
                     }
+                    rc.timeout_sec = rc.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(30, 1800));
                     let prev_rc = existing_all.iter().find(|old| old.id == rc.id || old.prefix == rc.prefix);
                     for st in &mut rc.fallback_chain {
                         st.pools.retain(|p| !p.trim().is_empty());
@@ -2725,7 +2764,10 @@ impl OpsState {
                             st.origin = validate_pool_origin_url(&st.origin)
                                 .map_err(|e| format!("路由 `{}` 转移链节点地址无效: {}", rc.prefix, e))?;
                         }
-                        st.api_key = st.api_key.trim().to_string();
+                        st.api_key = crate::config::validate_ascii_header_key(
+                            &format!("路由 `{}` 备用步骤 API Key", rc.prefix),
+                            &st.api_key,
+                        )?;
                         if st.api_key.is_empty() && st.has_api_key && !st.origin.is_empty() {
                             if let Some(prev) = prev_rc {
                                 if let Some(prev_st) = prev.fallback_chain.iter().find(|ps| ps.origin.eq_ignore_ascii_case(&st.origin) && !ps.api_key.trim().is_empty()) {
@@ -2762,8 +2804,10 @@ impl OpsState {
                             });
                         if let Some(sib) = sibling {
                             kept.primary_origin = sib.primary_origin.clone();
+                            kept.primary_pools = sib.primary_pools.clone();
                             kept.fallback_chain = sib.fallback_chain.clone();
                             kept.enable_fallback = sib.enable_fallback;
+                            kept.timeout_sec = sib.timeout_sec;
                         }
                         parsed_routes.push(kept);
                     }
@@ -3219,6 +3263,58 @@ impl OpsState {
                 self.refresh_all_pools().await;
                 Ok(self.get_pools_payload("all"))
             }
+            "fetch_models" => {
+                let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let existing = if !id.is_empty() {
+                    self.pools_cfg.read().iter().find(|p| p.id == id).cloned()
+                } else {
+                    None
+                };
+                let raw_origin = payload
+                    .get("relayOrigin")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim())
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| payload.get("origin").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()))
+                    .unwrap_or("");
+                let origin = if !raw_origin.is_empty() {
+                    validate_pool_origin_url(raw_origin).map_err(|e| e.to_string())?
+                } else if let Some(ref ex) = existing {
+                    ex.effective_relay_origin()
+                } else {
+                    return Err("请先填写上游 API 地址".into());
+                };
+                let provided_relay_key = crate::config::validate_ascii_header_key(
+                    "业务 API Key",
+                    payload.get("relayKey").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
+                let provided_auth_key = crate::config::validate_ascii_header_key(
+                    "上游 API Key",
+                    payload.get("authKey").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
+                let mut candidate_keys: Vec<String> = Vec::new();
+                for k in [provided_relay_key, provided_auth_key] {
+                    if !k.is_empty() && !candidate_keys.contains(&k) {
+                        candidate_keys.push(k);
+                    }
+                }
+                if let Some(ref ex) = existing {
+                    let eff = ex.effective_relay_key();
+                    if !eff.is_empty() && !candidate_keys.contains(&eff) {
+                        candidate_keys.push(eff);
+                    }
+                    let ak = ex.auth_key.trim().to_string();
+                    if !ak.is_empty() && !candidate_keys.contains(&ak) {
+                        candidate_keys.push(ak);
+                    }
+                }
+                let models = poller::fetch_upstream_model_list(&self.http, &origin, &candidate_keys).await?;
+                Ok(json!({
+                    "ok": true,
+                    "models": models,
+                    "count": models.len(),
+                }))
+            }
             "preview" => {
                 let id = payload.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
                 let existing = if !id.is_empty() {
@@ -3234,9 +3330,12 @@ impl OpsState {
                 } else {
                     return Err("请先填写状态接口地址".into());
                 };
-                let raw_key = payload.get("authKey").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let raw_key = crate::config::validate_ascii_header_key(
+                    "鉴权密钥",
+                    payload.get("authKey").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
                 let auth_key = if !raw_key.is_empty() {
-                    raw_key.to_string()
+                    raw_key
                 } else if let Some(ref ex) = existing {
                     ex.auth_key.clone()
                 } else {
@@ -3317,7 +3416,20 @@ impl OpsState {
                     &origin,
                     payload.get("originDisplay").and_then(|v| v.as_str()).unwrap_or(""),
                 );
-                let auth_key = payload.get("authKey").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                let auth_key = crate::config::validate_ascii_header_key(
+                    "上游 API Key / 访问令牌",
+                    payload.get("authKey").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
+                let relay_key = crate::config::validate_ascii_header_key(
+                    "业务推理 API Key",
+                    payload.get("relayKey").and_then(|v| v.as_str()).unwrap_or(""),
+                )?;
+                let raw_relay_origin = payload.get("relayOrigin").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let relay_origin = if raw_relay_origin.is_empty() {
+                    String::new()
+                } else {
+                    validate_pool_origin_url(raw_relay_origin).map_err(|e| format!("兜底转发地址无效: {}", e))?
+                };
                 let api_user_id = payload.get("apiUserId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
                 let priority = payload
                     .get("priority")
@@ -3347,8 +3459,8 @@ impl OpsState {
                     site,
                     provider,
                     origin,
-                    relay_origin: payload.get("relayOrigin").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
-                    relay_key: payload.get("relayKey").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    relay_origin,
+                    relay_key,
                     origin_display,
                     auth_key,
                     api_user_id,
@@ -3436,14 +3548,57 @@ impl OpsState {
                             cur.relay_origin = validate_pool_origin_url(t).map_err(|e| format!("兜底转发地址无效: {}", e))?;
                         }
                     }
-                    if let Some(rk) = payload.get("relayKey").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                        cur.relay_key = rk.to_string();
-                    }
-                    if let Some(ak) = payload.get("authKey").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
-                        cur.auth_key = ak.to_string();
-                    }
-                    if let Some(uid) = payload.get("apiUserId").and_then(|v| v.as_str()) {
-                        cur.api_user_id = uid.trim().to_string();
+                    let clear_sys_tok = payload.get("clearSystemToken").and_then(|v| v.as_bool()) == Some(true);
+                    let clear_auth = payload.get("clearAuthKey").and_then(|v| v.as_bool()) == Some(true);
+                    let clear_relay = payload.get("clearRelayKey").and_then(|v| v.as_bool()) == Some(true);
+                    let next_rk = match payload.get("relayKey").and_then(|v| v.as_str()) {
+                        Some(raw) => crate::config::validate_ascii_header_key("业务推理 API Key", raw)?,
+                        None => String::new(),
+                    };
+                    let next_ak = match payload.get("authKey").and_then(|v| v.as_str()) {
+                        Some(raw) => crate::config::validate_ascii_header_key("上游 API Key / 访问令牌", raw)?,
+                        None => String::new(),
+                    };
+                    let next_uid = payload.get("apiUserId").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
+
+                    if clear_sys_tok && cur.provider == "new-api" {
+                        if !next_ak.is_empty() {
+                            cur.auth_key = next_ak;
+                        } else if !next_rk.is_empty() {
+                            cur.auth_key = next_rk;
+                        } else if !cur.relay_key.is_empty() {
+                            cur.auth_key = cur.relay_key.clone();
+                        }
+                        cur.relay_key.clear();
+                        cur.api_user_id.clear();
+                    } else {
+                        // Safe single-key -> dual-key migration: if an existing single-key New-API channel adds
+                        // a System Access Token + User ID without re-typing its business API Key, preserve the
+                        // existing business key in `relay_key` automatically.
+                        let enabling_sys_tok = cur.provider == "new-api"
+                            && cur.relay_key.is_empty()
+                            && cur.api_user_id.trim().is_empty()
+                            && !cur.auth_key.trim().is_empty()
+                            && next_uid.as_deref().map_or(false, |u| !u.is_empty())
+                            && !next_ak.is_empty()
+                            && next_rk.is_empty()
+                            && !clear_relay;
+                        if enabling_sys_tok {
+                            cur.relay_key = cur.auth_key.clone();
+                        }
+                        if clear_relay {
+                            cur.relay_key.clear();
+                        } else if !next_rk.is_empty() {
+                            cur.relay_key = next_rk;
+                        }
+                        if clear_auth {
+                            cur.auth_key.clear();
+                        } else if !next_ak.is_empty() {
+                            cur.auth_key = next_ak;
+                        }
+                        if let Some(uid) = next_uid {
+                            cur.api_user_id = uid;
+                        }
                     }
                     let cloned = cur.clone();
                     save_pools_to_disk(&self.cfg, &list);
@@ -4890,6 +5045,27 @@ impl OpsState {
         self.select_best_pool_for_model(pool_ids, exclude_origins, "", false)
     }
 
+    /// Selects the healthiest primary upstream channel from `pool_ids` and returns its resolved
+    /// origin, effective inference API key, channel-level `model_map`, and commercial relay semantics.
+    pub fn select_best_primary_pool(&self, pool_ids: &[String]) -> Option<ResolvedPrimaryPool> {
+        let (pid, orig, key) = self.select_best_pool(pool_ids, &[])?;
+        let (model_map, is_commercial_relay) = {
+            let entries = self.pools_cfg.read();
+            entries
+                .iter()
+                .find(|e| e.id == pid)
+                .map(|e| (e.model_map.clone(), e.is_commercial_api_relay()))
+                .unwrap_or_else(|| (HashMap::new(), false))
+        };
+        Some(ResolvedPrimaryPool {
+            pool_id: pid,
+            origin: orig,
+            api_key: key,
+            model_map,
+            is_commercial_relay,
+        })
+    }
+
     pub fn pool_auth_key_by_id(&self, pool_id: &str) -> Option<String> {
         let id = pool_id.trim();
         if id.is_empty() {
@@ -6223,6 +6399,23 @@ impl OpsState {
                     .map(|s| s.last_error.clone())
                     .unwrap_or_default();
 
+                let primary_origin_display = if !r.primary_pools.is_empty() {
+                    let names: Vec<String> = r
+                        .primary_pools
+                        .iter()
+                        .map(|pid| {
+                            pools_cfg
+                                .iter()
+                                .find(|e| e.id == pid.trim() || e.name.eq_ignore_ascii_case(pid.trim()))
+                                .map(|e| e.name.clone())
+                                .unwrap_or_else(|| pid.clone())
+                        })
+                        .collect();
+                    names.join(" + ")
+                } else {
+                    poller::mask_origin_display(&r.primary_origin, "")
+                };
+
                 channels_out.push(json!({
                     "index": idx,
                     "id": r.id,
@@ -6233,7 +6426,9 @@ impl OpsState {
                         crate::config::RouteKind::OpenAi => "openai",
                     },
                     "rule": r.rule,
-                    "primaryOriginDisplay": poller::mask_origin_display(&r.primary_origin, ""),
+                    "primaryOriginDisplay": primary_origin_display,
+                    "primaryPools": r.primary_pools,
+                    "timeoutSec": r.timeout_sec,
                     "hasChain": has_chain,
                     "hasFailover": has_failover,
                     "enableFallback": r.enable_fallback,

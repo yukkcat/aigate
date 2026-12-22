@@ -2925,3 +2925,115 @@ html[data-theme="light"] .up-view-glider {
     gap: 3.5px;
   }
 }
+
+/* v0.1.9 Upstream Channel Key Validator, Visual ModelMap Editor & Route Inheritance Preview */
+.key-warn-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  padding: 6px 9px;
+  border-radius: 9px;
+  background: var(--st-warn-soft, rgba(251, 191, 36, 0.12));
+  border: 1px solid rgba(251, 191, 36, 0.34);
+  font-size: 11px;
+  color: var(--st-warn);
+  line-height: 1.35;
+}
+.mm-editor-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px 12px;
+  border-radius: 13px;
+  background: var(--st-inset);
+  border: 1px solid var(--st-border);
+}
+.mm-fetched-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--st-card);
+  border: 1px solid var(--st-border);
+}
+.mm-fetched-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  max-height: 112px;
+  overflow-y: auto;
+  padding-top: 2px;
+}
+.mm-table-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mm-head-row,
+.mm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px minmax(0, 1fr) 28px;
+  gap: 6px;
+  align-items: center;
+}
+.mm-head-row {
+  font-size: 10.5px;
+  color: var(--st-text-3);
+  padding: 0 2px;
+}
+.mm-arrow {
+  text-align: center;
+  font-size: 11px;
+  color: var(--st-text-3);
+  user-select: none;
+}
+.inherit-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--st-inset);
+  border: 1px solid var(--st-border);
+  font-size: 11.5px;
+  color: var(--st-text-2);
+  line-height: 1.4;
+}
+.chain-preview-box {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--st-inset);
+  border: 1px solid var(--st-border);
+}
+.chain-preview-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.chain-preview-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+@media (max-width: 600px) {
+  .mm-head-row {
+    display: none;
+  }
+  .mm-row {
+    grid-template-columns: minmax(0, 1fr) 16px minmax(0, 1fr) 26px;
+    gap: 4px;
+  }
+  .key-warn-bar {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}

@@ -9,6 +9,7 @@ import { t } from "../i18n";
 const saving = ref(false);
 const isEditExisting = ref(false);
 const activeTplKey = ref("");
+const showMappingPanel = ref(false);
 
 const protocolOptions = computed(() => [
   { value: "openai", label: t("channelModal.protoOaiImage") },
@@ -275,6 +276,17 @@ function loadFromRuleObj(r, cloneAsNew) {
     exclude_models: Array.isArray(f.exclude_models) ? f.exclude_models.join(", ") : "",
     max_retries: Number.isInteger(f.max_retries) && f.max_retries >= 1 ? Math.min(f.max_retries, 5) : 2,
   };
+  showMappingPanel.value = Boolean(
+    (c.custom_endpoint && c.custom_endpoint.trim())
+    || (Array.isArray(c.strip_fields) && c.strip_fields.length)
+    || (c.model_map && Object.keys(c.model_map).length)
+    || (c.size_map && Object.keys(c.size_map).length)
+    || (c.rename_fields && Object.keys(c.rename_fields).length)
+    || (c.inject_fields && Object.keys(c.inject_fields).length)
+    || (c.extra_headers && Object.keys(c.extra_headers).length)
+    || (Array.isArray(c.response_image_paths) && c.response_image_paths.length)
+    || (Array.isArray(c.response_video_paths) && c.response_video_paths.length)
+  );
 }
 
 function applyBuiltinTemplate(ruleObj) {
@@ -639,9 +651,18 @@ async function submit() {
           </div>
         </div>
 
-        <div class="ka-form-grid ka-subpanel">
+        <div>
+          <button type="button" class="ka-btn xs" @click="showMappingPanel = !showMappingPanel">
+            {{ showMappingPanel ? t("ruleModal.hideMappingBtn") : t("ruleModal.showMappingBtn") }}
+          </button>
+        </div>
+
+        <div v-if="showMappingPanel" class="ka-form-grid ka-subpanel">
           <div class="ka-field full" style="font-size:11.5px;color:var(--st-text-2);font-weight:580">
             {{ t("ruleModal.mappingSectionTitle") }}
+          </div>
+          <div class="ka-field full" style="font-size:11px;color:var(--st-text-3);line-height:1.45">
+            {{ t("ruleModal.modelMapOwnerHint") }}
           </div>
           <div v-if="isImageProto" class="ka-field">
             <label>{{ t("ruleModal.customEndpointLabel") }}</label>

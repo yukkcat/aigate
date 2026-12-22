@@ -319,6 +319,8 @@ pub struct RouteConfig {
     pub enable_reverse_fallback: bool,
     #[serde(default)]
     pub fallback_retries: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_sec: Option<u64>,
     #[serde(default)]
     pub metric_route_id: String,
     #[serde(default)]
@@ -518,11 +520,13 @@ impl AlertPolicy {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeControls {
     pub fallback_enabled: bool,
+    #[serde(default, skip_serializing)]
     pub fallback_groups: BTreeMap<String, bool>,
+    #[serde(default, skip_serializing)]
     pub fallback_models: BTreeMap<String, bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub group_models: BTreeMap<String, BTreeMap<String, bool>>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub prefer_self_pool_sites: BTreeMap<String, bool>,
     #[serde(default)]
     pub guest_mode_enabled: bool,
@@ -530,11 +534,11 @@ pub struct RuntimeControls {
     pub guest_hidden_sites: Vec<String>,
     #[serde(default)]
     pub video_rehost_enabled: bool,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub size_detect_groups: BTreeMap<String, bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub size_intercept_groups: BTreeMap<String, bool>,
-    #[serde(default)]
+    #[serde(default, skip_serializing)]
     pub size_intercept_models: BTreeMap<String, bool>,
     pub fallback_concurrency_limit: usize,
     #[serde(default = "default_max_image_batch_n")]
@@ -546,6 +550,7 @@ pub struct RuntimeControls {
     #[serde(default = "default_site_enabled")]
     pub image_batch_fanout: bool,
     pub size_detect_enabled: bool,
+    #[serde(default, skip_serializing)]
     pub size_intercept_enabled: bool,
     pub alerts_enabled: bool,
     pub alerts_muted_until_ms: i64,
@@ -927,6 +932,23 @@ fn is_legacy_magic_model_bucket(key: &str) -> bool {
 
 pub fn normalize_policy_model_key(raw: &str) -> String {
     raw.trim().to_string()
+}
+
+/// Validates that an API key / token can safely be placed into an HTTP header (`Authorization` / `x-goog-api-key`).
+/// Trims outer whitespace and rejects internal whitespace, newlines, control chars, or non-ASCII characters
+/// (e.g. accidentally pasted Chinese text or extra lines) that would otherwise trigger HTTP `builder error`.
+pub fn validate_ascii_header_key(label: &str, raw: &str) -> std::result::Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    if trimmed.bytes().any(|b| !(0x21..=0x7e).contains(&b)) {
+        return Err(format!(
+            "{} 包含空白、换行或非 ASCII 字符，请检查是否误粘多余内容",
+            label
+        ));
+    }
+    Ok(trimmed.to_string())
 }
 
 pub fn make_policy_group_key(site: &str, group_name: &str) -> String {
@@ -2925,6 +2947,30 @@ impl AppConfig {
         }
     }
 
+    pub fn effective_route_upstream_timeout_sec(&self, rc: &RouteConfig) -> u64 {
+        match rc.timeout_sec.filter(|&s| s > 0) {
+            Some(s) => s.clamp(30, 1800),
+            None => self.active_upstream_timeout_sec(),
+        }
+    }
+
+    pub fn effective_route_upstream_timeout_ms(&self, rc: &RouteConfig) -> u64 {
+        self.effective_route_upstream_timeout_sec(rc).saturating_mul(1000)
+    }
+
+    pub fn effective_route_hop_timeout_ms(&self, rc: &RouteConfig) -> Option<u64> {
+        let hop_ms = self.active_hop_timeout_ms()?;
+        // If a route explicitly requests a larger per-route budget than the global default (e.g. long video tasks),
+        // do not artificially cut off its hops at a shorter global hop timeout.
+        if let Some(route_sec) = rc.timeout_sec.filter(|&s| s > 0) {
+            let clamped = route_sec.clamp(30, 1800);
+            if clamped > self.active_upstream_timeout_sec() {
+                return None;
+            }
+        }
+        Some(hop_ms)
+    }
+
     pub fn active_image_batch_fanout(&self) -> bool {
         self.controls.read().image_batch_fanout
     }
@@ -3608,6 +3654,7 @@ pub fn build_default_routes(
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "openai_main".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -3645,6 +3692,7 @@ pub fn build_default_routes(
             size_intercept_enabled: false,
             enable_reverse_fallback: false,
             fallback_retries: None,
+            timeout_sec: None,
             metric_route_id: "gemini_main".into(),
             family: "banana".into(),
             in_draw_group: false,

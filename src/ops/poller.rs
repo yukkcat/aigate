@@ -400,6 +400,10 @@ pub struct PoolSnapshot {
     pub enabled: bool,
     pub builtin: bool,
     pub has_auth_key: bool,
+    #[serde(default)]
+    pub has_relay_key: bool,
+    #[serde(default)]
+    pub api_user_id: String,
     #[serde(default = "default_pool_priority")]
     pub priority: i32,
     #[serde(default)]
@@ -436,6 +440,8 @@ impl PoolSnapshot {
             enabled: cfg.enabled,
             builtin: cfg.builtin,
             has_auth_key: !cfg.auth_key.is_empty(),
+            has_relay_key: !cfg.relay_key.is_empty(),
+            api_user_id: cfg.api_user_id.clone(),
             priority: cfg.priority,
             allowed_models: cfg.allowed_models.clone(),
             model_map: cfg.model_map.clone(),
@@ -555,6 +561,9 @@ pub async fn poll_single_pool(http: &Client, entry: &PoolConfigEntry, prev: Opti
                 cached.name = entry.name.clone();
                 cached.site = entry.site.clone();
                 cached.priority = entry.priority;
+                cached.has_auth_key = !entry.auth_key.is_empty();
+                cached.has_relay_key = !entry.relay_key.is_empty();
+                cached.api_user_id = entry.api_user_id.clone();
                 cached.allowed_models = entry.allowed_models.clone();
                 cached.model_map = entry.model_map.clone();
                 cached.low_balance_usd = entry.low_balance_usd;
@@ -759,6 +768,8 @@ fn make_relay_snapshot(
         enabled: true,
         builtin: entry.builtin,
         has_auth_key: has_key,
+        has_relay_key: !entry.relay_key.is_empty(),
+        api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -1784,6 +1795,8 @@ async fn poll_custom_json_pool(http: &Client, entry: &PoolConfigEntry) -> Result
         enabled: true,
         builtin: entry.builtin,
         has_auth_key: !entry.auth_key.is_empty(),
+        has_relay_key: !entry.relay_key.is_empty(),
+        api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -2066,6 +2079,8 @@ async fn poll_standard_json_pool(http: &Client, entry: &PoolConfigEntry) -> Resu
         enabled: true,
         builtin: entry.builtin,
         has_auth_key: !entry.auth_key.is_empty(),
+        has_relay_key: !entry.relay_key.is_empty(),
+        api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -2198,6 +2213,8 @@ async fn poll_gpt2api_pool(http: &Client, entry: &PoolConfigEntry, prev: Option<
         enabled: true,
         builtin: entry.builtin,
         has_auth_key: !entry.auth_key.is_empty(),
+        has_relay_key: !entry.relay_key.is_empty(),
+        api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -2390,6 +2407,151 @@ const POOL_MAPPING_PRESETS_JSON: &str = include_str!("../../examples/pools/pool-
 
 pub fn pool_mapping_presets_json() -> Value {
     serde_json::from_str(POOL_MAPPING_PRESETS_JSON).unwrap_or_else(|_| json!([]))
+}
+
+pub async fn fetch_upstream_model_list(
+    http: &Client,
+    origin: &str,
+    api_keys: &[String],
+) -> std::result::Result<Vec<String>, String> {
+    let base = origin.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err("上游地址不能为空".into());
+    }
+    let mut keys_to_try: Vec<&str> = Vec::new();
+    for k in api_keys {
+        let t = k.trim();
+        if !t.is_empty() && !keys_to_try.contains(&t) {
+            keys_to_try.push(t);
+        }
+    }
+    if keys_to_try.is_empty() {
+        keys_to_try.push("");
+    }
+
+    let extract_ids = |v: &Value| -> Vec<String> {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        let mut push_raw = |raw: &str| {
+            let trimmed = raw.trim();
+            let clean = trimmed.strip_prefix("models/").unwrap_or(trimmed).trim();
+            if !clean.is_empty() && seen.insert(clean.to_ascii_lowercase()) {
+                out.push(clean.to_string());
+            }
+        };
+        if let Some(arr) = v.get("data").and_then(|x| x.as_array()) {
+            for item in arr {
+                if let Some(id) = item.get("id").and_then(|s| s.as_str()) {
+                    push_raw(id);
+                } else if let Some(s) = item.as_str() {
+                    push_raw(s);
+                }
+            }
+        }
+        if let Some(arr) = v.get("models").and_then(|x| x.as_array()) {
+            for item in arr {
+                let raw = item
+                    .get("id")
+                    .or_else(|| item.get("name"))
+                    .and_then(|s| s.as_str())
+                    .or_else(|| item.as_str())
+                    .unwrap_or("");
+                push_raw(raw);
+            }
+        }
+        out.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+        out
+    };
+
+    let mut last_err = String::new();
+    let mut v1_not_found = false;
+    let v1_url = format!("{}/v1/models", base);
+    for key in &keys_to_try {
+        let mut req = http.get(&v1_url).timeout(Duration::from_secs(8));
+        if !key.is_empty() {
+            req = req.bearer_auth(*key);
+        }
+        match req.send().await {
+            Ok(resp) => {
+                let st = resp.status();
+                if st.is_success() {
+                    match resp.json::<Value>().await {
+                        Ok(v) => {
+                            let list = extract_ids(&v);
+                            if !list.is_empty() {
+                                return Ok(list);
+                            }
+                            last_err = "上游 /v1/models 返回空列表".into();
+                        }
+                        Err(e) => {
+                            last_err = format!("解析 /v1/models 响应失败: {}", e);
+                        }
+                    }
+                    break;
+                } else if st.as_u16() == 404 {
+                    v1_not_found = true;
+                    last_err = "HTTP 404 (/v1/models)".into();
+                    break;
+                } else if st.as_u16() == 401 || st.as_u16() == 403 {
+                    last_err = format!("HTTP {} 鉴权失败，请检查业务 API Key", st.as_u16());
+                    continue;
+                } else {
+                    last_err = format!("上游返回 HTTP {}", st.as_u16());
+                    break;
+                }
+            }
+            Err(e) => {
+                last_err = format!("连接上游失败: {}", e);
+                break;
+            }
+        }
+    }
+
+    if v1_not_found {
+        let v1b_url = format!("{}/v1beta/models", base);
+        for key in &keys_to_try {
+            let mut req = http.get(&v1b_url).timeout(Duration::from_secs(8));
+            if !key.is_empty() {
+                req = req.header("x-goog-api-key", *key).bearer_auth(*key);
+            }
+            match req.send().await {
+                Ok(resp) => {
+                    let st = resp.status();
+                    if st.is_success() {
+                        match resp.json::<Value>().await {
+                            Ok(v) => {
+                                let list = extract_ids(&v);
+                                if !list.is_empty() {
+                                    return Ok(list);
+                                }
+                                last_err = "上游 /v1beta/models 返回空列表".into();
+                            }
+                            Err(e) => {
+                                last_err = format!("解析 /v1beta/models 响应失败: {}", e);
+                            }
+                        }
+                        break;
+                    } else if st.as_u16() == 401 || st.as_u16() == 403 {
+                        last_err = format!("HTTP {} 鉴权失败，请检查业务 API Key", st.as_u16());
+                        continue;
+                    } else {
+                        last_err = format!("上游返回 HTTP {}", st.as_u16());
+                        break;
+                    }
+                }
+                Err(e) => {
+                    last_err = format!("连接上游失败: {}", e);
+                    break;
+                }
+            }
+        }
+    }
+
+    Err(if last_err.is_empty() {
+        "未能拉取到模型列表".into()
+    } else {
+        last_err
+    })
 }
 
 pub async fn probe_upstream_supported_models(

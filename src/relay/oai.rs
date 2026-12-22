@@ -6,7 +6,7 @@ use crate::media::{
 use crate::ops::feishu::now_unix_ms;
 use crate::ops::RequestTracker;
 use crate::relay::{
-    build_effective_model_map, build_oai_net_error_response, collect_json_ref_candidates, ensure_openai_images_usage,
+    build_effective_model_map_with_pool, build_oai_net_error_response, collect_json_ref_candidates, ensure_openai_images_usage,
     extract_embedded_upstream_error, extract_public_origin, json_error, lookup_model_map_ci, read_body_bytes,
     resolve_dynamic_upstream_origin, resolve_input_media_bytes, safe_fetch_external_bytes, should_backfill_image_usage,
     GatewayState,
@@ -1273,12 +1273,16 @@ pub async fn handle_oai_relay(
     let mut default_primary_origin = route_cfg.primary_origin.clone();
     let mut primary_auth = auth.clone();
     let mut primary_pool_id = String::new();
+    let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some((pid, p_orig, p_key)) = state.ops.select_best_pool(&route_cfg.primary_pools, &[]) {
-            primary_pool_id = pid;
-            default_primary_origin = p_orig;
-            if !p_key.is_empty() {
-                primary_auth = format!("Bearer {}", p_key);
+        if let Some(resolved) = state.ops.select_best_primary_pool(&route_cfg.primary_pools) {
+            primary_pool_id = resolved.pool_id;
+            default_primary_origin = resolved.origin;
+            if !resolved.api_key.is_empty() {
+                primary_auth = format!("Bearer {}", resolved.api_key);
+            }
+            if !resolved.model_map.is_empty() {
+                primary_pool_model_map = Some(resolved.model_map);
             }
         }
     }
@@ -1288,7 +1292,12 @@ pub async fn handle_oai_relay(
         Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg, "invalid_request_error"),
     };
     let public_origin = extract_public_origin(&headers, &state.cfg);
-    let model_map = build_effective_model_map(&rule.compat.model_map, &route_cfg.model_map, &headers);
+    let model_map = build_effective_model_map_with_pool(
+        &rule.compat.model_map,
+        primary_pool_model_map.as_ref(),
+        &route_cfg.model_map,
+        &headers,
+    );
 
     // 1. Official Google Gemini `:predictLongRunning` and `/v1beta/operations/{id}` video endpoints
     //    (supported natively on `gemini-video` rules and bridged automatically on `video-standard` / `[video_async]` rules)
@@ -2117,8 +2126,8 @@ pub async fn handle_oai_relay(
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
     let oai_start_ms = now_unix_ms();
-    let oai_deadline_ms = oai_start_ms + state.cfg.active_upstream_timeout_ms() as i64;
-    let configured_hop_ms = state.cfg.active_hop_timeout_ms();
+    let oai_deadline_ms = oai_start_ms + state.cfg.effective_route_upstream_timeout_ms(route_cfg) as i64;
+    let configured_hop_ms = state.cfg.effective_route_hop_timeout_ms(route_cfg);
     let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
         let rem = (oai_deadline_ms - now_unix_ms()).max(5_000) as u64;
         if has_failover {

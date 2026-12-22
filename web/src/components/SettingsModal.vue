@@ -92,14 +92,16 @@ function applyAlertPreset(kind) {
 
 const tabOptions = computed(() => [
   { value: "policies", label: t("settings.tabPolicies") },
-  { value: "storage", label: t("settings.tabStorageGuard") },
+  { value: "storage", label: t("settings.tabStorage") },
+  { value: "guard", label: t("settings.tabGuard") },
   { value: "sources", label: t("settings.tabSources"), count: monitorSites.value.length || "" },
 ]);
 
 const subHintText = computed(() => {
   const tab = store.settings.activeTab;
   if (tab === "policies") return t("settings.hintPolicies");
-  if (tab === "storage") return t("settings.hintStorageGuard");
+  if (tab === "storage") return t("settings.hintStorage");
+  if (tab === "guard") return t("settings.hintGuard");
   return t("settings.hintSources");
 });
 
@@ -364,6 +366,23 @@ function toggleVideoRehostImmediate(ev) {
   fastPolicyPatch(
     { videoRehostEnabled: on },
     on ? t("settings.videoRehostOnToast") : t("settings.videoRehostOffToast")
+  );
+}
+
+function toggleBackfillUsageImmediate(ev) {
+  const on = ev.target.checked;
+  backfillUsageChecked.value = on;
+  if (store.settings.data?.sources) store.settings.data.sources.backfillImageUsage = on;
+  fastPolicyPatch(
+    { backfillImageUsage: on },
+    on ? t("settings.backfillOnToast") : t("settings.backfillOffToast")
+  );
+}
+
+function saveTrustedCdns() {
+  fastPolicyPatch(
+    { trustedCdnDomains: trustedCdnsInput.value.trim() },
+    t("settings.cdnSavedToast")
   );
 }
 
@@ -673,9 +692,6 @@ function saveSources() {
     feishuWebhookUrl: feishuWebhookInput.value.trim(),
     alertsEnabled: alertsChecked.value,
     alertPolicy: buildAlertPolicyPayload(),
-    backfillImageUsage: backfillUsageChecked.value,
-    videoRehostEnabled: videoRehostChecked.value,
-    trustedCdnDomains: trustedCdnsInput.value.trim(),
     newOpsPassword: newOpsPwdInput.value.trim(),
   }, t("common.saved")).then((ok) => {
     if (ok) {
@@ -925,9 +941,46 @@ const feishuReady = computed(() => {
               </div>
             </div>
           </div>
+
+          <div class="ka-switch-group">
+            <label class="ka-switch-card" style="padding:10px 12px">
+              <div class="ka-switch-info">
+                <strong>{{ t("settings.backfillTitle") }}</strong>
+                <small>{{ t("settings.backfillDesc") }}</small>
+              </div>
+              <input type="checkbox" class="ka-toggle" :checked="backfillUsageChecked" @change="toggleBackfillUsageImmediate" />
+            </label>
+          </div>
+
+          <div class="ka-switch-group">
+            <div class="ka-switch-card" style="padding:10px 12px">
+              <div class="ka-switch-info">
+                <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
+                  <span>{{ t("settings.videoRehost") }}</span>
+                  <span class="ka-badge" :class="videoRehostChecked ? 'ok' : ''">{{ videoRehostChecked ? t("settings.videoRehostOn") : t("settings.videoRehostOff") }}</span>
+                </strong>
+                <small>{{ t("settings.videoRehostDesc") }}</small>
+              </div>
+              <input type="checkbox" class="ka-toggle" :checked="videoRehostChecked" @change="toggleVideoRehostImmediate" />
+            </div>
+            <div v-if="videoRehostChecked" class="fb-models-drawer" style="gap:8px">
+              <div style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.cdnWhitelistLabel") }}</div>
+              <div class="guard-test-row">
+                <input
+                  v-model="trustedCdnsInput"
+                  class="ka-input mono"
+                  style="flex:1;min-width:0"
+                  type="text"
+                  :placeholder="t('settings.cdnWhitelistPh')"
+                  @keydown.enter.prevent="saveTrustedCdns"
+                />
+                <button type="button" class="ka-btn sm" style="flex-shrink:0" @click="saveTrustedCdns">{{ t("common.confirm") }}</button>
+              </div>
+            </div>
+          </div>
         </div>
 
-        <!-- TAB 2: RUNTIME MEDIA STORAGE & PRE-REQUEST CONTENT GUARD -->
+        <!-- TAB 2: RUNTIME MEDIA STORAGE -->
         <div v-else-if="store.settings.activeTab === 'storage'" class="cfg-pane">
           <div class="st-panel">
             <div class="st-panel-head">
@@ -1011,7 +1064,10 @@ const feishuReady = computed(() => {
               </div>
             </div>
           </div>
+        </div>
 
+        <!-- TAB 3: PRE-REQUEST CONTENT GUARD -->
+        <div v-else-if="store.settings.activeTab === 'guard'" class="cfg-pane">
           <div class="st-panel">
             <div class="st-panel-head">
               <div class="st-panel-title">
@@ -1425,33 +1481,7 @@ const feishuReady = computed(() => {
                   </div>
                 </div>
               </div>
-              <label class="ka-switch-card" style="padding:10px 12px">
-                <div class="ka-switch-info">
-                  <strong>{{ t("settings.backfillTitle") }}</strong>
-                  <small>{{ t("settings.backfillDesc") }}</small>
-                </div>
-                <input v-model="backfillUsageChecked" type="checkbox" class="ka-toggle" />
-              </label>
-              <div class="ka-switch-card" style="padding:10px 12px">
-                <div class="ka-switch-info">
-                  <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                    <span>{{ t("settings.videoRehost") }}</span>
-                    <span class="ka-badge" :class="videoRehostChecked ? 'ok' : ''">{{ videoRehostChecked ? t("settings.videoRehostOn") : t("settings.videoRehostOff") }}</span>
-                  </strong>
-                  <small>{{ t("settings.videoRehostDesc") }}</small>
-                </div>
-                <input type="checkbox" class="ka-toggle" :checked="videoRehostChecked" @change="toggleVideoRehostImmediate" />
-              </div>
               <div class="ka-form-grid">
-                <div v-if="videoRehostChecked" class="ka-field full">
-                  <label>{{ t("settings.cdnWhitelistLabel") }}</label>
-                  <input
-                    v-model="trustedCdnsInput"
-                    class="ka-input mono"
-                    type="text"
-                    :placeholder="t('settings.cdnWhitelistPh')"
-                  />
-                </div>
                 <div class="ka-field full">
                   <label>{{ t("settings.feishuWebhookLabel") }}</label>
                   <input
@@ -1484,7 +1514,8 @@ const feishuReady = computed(() => {
             <span>{{ t("settings.reloadConfig") }}</span>
           </button>
           <div class="ka-modal-foot-actions">
-            <button v-if="store.settings.activeTab === 'storage'" type="button" class="ka-btn primary" :disabled="savingStorage || savingGuard" @click="saveStorageAndGuardAndClose">{{ t("common.save") }}</button>
+            <button v-if="store.settings.activeTab === 'storage'" type="button" class="ka-btn primary" :disabled="savingStorage" @click="saveStorageConfig">{{ t("common.save") }}</button>
+            <button v-else-if="store.settings.activeTab === 'guard'" type="button" class="ka-btn primary" :disabled="savingGuard" @click="saveGuardConfig">{{ t("common.save") }}</button>
             <button v-else-if="store.settings.activeTab === 'sources'" type="button" class="ka-btn primary" @click="saveSources">{{ t("common.save") }}</button>
             <button v-else type="button" class="ka-btn primary" @click="store.modals.settings = false">{{ t("common.close") }}</button>
           </div>

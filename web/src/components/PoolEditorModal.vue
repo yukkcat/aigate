@@ -8,26 +8,42 @@ import { t } from "../i18n";
 
 const isEdit = ref(false);
 const editId = ref("");
+const channelArchetype = ref("api"); // "api" | "pool"
 const poolName = ref("");
 const poolSite = ref("shared");
 const poolProvider = ref("new-api");
 const poolDisplay = ref("");
 const poolOrigin = ref("");
-const poolKey = ref("");
+const bizKey = ref("");
+const sysToken = ref("");
 const apiUserId = ref("");
+const useSysToken = ref(false);
+const existingUsesSysToken = ref(false);
+const statusKey = ref("");
 const poolPriority = ref(100);
 const lowBalanceUsd = ref(10);
 const allowedModelsText = ref("");
-const modelMapText = ref("");
 const relayOrigin = ref("");
 const relayKey = ref("");
-const hasExistingAuthKey = ref(false);
+const hasExistingBizKey = ref(false);
+const hasExistingSysToken = ref(false);
+const hasExistingStatusKey = ref(false);
 const hasExistingRelayKey = ref(false);
+const showDisplayOpts = ref(false);
 const showRelayFields = ref(false);
 const showCustomAdv = ref(false);
 const submitting = ref(false);
 const poolEnabled = ref(true);
 const confirmDeleteArmed = ref(false);
+
+// Visual 2-column Model Map Editor + Live Fetch Models
+const modelMapMode = ref("visual"); // "visual" | "text"
+const modelMapRows = ref([]);
+const modelMapText = ref("");
+const fetchingModels = ref(false);
+const fetchedModels = ref([]);
+const fetchModelsErr = ref("");
+const showFetchedList = ref(false);
 
 // Unified Account Pool Custom Mapping: Auto-detect vs Custom Mapping ([Visual | JSON] + Live Preview)
 const useCustomMapping = ref(false);
@@ -55,6 +71,41 @@ const previewing = ref(false);
 const previewRes = ref(null);
 const showRawJson = ref(false);
 
+const INVALID_KEY_RE = /[^\x21-\x7e]/;
+
+function hasInvalidKeyChars(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return false;
+  return INVALID_KEY_RE.test(trimmed);
+}
+
+function sanitizeKeyValue(raw) {
+  let s = String(raw || "").trim();
+  s = s.replace(/^bearer\s+/i, "");
+  return s.replace(/[^\x21-\x7e]+/g, "");
+}
+
+const bizKeyInvalid = computed(() => hasInvalidKeyChars(bizKey.value));
+const sysTokenInvalid = computed(() => hasInvalidKeyChars(sysToken.value));
+const statusKeyInvalid = computed(() => hasInvalidKeyChars(statusKey.value));
+const relayKeyInvalid = computed(() => hasInvalidKeyChars(relayKey.value));
+
+const archetypeOpts = computed(() => [
+  { value: "api", label: t("poolModal.archApi") },
+  { value: "pool", label: t("poolModal.archPool") },
+]);
+
+const apiProviderOpts = computed(() => [
+  { value: "new-api", label: t("poolModal.provNewApi") },
+  { value: "sub2api", label: t("poolModal.provSub2Api") },
+  { value: "relay-only", label: t("poolModal.provRelayOnly") },
+]);
+
+const modelMapModeOpts = computed(() => [
+  { value: "visual", label: t("poolModal.mmModeTable") },
+  { value: "text", label: t("poolModal.mmModeText") },
+]);
+
 const mappingModeOpts = computed(() => [
   { value: "visual", label: t("poolModal.modeVisual") },
   { value: "json", label: t("poolModal.modeJson") },
@@ -72,6 +123,96 @@ const toneOpts = computed(() => [
 const mappingPresets = computed(() => {
   const list = store.settings.data?.poolMappingPresets;
   return Array.isArray(list) ? list : [];
+});
+
+watch(channelArchetype, (next) => {
+  if (next === "pool") {
+    poolProvider.value = "pool";
+  } else if (poolProvider.value === "pool") {
+    poolProvider.value = "new-api";
+  }
+});
+
+function makeModelMapRow(from = "", to = "") {
+  return {
+    _k: "mm_" + Math.random().toString(36).slice(2, 9),
+    from: String(from || ""),
+    to: String(to || ""),
+  };
+}
+
+function modelMapObjToRows(obj) {
+  if (!obj || typeof obj !== "object") return [];
+  return Object.entries(obj)
+    .filter(([k, v]) => String(k || "").trim() && String(v || "").trim())
+    .map(([k, v]) => makeModelMapRow(k, v));
+}
+
+function modelMapRowsToObj(rows) {
+  const out = {};
+  for (const r of rows || []) {
+    const k = String(r.from || "").trim();
+    const v = String(r.to || "").trim();
+    if (k && v) out[k] = v;
+  }
+  return out;
+}
+
+function modelMapTextToObj(raw) {
+  const out = {};
+  for (const seg of String(raw || "").split(/[,;\n，；]+/)) {
+    const trimmed = seg.trim();
+    if (!trimmed) continue;
+    const m = trimmed.match(/^(.+?)\s*(?:->|=|:)\s*(.+)$/);
+    if (m && m[1].trim() && m[2].trim()) {
+      out[m[1].trim()] = m[2].trim();
+    }
+  }
+  return out;
+}
+
+function modelMapObjToText(obj) {
+  return Object.entries(obj || {})
+    .filter(([k, v]) => k && v)
+    .map(([k, v]) => `${k} = ${v}`)
+    .join("\n");
+}
+
+function addModelMapRow(prefillTo = "") {
+  modelMapRows.value.push(makeModelMapRow("", prefillTo));
+}
+
+function removeModelMapRow(idx) {
+  modelMapRows.value.splice(idx, 1);
+}
+
+function applyFetchedModelChip(mid) {
+  if (modelMapMode.value === "text") {
+    const cur = modelMapText.value.trim();
+    modelMapText.value = cur ? `${cur}\n${mid} = ${mid}` : `${mid} = ${mid}`;
+    return;
+  }
+  const emptyRow = modelMapRows.value.find((r) => !String(r.to || "").trim());
+  if (emptyRow) {
+    emptyRow.to = mid;
+  } else {
+    modelMapRows.value.push(makeModelMapRow(mid, mid));
+  }
+}
+
+watch(modelMapMode, (next, prev) => {
+  if (next === "text" && prev === "visual") {
+    modelMapText.value = modelMapObjToText(modelMapRowsToObj(modelMapRows.value));
+  } else if (next === "visual" && prev === "text") {
+    modelMapRows.value = modelMapObjToRows(modelMapTextToObj(modelMapText.value));
+  }
+});
+
+const modelMapCount = computed(() => {
+  if (modelMapMode.value === "text") {
+    return Object.keys(modelMapTextToObj(modelMapText.value)).length;
+  }
+  return Object.keys(modelMapRowsToObj(modelMapRows.value)).length;
 });
 
 function toneColorVar(tone) {
@@ -252,18 +393,14 @@ function applyCustomPreset(presetObj) {
 
 const siteOpts = computed(() => {
   const sites = store.settings.data?.monitorSites || store.data?.monitorSites || [];
-  const list = sites.map((s) => ({ value: s.id, label: s.name || s.id }));
-  if (!list.length) list.push({ value: "dedicated", label: t("poolModal.defaultPrimarySite") });
-  list.push({ value: "shared", label: t("common.sharedSites") });
+  const list = [{ value: "shared", label: t("common.sharedSites") }];
+  for (const s of sites) {
+    if (s && s.id && s.id !== "shared") {
+      list.push({ value: s.id, label: s.name || s.id });
+    }
+  }
   return list;
 });
-
-const providerOpts = computed(() => [
-  { value: "new-api", label: t("poolModal.provNewApi") },
-  { value: "sub2api", label: t("poolModal.provSub2Api") },
-  { value: "relay-only", label: t("poolModal.provRelayOnly") },
-  { value: "pool", label: t("poolModal.provSelfPool") },
-]);
 
 const isRelayOnly = computed(() => poolProvider.value === "relay-only");
 const isBalanceProvider = computed(() => poolProvider.value === "new-api" || poolProvider.value === "sub2api");
@@ -290,8 +427,14 @@ watch(
     previewing.value = false;
     previewRes.value = null;
     showRawJson.value = false;
+    fetchingModels.value = false;
+    fetchedModels.value = [];
+    fetchModelsErr.value = "";
+    showFetchedList.value = false;
     mappingEditorMode.value = "visual";
     mappingJsonError.value = "";
+    modelMapMode.value = "visual";
+
     if (p && p.id) {
       isEdit.value = true;
       editId.value = p.id;
@@ -299,22 +442,46 @@ watch(
       confirmDeleteArmed.value = false;
       poolName.value = p.name || "";
       poolSite.value = p.site || "shared";
-      poolProvider.value = normalizeUiProvider(p.provider);
+      const uiProv = normalizeUiProvider(p.provider);
+      poolProvider.value = uiProv;
+      channelArchetype.value = uiProv === "pool" ? "pool" : "api";
       poolDisplay.value = p.originDisplay || "";
       poolOrigin.value = p.origin || "";
-      poolKey.value = "";
-      apiUserId.value = p.apiUserId || "";
+      bizKey.value = "";
+      sysToken.value = "";
+      statusKey.value = "";
+      relayKey.value = "";
+      apiUserId.value = String(p.apiUserId || "").trim();
+
+      const usesSys = uiProv === "new-api" && Boolean(apiUserId.value);
+      existingUsesSysToken.value = usesSys;
+      useSysToken.value = usesSys;
+      if (uiProv === "new-api") {
+        hasExistingBizKey.value = usesSys ? Boolean(p.hasRelayKey) : Boolean(p.hasAuthKey);
+        hasExistingSysToken.value = usesSys ? Boolean(p.hasAuthKey) : false;
+        hasExistingStatusKey.value = false;
+        hasExistingRelayKey.value = Boolean(p.hasRelayKey);
+      } else if (uiProv === "pool") {
+        hasExistingBizKey.value = false;
+        hasExistingSysToken.value = false;
+        hasExistingStatusKey.value = Boolean(p.hasAuthKey);
+        hasExistingRelayKey.value = Boolean(p.hasRelayKey);
+      } else {
+        hasExistingBizKey.value = Boolean(p.hasAuthKey || p.hasRelayKey);
+        hasExistingSysToken.value = false;
+        hasExistingStatusKey.value = false;
+        hasExistingRelayKey.value = Boolean(p.hasRelayKey);
+      }
+
       poolPriority.value = Number.isFinite(Number(p.priority)) ? Number(p.priority) : 100;
       lowBalanceUsd.value = Number.isFinite(Number(p.lowBalanceUsd)) ? Number(p.lowBalanceUsd) : 0;
       allowedModelsText.value = Array.isArray(p.allowedModels) ? p.allowedModels.join(", ") : "";
-      modelMapText.value = p.modelMap && typeof p.modelMap === "object"
-        ? Object.entries(p.modelMap).map(([k, v]) => `${k}=${v}`).join(", ")
-        : "";
+      const mmObj = p.modelMap && typeof p.modelMap === "object" ? p.modelMap : {};
+      modelMapRows.value = modelMapObjToRows(mmObj);
+      modelMapText.value = modelMapObjToText(mmObj);
       relayOrigin.value = p.relayOrigin || "";
-      relayKey.value = "";
-      hasExistingAuthKey.value = Boolean(p.hasAuthKey);
-      hasExistingRelayKey.value = Boolean(p.hasRelayKey);
       showRelayFields.value = Boolean(p.relayOrigin || p.hasRelayKey);
+      showDisplayOpts.value = Boolean((p.originDisplay && p.originDisplay.trim()) || (Number(p.priority) && Number(p.priority) !== 100));
       const cm = p.customMapping || {};
       useCustomMapping.value = hasSavedCustomMapping(cm) || p.provider === "custom-json";
       loadMappingIntoVisual(cm);
@@ -325,20 +492,30 @@ watch(
       poolEnabled.value = true;
       confirmDeleteArmed.value = false;
       poolName.value = (p && p.name) || "";
-      poolSite.value = (p && p.site) || siteOpts.value[0]?.value || "shared";
-      poolProvider.value = p && p.provider ? normalizeUiProvider(p.provider) : "new-api";
+      poolSite.value = (p && p.site) || "shared";
+      const uiProv = p && p.provider ? normalizeUiProvider(p.provider) : "new-api";
+      poolProvider.value = uiProv;
+      channelArchetype.value = uiProv === "pool" ? "pool" : "api";
       poolDisplay.value = (p && p.originDisplay) || "";
       poolOrigin.value = (p && p.origin) || "";
-      poolKey.value = "";
+      bizKey.value = "";
+      sysToken.value = "";
+      statusKey.value = "";
       apiUserId.value = (p && p.apiUserId) || "";
+      existingUsesSysToken.value = false;
+      useSysToken.value = Boolean(apiUserId.value);
       poolPriority.value = (p && Number.isFinite(Number(p.priority))) ? Number(p.priority) : 100;
       lowBalanceUsd.value = (p && Number.isFinite(Number(p.lowBalanceUsd))) ? Number(p.lowBalanceUsd) : 10;
       allowedModelsText.value = "";
+      modelMapRows.value = [];
       modelMapText.value = "";
       relayOrigin.value = "";
       relayKey.value = "";
-      hasExistingAuthKey.value = false;
+      hasExistingBizKey.value = false;
+      hasExistingSysToken.value = false;
+      hasExistingStatusKey.value = false;
       hasExistingRelayKey.value = false;
+      showDisplayOpts.value = false;
       showRelayFields.value = false;
       useCustomMapping.value = false;
       loadMappingIntoVisual({});
@@ -371,6 +548,50 @@ async function openPoolSpecFromModal() {
   }
 }
 
+async function fetchUpstreamModelsNow() {
+  const origin = (isUnifiedPool.value && relayOrigin.value.trim()) ? relayOrigin.value.trim() : poolOrigin.value.trim();
+  if (!isEdit.value && !origin) {
+    toast(t("poolModal.errOriginRequired"), "warn");
+    return;
+  }
+  const candidateBiz = isUnifiedPool.value ? relayKey.value.trim() : bizKey.value.trim();
+  const candidateAuth = isUnifiedPool.value ? statusKey.value.trim() : (useSysToken.value ? sysToken.value.trim() : bizKey.value.trim());
+  if (hasInvalidKeyChars(candidateBiz) || hasInvalidKeyChars(candidateAuth)) {
+    toast(t("poolModal.errKeyInvalid"), "warn");
+    return;
+  }
+  fetchingModels.value = true;
+  fetchModelsErr.value = "";
+  try {
+    const r = await fetch(buildUrl("/ops/pools"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        action: "fetch_models",
+        id: isEdit.value ? editId.value : "",
+        origin: poolOrigin.value.trim(),
+        relayOrigin: isUnifiedPool.value ? relayOrigin.value.trim() : "",
+        relayKey: candidateBiz,
+        authKey: candidateAuth,
+      }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) {
+      fetchModelsErr.value = d.error || `HTTP ${r.status}`;
+      toast(fetchModelsErr.value, "danger");
+    } else {
+      fetchedModels.value = Array.isArray(d.models) ? d.models : [];
+      showFetchedList.value = fetchedModels.value.length > 0;
+      toast(t("poolModal.fetchModelsOkToast", { n: fetchedModels.value.length }));
+    }
+  } catch (err) {
+    fetchModelsErr.value = err.message || t("common.networkError");
+    toast(fetchModelsErr.value, "danger");
+  } finally {
+    fetchingModels.value = false;
+  }
+}
+
 async function runPreviewProbe() {
   const cm = resolveEffectiveCustomMapping();
   if (cm === undefined) {
@@ -380,6 +601,10 @@ async function runPreviewProbe() {
   const origin = poolOrigin.value.trim();
   if (!isEdit.value && !origin) {
     toast(t("poolModal.errOriginForProbe"), "warn");
+    return;
+  }
+  if (statusKeyInvalid.value) {
+    toast(t("poolModal.errKeyInvalid"), "warn");
     return;
   }
   previewing.value = true;
@@ -394,8 +619,8 @@ async function runPreviewProbe() {
         name: poolName.value.trim() || t("poolModal.previewDefaultName"),
         provider: poolProvider.value,
         origin,
-        authKey: poolKey.value.trim(),
-        apiUserId: poolProvider.value === "new-api" ? apiUserId.value.trim() : "",
+        authKey: statusKey.value.trim(),
+        apiUserId: "",
         customMapping: cm,
       }),
     });
@@ -441,6 +666,18 @@ async function submit() {
     toast(t("poolModal.errOriginRequired"), "warn");
     return;
   }
+  if (
+    (isRelayUpstream.value && bizKeyInvalid.value)
+    || (poolProvider.value === "new-api" && useSysToken.value && sysTokenInvalid.value)
+    || (isUnifiedPool.value && (statusKeyInvalid.value || relayKeyInvalid.value))
+  ) {
+    toast(t("poolModal.errKeyInvalid"), "warn");
+    return;
+  }
+  if (poolProvider.value === "new-api" && useSysToken.value && !apiUserId.value.trim()) {
+    toast(t("poolModal.errUserIdRequired"), "warn");
+    return;
+  }
   const customMapping = resolveEffectiveCustomMapping();
   if (customMapping === undefined) {
     toast(mappingJsonError.value || t("poolModal.errFixJsonFirst"), "warn");
@@ -452,14 +689,36 @@ async function submit() {
     .split(/[,;\n，；]+/)
     .map((s) => s.trim())
     .filter(Boolean);
-  const modelMap = {};
-  for (const seg of modelMapText.value.split(/[,;\n，；]+/)) {
-    const trimmed = seg.trim();
-    if (!trimmed) continue;
-    const m = trimmed.match(/^(.+?)\s*(?:->|=|:)\s*(.+)$/);
-    if (m && m[1].trim() && m[2].trim()) {
-      modelMap[m[1].trim()] = m[2].trim();
+  const modelMap = modelMapMode.value === "text"
+    ? modelMapTextToObj(modelMapText.value)
+    : modelMapRowsToObj(modelMapRows.value);
+
+  let outAuthKey = "";
+  let outRelayKey = "";
+  let outApiUserId = "";
+  let clearSystemToken = false;
+
+  if (poolProvider.value === "new-api") {
+    if (useSysToken.value) {
+      outAuthKey = sysToken.value.trim();
+      outRelayKey = bizKey.value.trim();
+      outApiUserId = apiUserId.value.trim();
+    } else {
+      outAuthKey = bizKey.value.trim();
+      outRelayKey = "";
+      outApiUserId = "";
+      if (isEdit.value && existingUsesSysToken.value) {
+        clearSystemToken = true;
+      }
     }
+  } else if (isRelayUpstream.value) {
+    outAuthKey = bizKey.value.trim();
+    outRelayKey = "";
+    outApiUserId = "";
+  } else {
+    outAuthKey = statusKey.value.trim();
+    outRelayKey = relayKey.value.trim();
+    outApiUserId = "";
   }
 
   submitting.value = true;
@@ -467,19 +726,20 @@ async function submit() {
     action: isEdit.value ? "update" : "add",
     ...(isEdit.value ? { id: editId.value } : {}),
     name,
-    site: poolSite.value,
+    site: poolSite.value || "shared",
     provider: poolProvider.value,
     origin,
     originDisplay: poolDisplay.value.trim(),
-    authKey: poolKey.value.trim(),
-    apiUserId: poolProvider.value === "new-api" ? apiUserId.value.trim() : "",
+    authKey: outAuthKey,
+    relayKey: outRelayKey,
+    apiUserId: outApiUserId,
+    ...(clearSystemToken ? { clearSystemToken: true } : {}),
     priority: priNum,
     lowBalanceUsd: isBalanceProvider.value ? Math.max(0, Number(lowBalanceUsd.value) || 0) : 0,
     allowedModels,
     modelMap,
     customMapping,
     relayOrigin: isRelayUpstream.value ? "" : relayOrigin.value.trim(),
-    relayKey: (isRelayUpstream.value && poolProvider.value !== "new-api") ? "" : relayKey.value.trim(),
   };
 
   const ok = await postPoolAction(payload, isEdit.value ? t("poolModal.savedToast") : t("poolModal.addedToast"));
@@ -524,32 +784,28 @@ async function clickDeleteNode() {
       </header>
 
       <div v-if="store.modals.poolEditor" class="ka-modal-body-scroll">
-        <div class="pool-editor-hint-row">
-          <div style="font-size:12px;color:var(--st-text-3);line-height:1.5;flex:1;min-width:0">
-            <template v-if="poolProvider === 'new-api'">{{ t("poolModal.hintNewApi") }}</template>
-            <template v-else-if="poolProvider === 'sub2api'">{{ t("poolModal.hintSub2Api") }}</template>
-            <template v-else-if="poolProvider === 'relay-only'">{{ t("poolModal.hintRelayOnly") }}</template>
-            <template v-else>{{ t("poolModal.hintSelfPool") }}</template>
-          </div>
+        <!-- Clear 2-Archetype Switcher: API Relay Channel vs Self-Hosted Pool -->
+        <div class="pool-editor-hint-row" style="align-items:center">
+          <SegmentedTabs v-model="channelArchetype" :options="archetypeOpts" size="sm" />
           <button v-if="isUnifiedPool" type="button" class="ka-btn xs" @click="openPoolSpecFromModal">{{ t("poolModal.viewSpecBtn") }}</button>
         </div>
 
+        <div style="font-size:12px;color:var(--st-text-3);line-height:1.5">
+          <template v-if="poolProvider === 'new-api'">{{ t("poolModal.hintNewApi") }}</template>
+          <template v-else-if="poolProvider === 'sub2api'">{{ t("poolModal.hintSub2Api") }}</template>
+          <template v-else-if="poolProvider === 'relay-only'">{{ t("poolModal.hintRelayOnly") }}</template>
+          <template v-else>{{ t("poolModal.hintSelfPool") }}</template>
+        </div>
+
+        <!-- Core Identity & Endpoint -->
         <div class="ka-form-grid">
-          <div class="ka-field">
+          <div class="ka-field" :class="{ full: isUnifiedPool }">
             <label>{{ t("poolModal.nameLabel") }}</label>
             <input v-model="poolName" class="ka-input" type="text" :placeholder="t('poolModal.namePh')" />
           </div>
-          <div class="ka-field">
-            <label>{{ t("poolModal.siteLabel") }}</label>
-            <CustomSelect v-model="poolSite" :options="siteOpts" />
-          </div>
-          <div class="ka-field">
+          <div v-if="!isUnifiedPool" class="ka-field">
             <label>{{ t("poolModal.providerLabel") }}</label>
-            <CustomSelect v-model="poolProvider" :options="providerOpts" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("poolModal.displayNameLabel") }}</label>
-            <input v-model="poolDisplay" class="ka-input" type="text" :placeholder="t('poolModal.displayNamePh')" />
+            <CustomSelect v-model="poolProvider" :options="apiProviderOpts" />
           </div>
           <div class="ka-field full">
             <label>{{ isRelayUpstream ? t("poolModal.apiOriginLabel") : t("poolModal.statusOriginLabel") }}</label>
@@ -560,63 +816,198 @@ async function clickDeleteNode() {
               :placeholder="isEdit && !poolOrigin ? t('settings.feishuWebhookConfigured') : (isRelayUpstream ? 'https://api.example.com' : 'http://127.0.0.1:3001 / https://pool.example.com/status')"
             />
           </div>
-          <div class="ka-field" :class="{ full: poolProvider !== 'new-api' }">
-            <label>
-              <template v-if="poolProvider === 'new-api'">{{ apiUserId.trim() ? t("poolModal.sysTokenLabel") : t("poolModal.keyOrTokenLabel") }}</template>
-              <template v-else-if="isRelayUpstream">{{ t("poolModal.apiKeyLabel") }}</template>
-              <template v-else>{{ t("poolModal.statusKeyLabel") }}</template>
-            </label>
-            <input
-              v-model="poolKey"
+
+          <!-- API Relay Channel: Always-visible Business Inference Key -->
+          <template v-if="isRelayUpstream">
+            <div class="ka-field" :class="{ full: !isBalanceProvider }">
+              <div class="ka-field-head">
+                <label>{{ t("poolModal.bizApiKeyLabel") }}</label>
+                <span v-if="hasExistingBizKey" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+              </div>
+              <input
+                v-model="bizKey"
+                class="ka-input mono"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="hasExistingBizKey ? t('settings.feishuWebhookConfigured') : 'sk-...'"
+              />
+              <div v-if="bizKeyInvalid" class="key-warn-bar">
+                <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                <button type="button" class="ka-btn xs" @click="bizKey = sanitizeKeyValue(bizKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
+              </div>
+            </div>
+            <div v-if="isBalanceProvider" class="ka-field">
+              <label>{{ t("poolModal.lowBalLabel") }}</label>
+              <input v-model.number="lowBalanceUsd" class="ka-input mono" type="number" min="0" step="1" placeholder="10" />
+            </div>
+          </template>
+
+          <!-- Self-Hosted Pool: Status Endpoint Auth Key -->
+          <template v-else>
+            <div class="ka-field full">
+              <div class="ka-field-head">
+                <label>{{ t("poolModal.statusKeyLabel") }}</label>
+                <span v-if="hasExistingStatusKey" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+              </div>
+              <input
+                v-model="statusKey"
+                class="ka-input mono"
+                type="password"
+                autocomplete="new-password"
+                :placeholder="hasExistingStatusKey ? t('settings.feishuWebhookConfigured') : t('poolModal.statusKeyPh')"
+              />
+              <div v-if="statusKeyInvalid" class="key-warn-bar">
+                <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                <button type="button" class="ka-btn xs" @click="statusKey = sanitizeKeyValue(statusKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- New-API Optional Separate Account Balance Monitoring (System Access Token + User ID) -->
+        <div v-if="poolProvider === 'new-api'" class="ka-switch-group">
+          <label class="ka-switch-card" style="padding:10px 12px">
+            <div class="ka-switch-info">
+              <strong style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span>{{ t("poolModal.sysTokenCardTitle") }}</span>
+                <span v-if="hasExistingSysToken && useSysToken" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+              </strong>
+              <small>{{ t("poolModal.sysTokenCardDesc") }}</small>
+            </div>
+            <input v-model="useSysToken" type="checkbox" class="ka-toggle" />
+          </label>
+          <div v-if="useSysToken" class="fb-models-drawer" style="gap:8px">
+            <div class="ka-form-grid" style="gap:8px">
+              <div class="ka-field">
+                <label>{{ t("poolModal.sysTokenLabel") }}</label>
+                <input
+                  v-model="sysToken"
+                  class="ka-input mono"
+                  type="password"
+                  autocomplete="new-password"
+                  :placeholder="hasExistingSysToken ? t('settings.feishuWebhookConfigured') : t('poolModal.sysTokenPh')"
+                />
+                <div v-if="sysTokenInvalid" class="key-warn-bar">
+                  <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                  <button type="button" class="ka-btn xs" @click="sysToken = sanitizeKeyValue(sysToken)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                </div>
+              </div>
+              <div class="ka-field">
+                <label>{{ t("poolModal.userIdLabel") }}</label>
+                <input
+                  v-model="apiUserId"
+                  class="ka-input mono"
+                  type="text"
+                  :placeholder="t('poolModal.userIdPh')"
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Model Alias Mapping (Visual 2-Column Table + 1-Click Fetch Upstream Models) -->
+        <div class="mm-editor-box">
+          <div class="fb-chain-topbar">
+            <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+              <span style="font-size:12px;color:var(--st-text);font-weight:580;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                <span>{{ t("poolModal.modelMapTitle") }}</span>
+                <span v-if="modelMapCount > 0" class="ka-badge info mono" style="height:18px;padding:0 6px;font-size:10px">{{ modelMapCount }}</span>
+              </span>
+              <span style="font-size:11px;color:var(--st-text-3)">{{ t("poolModal.modelMapSub") }}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+              <button type="button" class="ka-btn xs" :disabled="fetchingModels" @click="fetchUpstreamModelsNow">
+                {{ fetchingModels ? t("poolModal.fetchingModelsBtn") : t("poolModal.fetchModelsBtn") }}
+              </button>
+              <SegmentedTabs v-model="modelMapMode" :options="modelMapModeOpts" size="xs" />
+            </div>
+          </div>
+
+          <div v-if="fetchedModels.length" class="mm-fetched-strip">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <span class="ka-badge ok" style="height:20px;padding:0 7px;font-size:10.5px">
+                <span class="tag-dot"></span>{{ t("poolModal.fetchedCountBadge", { n: fetchedModels.length }) }}
+              </span>
+              <button type="button" class="ka-btn xs" @click="showFetchedList = !showFetchedList">
+                {{ showFetchedList ? t("common.collapse") : t("poolModal.showFetchedBtn") }}
+              </button>
+            </div>
+            <div v-if="showFetchedList" class="mm-fetched-chips">
+              <button
+                v-for="mid in fetchedModels.slice(0, 60)"
+                :key="mid"
+                type="button"
+                class="pol-pill mono"
+                style="font-size:10.5px;height:22px;padding:0 8px"
+                :title="t('poolModal.clickToFillModelTip')"
+                @click="applyFetchedModelChip(mid)"
+              >
+                {{ mid }}
+              </button>
+              <span v-if="fetchedModels.length > 60" style="font-size:11px;color:var(--st-text-3);align-self:center">
+                +{{ fetchedModels.length - 60 }}
+              </span>
+            </div>
+          </div>
+
+          <datalist :id="'upstream-models-dl-' + (editId || 'new')">
+            <option v-for="mid in fetchedModels" :key="mid" :value="mid" />
+          </datalist>
+
+          <template v-if="modelMapMode === 'visual'">
+            <div v-if="modelMapRows.length" class="mm-table-list">
+              <div class="mm-head-row">
+                <span>{{ t("poolModal.mmColFrom") }}</span>
+                <span></span>
+                <span>{{ t("poolModal.mmColTo") }}</span>
+                <span></span>
+              </div>
+              <div v-for="(row, rIdx) in modelMapRows" :key="row._k" class="mm-row">
+                <input
+                  v-model="row.from"
+                  class="ka-input mono"
+                  type="text"
+                  :placeholder="t('poolModal.mmFromPh')"
+                />
+                <span class="mm-arrow mono">-></span>
+                <input
+                  v-model="row.to"
+                  class="ka-input mono"
+                  type="text"
+                  :list="'upstream-models-dl-' + (editId || 'new')"
+                  :placeholder="t('poolModal.mmToPh')"
+                />
+                <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeModelMapRow(rIdx)">×</button>
+              </div>
+            </div>
+            <div v-else style="font-size:11.5px;color:var(--st-text-3);padding:4px 2px">
+              {{ t("poolModal.mmEmptyHint") }}
+            </div>
+            <div>
+              <button type="button" class="ka-btn xs" @click="addModelMapRow('')">{{ t("poolModal.addMappingRowBtn") }}</button>
+            </div>
+          </template>
+
+          <template v-else>
+            <textarea
+              v-model="modelMapText"
               class="ka-input mono"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="hasExistingAuthKey ? t('settings.feishuWebhookConfigured') : (poolProvider === 'new-api' ? t('poolModal.keyOrTokenPh') : (isRelayUpstream ? 'sk-...' : t('poolModal.statusKeyPh')))"
-            />
-          </div>
-          <div v-if="poolProvider === 'new-api'" class="ka-field">
-            <label>{{ t("poolModal.userIdLabel") }}</label>
-            <input
-              v-model="apiUserId"
-              class="ka-input mono"
-              type="text"
-              :placeholder="t('poolModal.userIdPh')"
-            />
-          </div>
-          <div v-if="poolProvider === 'new-api' && apiUserId.trim()" class="ka-field full">
-            <label>{{ t("poolModal.bizRelayKeyLabel") }}</label>
-            <input
-              v-model="relayKey"
-              class="ka-input mono"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="hasExistingRelayKey ? t('settings.feishuWebhookConfigured') : t('poolModal.bizRelayKeyPh')"
-            />
-          </div>
-          <div v-if="isBalanceProvider" class="ka-field">
-            <label>{{ t("poolModal.lowBalLabel") }}</label>
-            <input v-model.number="lowBalanceUsd" class="ka-input mono" type="number" min="0" step="1" placeholder="10" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("poolModal.priorityLabel") }}</label>
-            <input v-model.number="poolPriority" class="ka-input mono" type="number" min="1" max="9999" placeholder="100" />
-          </div>
-          <div class="ka-field" :class="{ full: isBalanceProvider }">
+              rows="4"
+              spellcheck="false"
+              :placeholder="t('poolModal.modelMapPh')"
+            ></textarea>
+          </template>
+        </div>
+
+        <!-- Allowed Models Allowlist -->
+        <div class="ka-form-grid">
+          <div class="ka-field full">
             <label>{{ t("poolModal.allowedModelsLabel") }}</label>
             <input
               v-model="allowedModelsText"
               class="ka-input mono"
               type="text"
               :placeholder="t('poolModal.allowedModelsPh')"
-            />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("poolModal.modelMapLabel") }}</label>
-            <input
-              v-model="modelMapText"
-              class="ka-input mono"
-              type="text"
-              :placeholder="t('poolModal.modelMapPh')"
             />
           </div>
         </div>
@@ -791,13 +1182,22 @@ async function clickDeleteNode() {
           </div>
         </div>
 
-        <div v-if="!isRelayUpstream || showRelayFields">
+        <!-- Optional Self-Hosted Pool Separate Relay Origin & Key -->
+        <div v-if="isUnifiedPool" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <button type="button" class="ka-btn xs" @click="showRelayFields = !showRelayFields">
             {{ showRelayFields ? t("poolModal.hideRelayBtn") : t("poolModal.showRelayBtn") }}
           </button>
+          <button type="button" class="ka-btn xs" @click="showDisplayOpts = !showDisplayOpts">
+            {{ showDisplayOpts ? t("poolModal.hideDisplayOptsBtn") : t("poolModal.showDisplayOptsBtn") }}
+          </button>
+        </div>
+        <div v-else>
+          <button type="button" class="ka-btn xs" @click="showDisplayOpts = !showDisplayOpts">
+            {{ showDisplayOpts ? t("poolModal.hideDisplayOptsBtn") : t("poolModal.showDisplayOptsBtn") }}
+          </button>
         </div>
 
-        <div v-if="!isRelayUpstream && showRelayFields" class="ka-form-grid">
+        <div v-if="isUnifiedPool && showRelayFields" class="ka-form-grid">
           <div class="ka-field full">
             <label>{{ t("poolModal.relayOriginLabel") }}</label>
             <input v-model="relayOrigin" class="ka-input mono" type="text" placeholder="http://127.0.0.1:3001" />
@@ -811,6 +1211,26 @@ async function clickDeleteNode() {
               autocomplete="new-password"
               :placeholder="hasExistingRelayKey ? t('settings.feishuWebhookConfigured') : 'sk-...'"
             />
+            <div v-if="relayKeyInvalid" class="key-warn-bar">
+              <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+              <button type="button" class="ka-btn xs" @click="relayKey = sanitizeKeyValue(relayKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Collapsible Display & Multi-Pool Priority Options -->
+        <div v-if="showDisplayOpts" class="ka-form-grid" style="padding-top:4px;border-top:1px dashed var(--st-border)">
+          <div class="ka-field">
+            <label>{{ t("poolModal.displayNameLabel") }}</label>
+            <input v-model="poolDisplay" class="ka-input" type="text" :placeholder="t('poolModal.displayNamePh')" />
+          </div>
+          <div class="ka-field">
+            <label>{{ t("poolModal.priorityLabel") }}</label>
+            <input v-model.number="poolPriority" class="ka-input mono" type="number" min="1" max="9999" placeholder="100" />
+          </div>
+          <div class="ka-field full">
+            <label>{{ t("poolModal.siteLabel") }}</label>
+            <CustomSelect v-model="poolSite" :options="siteOpts" />
           </div>
         </div>
 

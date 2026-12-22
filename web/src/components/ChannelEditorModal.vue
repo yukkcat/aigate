@@ -11,6 +11,15 @@ const editIdx = ref(-1);
 const showAdvanced = ref(false);
 const saving = ref(false);
 
+const INVALID_KEY_RE = /[^\x21-\x7e]/;
+function hasInvalidKeyChars(raw) {
+  const s = String(raw || "").trim();
+  return Boolean(s && INVALID_KEY_RE.test(s));
+}
+function sanitizeKeyValue(raw) {
+  return String(raw || "").trim().replace(/^bearer\s+/i, "").replace(/[^\x21-\x7e]+/g, "");
+}
+
 const form = ref({
   id: "",
   label: "",
@@ -18,6 +27,8 @@ const form = ref({
   protoMode: "openai_image",
   kind: "openai",
   rule: "openai-image",
+  primary_mode: "origin", // "pools" | "origin"
+  primary_pools: [],
   primary_origin: "",
   fallback_origin: "",
   fallback_pools: [],
@@ -25,6 +36,7 @@ const form = ref({
   enable_fallback: false,
   size_intercept_enabled: false,
   fallback_retries: 0,
+  timeout_sec: 0,
   fallback_group: "",
   folder: "img",
   oss_origin: "",
@@ -35,6 +47,14 @@ const form = ref({
 const stepModeOptions = computed(() => [
   { value: "pools", label: t("channelModal.stepModePools") },
   { value: "origin", label: t("channelModal.stepModeOrigin") },
+]);
+
+const routeTimeoutPresets = computed(() => [
+  { val: 0, label: t("settings.hopTimeoutFollowGlobal") },
+  { val: 180, label: "3m" },
+  { val: 300, label: "5m" },
+  { val: 600, label: "10m" },
+  { val: 1200, label: "20m" },
 ]);
 
 function serializeModelMap(mm) {
@@ -153,6 +173,13 @@ function toggleStepPool(step, poolId) {
   if (set.has(poolId)) set.delete(poolId);
   else set.add(poolId);
   step.pools = Array.from(set);
+}
+
+function togglePrimaryPool(poolId) {
+  const set = new Set(form.value.primary_pools || []);
+  if (set.has(poolId)) set.delete(poolId);
+  else set.add(poolId);
+  form.value.primary_pools = Array.from(set);
 }
 
 const retryCountOptions = computed(() => [
@@ -312,14 +339,47 @@ function poolProviderTag(p) {
   return t("channelModal.poolTag");
 }
 
+function poolHasInferenceKey(p) {
+  if (!p) return false;
+  if (p.provider === "new-api" && p.apiUserId && String(p.apiUserId).trim()) {
+    return Boolean(p.hasRelayKey);
+  }
+  return Boolean(p.hasRelayKey || p.hasAuthKey);
+}
+
+function poolModelMapCount(p) {
+  if (!p || !p.modelMap || typeof p.modelMap !== "object") return 0;
+  return Object.keys(p.modelMap).length;
+}
+
+function describePoolInheritance(poolIds) {
+  const ids = Array.isArray(poolIds) ? poolIds.filter(Boolean) : [];
+  if (!ids.length) return null;
+  const resolved = ids.map((id) => resolvePoolById(id));
+  const names = resolved.map((p) => p.name || p.id);
+  const withKeyCount = resolved.filter((p) => poolHasInferenceKey(p)).length;
+  const mapTotal = resolved.reduce((acc, p) => acc + poolModelMapCount(p), 0);
+  const labelText = names.length === 1 ? names[0] : `${names[0]} +${names.length - 1}`;
+  return {
+    label: labelText,
+    hasKey: withKeyCount > 0,
+    allHaveKey: withKeyCount === resolved.length,
+    mapCount: mapTotal,
+  };
+}
+
 const poolSelectOptions = computed(() =>
   availablePools.value.map((p) => {
     const tag = poolProviderTag(p);
+    const mmCnt = poolModelMapCount(p);
+    const badges = [];
+    if (tag) badges.push({ text: tag, tone: p.provider === "sub2api" ? "purple" : (p.provider === "new-api" ? "info" : "muted") });
+    if (mmCnt > 0) badges.push({ text: t("channelModal.mapBadgeShort", { n: mmCnt }), tone: "ok" });
     return {
       value: p.id,
       label: p.name || p.id,
       dot: p.enabled === false ? "var(--st-text-3)" : "var(--st-ok)",
-      badges: tag ? [{ text: tag, tone: p.provider === "sub2api" ? "purple" : (p.provider === "new-api" ? "info" : "muted") }] : [],
+      badges,
     };
   })
 );
@@ -327,6 +387,71 @@ const poolSelectOptions = computed(() =>
 function resolvePoolById(pid) {
   return availablePools.value.find((p) => p.id === pid) || { id: pid, name: pid, provider: "" };
 }
+
+const primaryInheritance = computed(() =>
+  form.value.primary_mode === "pools" ? describePoolInheritance(form.value.primary_pools) : null
+);
+
+const effectiveChainSummary = computed(() => {
+  const hops = [];
+  const routeMapCnt = Object.keys(parseModelMapStr(form.value.model_map_str)).length;
+  if (form.value.primary_mode === "pools" && form.value.primary_pools.length) {
+    const inh = describePoolInheritance(form.value.primary_pools);
+    hops.push({
+      tier: t("pools.modeShortPrimary"),
+      name: inh.label,
+      meta: [
+        inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.passthroughKeyShort"),
+        inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
+        routeMapCnt > 0 ? t("channelModal.routeMapOverrideShort", { n: routeMapCnt }) : "",
+      ].filter(Boolean).join(" | "),
+      ok: true,
+    });
+  } else if (form.value.primary_origin.trim()) {
+    hops.push({
+      tier: t("pools.modeShortPrimary"),
+      name: form.value.primary_origin.trim(),
+      meta: [
+        t("channelModal.passthroughKeyShort"),
+        routeMapCnt > 0 ? t("channelModal.routeMapOverrideShort", { n: routeMapCnt }) : "",
+      ].filter(Boolean).join(" | "),
+      ok: true,
+    });
+  }
+
+  let stepIdx = 0;
+  for (const st of form.value.fallback_chain || []) {
+    if (!st.enabled) continue;
+    const isPools = st.mode === "pools";
+    const stepMapCnt = Object.keys(parseModelMapStr(st.model_map_str)).length;
+    if (isPools && st.pools.length) {
+      stepIdx += 1;
+      const inh = describePoolInheritance(st.pools);
+      hops.push({
+        tier: `#${stepIdx}`,
+        name: st.label.trim() || inh.label,
+        meta: [
+          inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.globalKeyShort"),
+          inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
+          stepMapCnt > 0 ? t("channelModal.stepMapOverrideShort", { n: stepMapCnt }) : "",
+        ].filter(Boolean).join(" | "),
+        ok: form.value.enable_fallback,
+      });
+    } else if (!isPools && st.origin.trim()) {
+      stepIdx += 1;
+      hops.push({
+        tier: `#${stepIdx}`,
+        name: st.label.trim() || st.origin.trim(),
+        meta: [
+          (st.api_key.trim() || st.has_api_key) ? t("channelModal.customKeyShort") : t("channelModal.globalKeyShort"),
+          stepMapCnt > 0 ? t("channelModal.stepMapOverrideShort", { n: stepMapCnt }) : "",
+        ].filter(Boolean).join(" | "),
+        ok: form.value.enable_fallback,
+      });
+    }
+  }
+  return hops;
+});
 
 const monitorGroupOptions = computed(() => {
   const seen = new Set();
@@ -383,6 +508,10 @@ watch(
       const k = kindForProtoMode(pMode);
       const dfm = Array.isArray(ch.direct_fallback_models) ? ch.direct_fallback_models.join(", ") : "";
       const mms = serializeModelMap(ch.model_map);
+      const pPools = Array.isArray(ch.primary_pools) ? ch.primary_pools.filter(Boolean) : [];
+      const pOrigin = String(ch.primary_origin || "").trim();
+      const primaryMode = pPools.length > 0 ? "pools" : "origin";
+      const tSec = Number.isFinite(Number(ch.timeout_sec)) && Number(ch.timeout_sec) >= 30 ? Math.floor(Number(ch.timeout_sec)) : 0;
       const rawChain = Array.isArray(ch.fallback_chain) && ch.fallback_chain.length > 0
         ? ch.fallback_chain.map((st) => makeChainStepUi(st))
         : hydrateLegacyChain(ch);
@@ -393,20 +522,23 @@ watch(
         protoMode: pMode,
         kind: k,
         rule: normalizeLegacyRuleId(ch.rule) || defaultRuleForProtoMode(pMode),
-        primary_origin: ch.primary_origin || "",
+        primary_mode: primaryMode,
+        primary_pools: [...pPools],
+        primary_origin: pOrigin,
         fallback_origin: ch.fallback_origin || "",
         fallback_pools: Array.isArray(ch.fallback_pools) ? [...ch.fallback_pools] : [],
         fallback_chain: rawChain,
         enable_fallback: Boolean(ch.enable_fallback),
         size_intercept_enabled: Boolean(ch.size_intercept_enabled),
         fallback_retries: Number.isInteger(ch.fallback_retries) && ch.fallback_retries >= 1 ? ch.fallback_retries : 0,
+        timeout_sec: tSec,
         fallback_group: ch.fallback_group || "",
         folder: ch.folder || defaultFolderForProtoMode(pMode),
         oss_origin: ch.oss_origin || "",
         direct_fallback_models_str: dfm,
         model_map_str: mms,
       };
-      showAdvanced.value = Boolean(ch.fallback_group || ch.oss_origin || dfm || mms);
+      showAdvanced.value = Boolean(ch.fallback_group || ch.oss_origin || dfm || mms || tSec > 0);
     } else {
       isEdit.value = false;
       editIdx.value = -1;
@@ -418,6 +550,8 @@ watch(
         protoMode: "openai_image",
         kind: "openai",
         rule: "openai-image",
+        primary_mode: availablePools.value.length > 0 ? "pools" : "origin",
+        primary_pools: [],
         primary_origin: "",
         fallback_origin: "",
         fallback_pools: [],
@@ -425,6 +559,7 @@ watch(
         enable_fallback: false,
         size_intercept_enabled: false,
         fallback_retries: 0,
+        timeout_sec: 0,
         fallback_group: "",
         folder: "oai",
         oss_origin: "",
@@ -439,7 +574,10 @@ watch(
 async function submit() {
   const label = form.value.label.trim();
   let prefix = form.value.prefix.trim();
-  const primary = form.value.primary_origin.trim();
+  const isPrimaryPools = form.value.primary_mode === "pools";
+  const primaryPools = isPrimaryPools ? (form.value.primary_pools || []).filter(Boolean) : [];
+  const primaryOrigin = isPrimaryPools ? "" : form.value.primary_origin.trim();
+
   if (!label) {
     toast(t("channelModal.errLabelRequired"), "warn");
     return;
@@ -454,8 +592,25 @@ async function submit() {
     toast(t("channelModal.errPrefixRoot"), "warn");
     return;
   }
-  if (!primary) {
+  if (isPrimaryPools && primaryPools.length === 0) {
+    toast(t("channelModal.errPrimaryPoolsRequired"), "warn");
+    return;
+  }
+  if (!isPrimaryPools && !primaryOrigin) {
     toast(t("channelModal.errPrimaryRequired"), "warn");
+    return;
+  }
+
+  for (const st of form.value.fallback_chain || []) {
+    if (st.mode !== "pools" && hasInvalidKeyChars(st.api_key)) {
+      toast(t("poolModal.errKeyInvalid"), "warn");
+      return;
+    }
+  }
+
+  const rawTimeout = Math.floor(Number(form.value.timeout_sec) || 0);
+  if (rawTimeout > 0 && (rawTimeout < 30 || rawTimeout > 1800)) {
+    toast(t("settings.upstreamTimeoutRangeErr"), "warn");
     return;
   }
 
@@ -516,13 +671,15 @@ async function submit() {
     prefix,
     kind: resolvedKind,
     rule: form.value.rule || defaultRuleForProtoMode(form.value.protoMode),
-    primary_origin: primary,
+    primary_pools: primaryPools,
+    primary_origin: primaryOrigin,
     fallback_origin: "",
     fallback_pools: [],
     fallback_chain: builtChain,
     enable_fallback: Boolean(form.value.enable_fallback && builtChain.length > 0),
     size_intercept_enabled: Boolean(form.value.protoMode === "gemini_dual" && form.value.size_intercept_enabled && builtChain.length > 0),
     fallback_retries: builtChain.length > 0 && form.value.fallback_retries >= 1 ? form.value.fallback_retries : null,
+    timeout_sec: rawTimeout >= 30 ? Math.min(1800, rawTimeout) : null,
     dual_protocol: form.value.protoMode === "gemini_dual",
     fallback_group: form.value.fallback_group.trim(),
     folder: form.value.folder.trim() || "img",
@@ -547,6 +704,7 @@ async function submit() {
     store.modals.channelEditor = false;
   }
 }
+
 const confirmDeleteArmed = ref(false);
 
 async function clickDeleteRoute() {
@@ -623,9 +781,55 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
           <div class="ka-field full">
             <div class="rule-desc-box">{{ selectedRuleDesc }}</div>
           </div>
+
+          <!-- Primary Upstream: Select Upstream Channel(s) OR Temporary Manual URL -->
           <div class="ka-field full">
-            <label>{{ t("channelModal.primaryOriginLabel") }}</label>
-            <input v-model="form.primary_origin" class="ka-input mono" type="text" :placeholder="t('channelModal.primaryOriginPh')" />
+            <div class="ka-field-head" style="margin-bottom:4px">
+              <label>{{ t("channelModal.primaryUpstreamLabel") }}</label>
+              <SegmentedTabs v-model="form.primary_mode" :options="stepModeOptions" size="xs" />
+            </div>
+
+            <div v-if="form.primary_mode === 'pools'" style="display:flex;flex-direction:column;gap:6px">
+              <div v-if="!availablePools.length" style="font-size:11.5px;color:var(--st-text-3)">
+                {{ t("channelModal.noPoolsHint") }}
+              </div>
+              <template v-else>
+                <CustomSelect
+                  v-model="form.primary_pools"
+                  :options="poolSelectOptions"
+                  multiple
+                  :placeholder="t('channelModal.selectPrimaryPoolsPh')"
+                />
+                <div v-if="form.primary_pools && form.primary_pools.length" class="route-selected-chips">
+                  <span
+                    v-for="pid in form.primary_pools"
+                    :key="pid"
+                    class="route-sel-chip"
+                  >
+                    <span class="pol-dot" style="opacity:1"></span>
+                    <span>{{ resolvePoolById(pid).name }}</span>
+                    <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
+                    <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="togglePrimaryPool(pid)">×</button>
+                  </span>
+                </div>
+                <div v-if="primaryInheritance" class="inherit-pill">
+                  <span class="ka-badge" :class="primaryInheritance.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
+                    {{ primaryInheritance.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.passthroughKeyShort") }}
+                  </span>
+                  <span>
+                    {{ t("channelModal.inheritSummaryText", { name: primaryInheritance.label, count: primaryInheritance.mapCount }) }}
+                  </span>
+                </div>
+              </template>
+            </div>
+
+            <input
+              v-else
+              v-model="form.primary_origin"
+              class="ka-input mono"
+              type="text"
+              :placeholder="t('channelModal.primaryOriginPh')"
+            />
           </div>
         </div>
 
@@ -675,7 +879,9 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                     <div class="fb-chain-acts">
                       <button type="button" class="ka-btn xs" :disabled="sIdx === 0" :title="t('common.moveUp')" @click="moveChainStep(sIdx, -1)">↑</button>
                       <button type="button" class="ka-btn xs" :disabled="sIdx === form.fallback_chain.length - 1" :title="t('common.moveDown')" @click="moveChainStep(sIdx, 1)">↓</button>
-                      <button type="button" class="ka-btn xs" @click="st.show_opts = !st.show_opts">{{ st.show_opts ? t("common.collapse") : t("common.advanced") }}</button>
+                      <button type="button" class="ka-btn xs" @click="st.show_opts = !st.show_opts">
+                        {{ st.show_opts ? t("common.collapse") : (st.mode === 'pools' ? t("channelModal.overrideBtn") : t("common.advanced")) }}
+                      </button>
                       <input v-model="st.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
                       <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeChainStep(sIdx)">×</button>
                     </div>
@@ -704,6 +910,14 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                           <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="toggleStepPool(st, pid)">×</button>
                         </span>
                       </div>
+                      <template v-for="inh in [describePoolInheritance(st.pools)]" :key="st._key + '_inh'">
+                        <div v-if="inh" class="inherit-pill">
+                          <span class="ka-badge" :class="inh.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
+                            {{ inh.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.globalKeyShort") }}
+                          </span>
+                          <span>{{ t("channelModal.inheritSummaryText", { name: inh.label, count: inh.mapCount }) }}</span>
+                        </div>
+                      </template>
                     </template>
                   </div>
 
@@ -721,6 +935,10 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                         autocomplete="new-password"
                         :placeholder="st.has_api_key ? t('settings.feishuWebhookConfigured') : 'sk-...'"
                       />
+                      <div v-if="hasInvalidKeyChars(st.api_key)" class="key-warn-bar">
+                        <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                        <button type="button" class="ka-btn xs" @click="st.api_key = sanitizeKeyValue(st.api_key)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                      </div>
                     </div>
                   </div>
 
@@ -773,6 +991,18 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
           </div>
         </div>
 
+        <!-- Effective Chain Summary Preview -->
+        <div v-if="effectiveChainSummary.length" class="chain-preview-box">
+          <div style="font-size:11px;color:var(--st-text-3);font-weight:580">{{ t("channelModal.effectiveChainTitle") }}</div>
+          <div class="chain-preview-list mono">
+            <div v-for="(hop, hIdx) in effectiveChainSummary" :key="hIdx" class="chain-preview-row">
+              <span class="ka-badge" :class="hIdx === 0 ? 'info' : (hop.ok ? 'ok' : '')" style="height:18px;padding:0 6px;font-size:10px">{{ hop.tier }}</span>
+              <strong style="font-size:11.5px;color:var(--st-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ hop.name }}</strong>
+              <span style="font-size:11px;color:var(--st-text-3);margin-left:auto;white-space:nowrap">{{ hop.meta }}</span>
+            </div>
+          </div>
+        </div>
+
         <div>
           <button type="button" class="ka-btn xs" @click="showAdvanced = !showAdvanced">
             {{ showAdvanced ? t("channelModal.hideAdvBtn") : t("channelModal.showAdvBtn") }}
@@ -780,6 +1010,34 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
         </div>
 
         <div v-if="showAdvanced" class="ka-form-grid" style="padding-top:2px">
+          <div class="ka-field full">
+            <label>{{ t("channelModal.routeTimeoutLabel") }}</label>
+            <div class="fb-cap-row" style="margin-top:2px">
+              <div class="fb-cap-presets">
+                <button
+                  v-for="tp in routeTimeoutPresets"
+                  :key="tp.val"
+                  type="button"
+                  class="fb-cap-pill mono"
+                  :class="{ 'is-on': Number(form.timeout_sec || 0) === tp.val }"
+                  @click="form.timeout_sec = tp.val"
+                >
+                  {{ tp.label }}
+                </button>
+              </div>
+              <div class="fb-cap-custom">
+                <input
+                  v-model.number="form.timeout_sec"
+                  type="number"
+                  min="0"
+                  max="1800"
+                  step="10"
+                  class="fb-cap-input mono"
+                  placeholder="0 / 30-1800"
+                />
+              </div>
+            </div>
+          </div>
           <div class="ka-field full">
             <label>{{ t("channelModal.primaryModelMapLabel") }}</label>
             <input v-model="form.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.primaryModelMapPh')" />
@@ -801,7 +1059,6 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
             <input v-model="form.direct_fallback_models_str" class="ka-input mono" type="text" placeholder="*lite*, *2.5-flash*" />
           </div>
         </div>
-
       </div>
 
       <footer class="ka-modal-foot-bar">
