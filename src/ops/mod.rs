@@ -1477,13 +1477,13 @@ impl OpsState {
                 is_gemini_dual,
                 extra_mm,
             )?;
-            let (pool_lbl, mut merged_map) = {
+            let (pool_lbl, mut merged_map, pool_is_commercial_relay) = {
                 let entries = self.pools_cfg.read();
                 entries
                     .iter()
                     .find(|e| e.id == pid)
-                    .map(|e| (e.name.clone(), e.model_map.clone()))
-                    .unwrap_or_else(|| (pid.clone(), HashMap::new()))
+                    .map(|e| (e.name.clone(), e.model_map.clone(), e.is_commercial_api_relay()))
+                    .unwrap_or_else(|| (pid.clone(), HashMap::new(), false))
             };
             for (k, v) in &step.model_map {
                 merged_map.insert(k.clone(), v.clone());
@@ -1493,7 +1493,7 @@ impl OpsState {
                 origin: orig,
                 api_key: key,
                 label: lbl,
-                self_pool_semantics: step.self_pool_semantics,
+                self_pool_semantics: step.self_pool_semantics && !pool_is_commercial_relay,
                 model_map: merged_map,
                 pool_id: Some(pid),
             });
@@ -1527,6 +1527,8 @@ impl OpsState {
         {
             return None;
         }
+        let effective_self_pool = step.self_pool_semantics
+            && !matched_pool.as_ref().map_or(false, |p| p.is_commercial_api_relay());
         let key = if !step.api_key.trim().is_empty() {
             step.api_key.trim().to_string()
         } else if let Some(pk) = matched_pool
@@ -1535,7 +1537,7 @@ impl OpsState {
             .filter(|k| !k.is_empty())
         {
             pk
-        } else if step.self_pool_semantics {
+        } else if effective_self_pool {
             self.cfg.pick_fallback_key(prev_key).unwrap_or_default()
         } else {
             String::new()
@@ -1551,7 +1553,7 @@ impl OpsState {
             origin: orig,
             api_key: key,
             label: lbl,
-            self_pool_semantics: step.self_pool_semantics,
+            self_pool_semantics: effective_self_pool,
             model_map: merged_map,
             pool_id: matched_pool.map(|p| p.id),
         })
@@ -6790,5 +6792,92 @@ mod tests {
         assert_eq!(ops.normalize_pool_site("shared"), "shared");
         assert_eq!(ops.normalize_pool_site("all"), "shared");
         assert_eq!(ops.normalize_pool_site("unknown-site"), "prod-us");
+    }
+
+    #[tokio::test]
+    async fn resolve_step_candidate_disables_self_pool_semantics_for_relay_pools() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        {
+            let mut entries = ops.pools_cfg.write();
+            entries.clear();
+            entries.push(PoolConfigEntry {
+                id: "pool_relay_newapi".into(),
+                name: "Commercial Relay".into(),
+                site: "shared".into(),
+                provider: "new-api".into(),
+                origin: "https://relay.example.invalid".into(),
+                origin_display: "relay.example.invalid".into(),
+                relay_origin: String::new(),
+                auth_key: "sk-relay-test".into(),
+                relay_key: String::new(),
+                api_user_id: String::new(),
+                priority: 20,
+                low_balance_usd: 10.0,
+                allowed_models: vec!["*".into()],
+                model_map: HashMap::new(),
+                custom_mapping: None,
+                enabled: true,
+                builtin: false,
+            });
+            entries.push(PoolConfigEntry {
+                id: "pool_self_as2api".into(),
+                name: "Local Self Pool".into(),
+                site: "shared".into(),
+                provider: "as2api".into(),
+                origin: "http://127.0.0.1:2048".into(),
+                origin_display: "127.0.0.1:2048".into(),
+                relay_origin: String::new(),
+                auth_key: "sk-self-test".into(),
+                relay_key: String::new(),
+                api_user_id: String::new(),
+                priority: 10,
+                low_balance_usd: 0.0,
+                allowed_models: vec!["*".into()],
+                model_map: HashMap::new(),
+                custom_mapping: None,
+                enabled: true,
+                builtin: false,
+            });
+        }
+
+        // Pool-based step targeting a new-api commercial relay must clear self_pool_semantics
+        let relay_pool_step = crate::config::FallbackChainStep {
+            pools: vec!["pool_relay_newapi".into()],
+            ..Default::default()
+        };
+        let relay_cand = ops
+            .resolve_step_candidate(&relay_pool_step, &[], "gemini-3-pro-image-preview", true, None)
+            .expect("relay pool candidate");
+        assert!(
+            !relay_cand.self_pool_semantics,
+            "new-api relay pool must not inherit self_pool_semantics=true"
+        );
+
+        // Origin-based step matching a new-api commercial relay must also clear self_pool_semantics
+        let relay_orig_step = crate::config::FallbackChainStep {
+            origin: "https://relay.example.invalid".into(),
+            ..Default::default()
+        };
+        let relay_orig_cand = ops
+            .resolve_step_candidate(&relay_orig_step, &[], "gemini-3-pro-image-preview", true, None)
+            .expect("relay origin candidate");
+        assert!(
+            !relay_orig_cand.self_pool_semantics,
+            "origin matching new-api relay pool must not inherit self_pool_semantics=true"
+        );
+
+        // Local as2api account pool keeps self_pool_semantics=true
+        let self_pool_step = crate::config::FallbackChainStep {
+            pools: vec!["pool_self_as2api".into()],
+            ..Default::default()
+        };
+        let self_cand = ops
+            .resolve_step_candidate(&self_pool_step, &[], "gemini-3-pro-image-preview", true, None)
+            .expect("self pool candidate");
+        assert!(
+            self_cand.self_pool_semantics,
+            "local as2api self-pool must preserve self_pool_semantics=true"
+        );
     }
 }

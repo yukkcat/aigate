@@ -239,6 +239,12 @@ impl PoolConfigEntry {
         matches!(self.provider.as_str(), "relay-only" | "new-api" | "sub2api")
     }
 
+    /// True for commercial New-API / Sub2API upstream relays that speak standard
+    /// Gemini/OpenAI wire semantics rather than local self-pool (`as2api`) extensions.
+    pub fn is_commercial_api_relay(&self) -> bool {
+        matches!(self.provider.as_str(), "new-api" | "sub2api")
+    }
+
     pub fn has_explicit_model_allowlist(&self) -> bool {
         self.allowed_models.iter().any(|p| {
             let t = p.trim();

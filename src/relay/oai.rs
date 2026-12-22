@@ -2654,6 +2654,7 @@ pub async fn handle_oai_relay(
                 .max(effective_chain.len().min(5))
                 .clamp(1, 6);
             let mut step_cursor = 0usize;
+            let mut allow_fast_retry = true;
             let mut last_fb_outcome = String::from("no_matching_pool");
 
             for attempt_idx in 0..max_attempts {
@@ -2692,6 +2693,7 @@ pub async fn handle_oai_relay(
                 }
 
                 if candidate.is_none()
+                    && allow_fast_retry
                     && attempt_idx > 0
                     && (now_unix_ms() - fb_start) < 30_000
                     && (now_unix_ms() - oai_start_ms) < 45_000
@@ -2824,7 +2826,12 @@ pub async fn handle_oai_relay(
                             safety_451 = true;
                             break;
                         }
-                        if !rule.failover.should_retry_on_error(code, &fb_txt, &model_name) {
+                        let has_more_hops = step_cursor < effective_chain.len();
+                        let is_hard_abort_kw = rule.failover.matches_abort_keyword(&fb_txt);
+                        let should_continue_same_hop =
+                            rule.failover.should_retry_on_error(code, &fb_txt, &model_name);
+                        allow_fast_retry = should_continue_same_hop;
+                        if is_hard_abort_kw || (!should_continue_same_hop && !has_more_hops) {
                             break;
                         }
                     }

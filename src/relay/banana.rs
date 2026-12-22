@@ -1924,6 +1924,7 @@ async fn handle_banana_relay_inner(
                 tried_origins.push(base_primary_trimmed.clone());
             }
             let mut step_cursor = 0usize;
+            let mut allow_fast_retry = true;
             let mut last_fb_outcome = String::from("no_matching_pool");
 
             for attempt_idx in 0..max_attempts {
@@ -1968,6 +1969,7 @@ async fn handle_banana_relay_inner(
 
                 // Optional fast retry across matching chain steps only within first 45s total wall-clock
                 if picked.is_none()
+                    && allow_fast_retry
                     && attempt_idx > 0
                     && (now_unix_ms() - fb_start) < 30_000
                     && (now_unix_ms() - relay_start_ms) < 45_000
@@ -2094,9 +2096,13 @@ async fn handle_banana_relay_inner(
                     &st_cl.cfg.scrubber,
                     None,
                 );
-                if !base_rule.failover.should_retry_on_error(code, &fb_body_snippet, &m_s)
-                    && !is_upstream_schema_compat_error(code, &fb_body_snippet)
-                {
+                let has_more_hops = step_cursor < chain.len();
+                let is_hard_abort_kw = base_rule.failover.matches_abort_keyword(&fb_body_snippet);
+                let should_continue_same_hop =
+                    base_rule.failover.should_retry_on_error(code, &fb_body_snippet, &m_s)
+                        || is_upstream_schema_compat_error(code, &fb_body_snippet);
+                allow_fast_retry = should_continue_same_hop;
+                if is_hard_abort_kw || (!should_continue_same_hop && !has_more_hops) {
                     break;
                 }
             }
@@ -2163,10 +2169,6 @@ async fn handle_banana_relay_inner(
                 let mut switched_json = false;
                 let orig_has_fb_targets = !state.ops.route_fallback_targets(&route_cfg).is_empty();
                 let has_explicit_grp = crate::relay::extract_request_group_tag(&headers, &state.cfg).is_some();
-                let req_adv_self_only = requires_self_pool_advanced_feature(Some(&payload), None);
-                if req_adv_self_only && route_cfg.enable_reverse_fallback && !initial_is_self_pool {
-                    route_cfg.enable_reverse_fallback = false;
-                }
                 if should_auto_switch_to_self_pool(
                     &model_hint,
                     &route_cfg,
@@ -2181,7 +2183,7 @@ async fn handle_banana_relay_inner(
                 ) {
                     switched_json = switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false);
                     if is_any_gemini_model_path {
-                        target_sub_path = rewrite_gemini_subpath_model(sub_path, true, model_map.as_ref(), state);
+                        target_sub_path = rewrite_gemini_subpath_model(sub_path, route_cfg.is_self_pool, model_map.as_ref(), state);
                     }
                 }
                 tracker.set_model(&model_hint);
@@ -3057,13 +3059,20 @@ async fn handle_banana_relay_inner(
                             }
                             if p.name == "model" {
                                 val = normalize_banana_model_typo(&val);
-                                if route_cfg.is_self_pool {
+                                if let Some(mapped) = model_map.as_ref().and_then(|mm| {
+                                    mm.get(&val).or_else(|| {
+                                        mm.iter()
+                                            .find(|(k, _)| k.trim().eq_ignore_ascii_case(&val))
+                                            .map(|(_, v)| v)
+                                    })
+                                }) {
+                                    let m = mapped.trim();
+                                    if !m.is_empty() {
+                                        val = m.to_string();
+                                    }
+                                } else if route_cfg.is_self_pool {
                                     val = map_self_pool_model_name(&val, state);
-                                } else if let Some(mapped) = model_map
-                                    .as_ref()
-                                    .and_then(|mm| mm.get(&val))
-                                    .or_else(|| state.cfg.oai_primary_model_map.get(&val.to_ascii_lowercase()))
-                                {
+                                } else if let Some(mapped) = state.cfg.oai_primary_model_map.get(&val.to_ascii_lowercase()) {
                                     val = mapped.clone();
                                 }
                             }
@@ -3703,6 +3712,18 @@ async fn handle_banana_relay_inner(
                             .await
                             {
                                 return fb_resp;
+                            }
+                        }
+                    }
+
+                    if !model_hint.is_empty() {
+                        if let Some(mv) = parsed.get("modelVersion").and_then(|v| v.as_str()) {
+                            let target_model =
+                                resolve_target_gemini_model(&model_hint, route_cfg.is_self_pool, model_map.as_ref(), state);
+                            if !target_model.eq_ignore_ascii_case(&model_hint)
+                                && mv.trim().eq_ignore_ascii_case(&target_model)
+                            {
+                                parsed["modelVersion"] = Value::String(model_hint.clone());
                             }
                         }
                     }

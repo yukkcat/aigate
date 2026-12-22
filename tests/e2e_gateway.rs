@@ -878,11 +878,11 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     );
     *mock_st.primary_mode.lock() = "ok".into();
 
-    // Banana 3 UPSCALE mode auto-routes to self-pool and strips text prompt, aspectRatio & tools
+    // Banana 3 UPSCALE mode on explicit self-pool route strips text prompt, aspectRatio & tools
     let ref_png_b64 = format!("data:image/png;base64,{}", B64.encode(make_fake_png(1024, 1024)));
     let fb_before_up = mock_st.fallback_hits.load(Ordering::Relaxed);
     let up_resp = http
-        .post(format!("{}/banana-dual/v1/images/edits", gw_base))
+        .post(format!("{}/banana-as/v1/images/edits", gw_base))
         .header("Authorization", "Bearer primary_test_key")
         .json(&json!({
             "model": "image-alias-3",
@@ -898,7 +898,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     assert_eq!(up_resp.status(), StatusCode::OK);
     assert!(
         mock_st.fallback_hits.load(Ordering::Relaxed) > fb_before_up,
-        "task=upscale must auto-route directly to self-pool"
+        "explicit self-pool route /banana-as must serve task=upscale directly"
     );
     let up_sent = mock_st.last_fallback_body.lock().clone();
     assert_eq!(up_sent["generationConfig"]["imageConfig"]["task"], "UPSCALE");
@@ -10681,6 +10681,599 @@ async fn e2e_sub2api_site_crud_polling_and_public_status() {
         .unwrap();
     let routes_after = stats_after["windows"]["h24"]["routes"].as_object().unwrap();
     assert_eq!(routes_after.len(), 1, "hidden Sub2API group must disappear immediately");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2() {
+    use aigate::config::FallbackChainStep;
+    use axum::extract::Path as AxumPath;
+
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_tier1_400_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let tiny_png_b64 = B64.encode(make_fake_png(1024, 1024));
+    let t1_status = Arc::new(Mutex::new(StatusCode::BAD_REQUEST));
+    let t1_hits = Arc::new(AtomicUsize::new(0));
+    let t1_seen_path = Arc::new(Mutex::new(String::new()));
+    let t2_hits = Arc::new(AtomicUsize::new(0));
+
+    // Primary returns 429 rate limit
+    let pri_app = Router::new().fallback(|| async {
+        (
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": { "message": "Service is busy. Please try again later." } })),
+        )
+    });
+    let pri_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pri_origin = format!("http://{}", pri_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(pri_l, pri_app).await;
+    });
+
+    // Tier 1 commercial relay ("new-api"): records path and returns configurable 400 / 451
+    let t1_st_c = t1_status.clone();
+    let t1_h_c = t1_hits.clone();
+    let t1_p_c = t1_seen_path.clone();
+    let t1_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({ "data": [{ "id": "gemini-3-pro-image-preview" }] })) }),
+        )
+        .route(
+            "/v1beta/models/*rest",
+            post(move |AxumPath(rest): AxumPath<String>| {
+                let st_c = t1_st_c.clone();
+                let h_c = t1_h_c.clone();
+                let p_c = t1_p_c.clone();
+                async move {
+                    h_c.fetch_add(1, Ordering::Relaxed);
+                    *p_c.lock() = rest;
+                    let st = *st_c.lock();
+                    (st, Json(json!({ "error": { "message": format!("tier1 error {}", st.as_u16()) } })))
+                }
+            }),
+        );
+    let t1_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let t1_origin = format!("http://{}", t1_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(t1_l, t1_app).await;
+    });
+
+    // Tier 2 local self-pool mock: rescues request with 200 image
+    let t2_h_c = t2_hits.clone();
+    let t2_png = tiny_png_b64.clone();
+    let t2_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({ "data": [{ "id": "gemini-3-pro-image" }] })) }),
+        )
+        .route(
+            "/v1beta/models/*rest",
+            post(move || {
+                let h_c = t2_h_c.clone();
+                let p = t2_png.clone();
+                async move {
+                    h_c.fetch_add(1, Ordering::Relaxed);
+                    Json(json!({
+                        "candidates": [{
+                            "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": p } }] }
+                        }]
+                    }))
+                }
+            }),
+        );
+    let t2_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let t2_origin = format!("http://{}", t2_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(t2_l, t2_app).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+
+    let routes = vec![RouteConfig {
+        id: "banana_chain_400".into(),
+        label: "Banana Tier1 400 Cascade".into(),
+        prefix: "/banana-cascade".into(),
+        kind: RouteKind::GeminiDual,
+        rule: "gemini-dual".into(),
+        primary_origin: pri_origin.clone(),
+        primary_pools: Vec::new(),
+        model_map: std::collections::BTreeMap::new(),
+        oss_origin: String::new(),
+        fallback_origin: String::new(),
+        fallback_pools: Vec::new(),
+        fallback_chain: Vec::new(),
+        fallback_group: String::new(),
+        oai_fallback_group: String::new(),
+        direct_fallback_models: Vec::new(),
+        direct_fallback_sites: Vec::new(),
+        asset_proxy_prefix: String::new(),
+        async_model_prefixes: Vec::new(),
+        folder: "bn".into(),
+        is_self_pool: false,
+        dual_protocol: true,
+        force_base64: false,
+        force_url: false,
+        allow_text_modality_url: true,
+        keep_external_url: false,
+        inject_ratio_prompt: false,
+        keep_ext_fields: true,
+        enable_fallback: true,
+        size_intercept_enabled: false,
+        enable_reverse_fallback: false,
+        fallback_retries: Some(2),
+        metric_route_id: "banana_chain_400".into(),
+        family: "banana".into(),
+        in_draw_group: true,
+        internal_alias: false,
+    }];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_cascade".into(),
+        ops_token: "test_ops_cascade".into(),
+        internal_ops_key: "test_internal_cascade".into(),
+        tasks_dir: tmp_dir.join("data/tasks"),
+        data_dir: tmp_dir.join("data"),
+        local_storage_dir: tmp_dir.join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: pri_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes: routes.clone(),
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([pri_origin.clone(), t1_origin.clone(), t2_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::from([("gemini-3-pro-image-preview".into(), "gemini-3-pro-image".into())]),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[pri_origin.clone(), t1_origin.clone(), t2_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // Register Tier 1 commercial new-api relay pool and save 2-tier ordered chain
+    let p1_res: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "test_ops_cascade")
+        .json(&json!({
+            "action": "add",
+            "name": "Tier1 Commercial",
+            "site": "shared",
+            "provider": "new-api",
+            "origin": t1_origin,
+            "authKey": "sk-tier1-relay",
+            "priority": 20,
+            "allowedModels": ["*"]
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let p1_id = p1_res["pools"][0]["id"].as_str().unwrap().to_string();
+
+    let mut routes_save = routes.clone();
+    routes_save[0].fallback_chain = vec![
+        FallbackChainStep {
+            pools: vec![p1_id],
+            label: "Tier1 Commercial".into(),
+            ..Default::default()
+        },
+        FallbackChainStep {
+            origin: t2_origin.clone(),
+            api_key: "sk-tier2-self".into(),
+            label: "Tier2 Self Pool".into(),
+            ..Default::default()
+        },
+    ];
+    let save_res: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "test_ops_cascade")
+        .json(&json!({ "section": "routes", "routes": routes_save }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(save_res["ok"], true);
+
+    // 1. Primary 429 -> Tier1 commercial new-api relay returns 400 -> MUST cascade to Tier2 and succeed 200
+    let r1 = http
+        .post(format!("{}/banana-cascade/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&json!({ "contents": [{ "role": "user", "parts": [{ "text": "draw a cat" }] }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r1.status(), StatusCode::OK, "Tier1 400 must cascade to Tier2 instead of returning primary 429");
+    assert_eq!(t1_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(t2_hits.load(Ordering::Relaxed), 1);
+    assert!(
+        t1_seen_path.lock().starts_with("gemini-3-pro-image-preview:"),
+        "Commercial new-api Tier1 must keep preview model name instead of self_pool_model_map rewrite; got {}",
+        *t1_seen_path.lock()
+    );
+
+    // 2. Primary 429 -> Tier1 returns 451 safety block -> MUST stop immediately and NOT hit Tier2
+    *t1_status.lock() = StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS;
+    let r2 = http
+        .post(format!("{}/banana-cascade/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&json!({ "contents": [{ "role": "user", "parts": [{ "text": "draw a cat" }] }] }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r2.status(), StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS);
+    assert_eq!(t1_hits.load(Ordering::Relaxed), 2);
+    assert_eq!(t2_hits.load(Ordering::Relaxed), 1, "451 safety block on Tier1 must stop cascade immediately");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_banana_strict_config_routing_and_model_version_restore() {
+    use aigate::config::FallbackChainStep;
+
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_multilayer_lock_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let tiny_png_b64 = B64.encode(make_fake_png(1024, 1024));
+    let pri_hits = Arc::new(AtomicUsize::new(0));
+    let s1_hits = Arc::new(AtomicUsize::new(0));
+
+    // Primary self-pool mock (:2048): serves /v1/models cleanly for background probe,
+    // and always returns 503 on inference requests to test status-code failover
+    let pri_h_c = pri_hits.clone();
+    let pri_app = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({ "data": [{ "id": "gemini-nano-banana-3" }] })) }))
+        .fallback(move || {
+            let h = pri_h_c.clone();
+            async move {
+                h.fetch_add(1, Ordering::Relaxed);
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    Json(json!({ "error": { "message": "self pool temporary 503" } })),
+                )
+            }
+        });
+    let pri_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pri_origin = format!("http://{}", pri_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(pri_l, pri_app).await;
+    });
+
+    // Backup commercial relay mock (s1): returns mapped modelVersion "nano-banana-3" and 1 image
+    let s1_h_c = s1_hits.clone();
+    let s1_png = tiny_png_b64.clone();
+    let s1_app = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({ "data": [{ "id": "nano-banana-3" }] })) }))
+        .route(
+            "/v1beta/models/*rest",
+            post(move || {
+                let h = s1_h_c.clone();
+                let p = s1_png.clone();
+                async move {
+                    h.fetch_add(1, Ordering::Relaxed);
+                    Json(json!({
+                        "modelVersion": "nano-banana-3",
+                        "candidates": [{
+                            "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": p } }] }
+                        }]
+                    }))
+                }
+            }),
+        );
+    let s1_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let s1_origin = format!("http://{}", s1_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(s1_l, s1_app).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+
+    let routes = vec![
+        RouteConfig {
+            id: "banana_as_dual_test".into(),
+            label: "Banana Self Pool Dual".into(),
+            prefix: "/banana-as-dual".into(),
+            kind: RouteKind::GeminiDual,
+            rule: "gemini-dual".into(),
+            primary_origin: pri_origin.clone(),
+            primary_pools: Vec::new(),
+            model_map: std::collections::BTreeMap::new(),
+            oss_origin: String::new(),
+            fallback_origin: String::new(),
+            fallback_pools: Vec::new(),
+            fallback_chain: vec![FallbackChainStep {
+                origin: s1_origin.clone(),
+                api_key: "sk-s1-relay".into(),
+                label: "Commercial Relay S1".into(),
+                self_pool_semantics: false,
+                model_map: HashMap::from([("gemini-nano-banana-3".into(), "nano-banana-3".into())]),
+                ..Default::default()
+            }],
+            fallback_group: String::new(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "bn".into(),
+            is_self_pool: true,
+            dual_protocol: true,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: true,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: true,
+            enable_fallback: true,
+            size_intercept_enabled: false,
+            enable_reverse_fallback: false,
+            fallback_retries: Some(2),
+            metric_route_id: "banana_as_dual_test".into(),
+            family: "banana".into(),
+            in_draw_group: true,
+            internal_alias: false,
+        },
+        RouteConfig {
+            id: "banana_dual_comm_test".into(),
+            label: "Banana Commercial Primary".into(),
+            prefix: "/banana-dual".into(),
+            kind: RouteKind::GeminiDual,
+            rule: "gemini-dual".into(),
+            primary_origin: s1_origin.clone(),
+            primary_pools: Vec::new(),
+            model_map: std::collections::BTreeMap::new(),
+            oss_origin: String::new(),
+            fallback_origin: String::new(),
+            fallback_pools: Vec::new(),
+            fallback_chain: vec![FallbackChainStep {
+                origin: pri_origin.clone(),
+                api_key: "sk-self-backup".into(),
+                label: "Local Self Pool".into(),
+                self_pool_semantics: true,
+                ..Default::default()
+            }],
+            fallback_group: String::new(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "bn".into(),
+            is_self_pool: false,
+            dual_protocol: true,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: true,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: true,
+            enable_fallback: true,
+            size_intercept_enabled: false,
+            enable_reverse_fallback: false,
+            fallback_retries: Some(2),
+            metric_route_id: "banana_dual_comm_test".into(),
+            family: "banana".into(),
+            in_draw_group: true,
+            internal_alias: false,
+        },
+    ];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_ml".into(),
+        ops_token: "test_ops_ml".into(),
+        internal_ops_key: "test_internal_ml".into(),
+        tasks_dir: tmp_dir.join("data/tasks"),
+        data_dir: tmp_dir.join("data"),
+        local_storage_dir: tmp_dir.join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: s1_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([pri_origin.clone(), s1_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[pri_origin.clone(), s1_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // 1. Commercial-primary route (/banana-dual) NEVER implicitly hijacks requests based on body fields
+    //    (background=AUTO, task=SVG_LAYERING, task=LAYER_DECOMPOSITION, task=UPSCALE, outputFormat=svg all stay on configured primary S1!)
+    let pri_before = pri_hits.load(Ordering::Relaxed);
+    for img_cfg in [
+        json!({ "aspectRatio": "3:2", "background": "AUTO", "imageSize": "2K" }),
+        json!({ "aspectRatio": "1:1", "imageSize": "2K", "task": "SVG_LAYERING" }),
+        json!({ "aspectRatio": "1:1", "imageSize": "2K", "task": "LAYER_DECOMPOSITION" }),
+        json!({ "imageSize": "2K", "task": "UPSCALE" }),
+        json!({ "aspectRatio": "1:1", "outputFormat": "svg" }),
+    ] {
+        let r_comm = http
+            .post(format!("{}/banana-dual/v1beta/models/gemini-nano-banana-3:generateContent", gw_base))
+            .header("x-goog-api-key", "sk-caller")
+            .json(&json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "test prompt" }] }],
+                "generationConfig": {
+                    "responseModalities": ["TEXT", "IMAGE"],
+                    "imageConfig": img_cfg
+                }
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r_comm.status(), StatusCode::OK);
+    }
+    assert_eq!(
+        pri_hits.load(Ordering::Relaxed),
+        pri_before,
+        "body fields must never implicitly hijack traffic away from configured primary"
+    );
+    assert_eq!(s1_hits.load(Ordering::Relaxed), 5);
+
+    // 2. Failover is strictly status-code driven (primary 503 -> configured backup S1 -> 200)
+    //    AND modelVersion mapped by S1 ("nano-banana-3") is cleanly restored to caller's "gemini-nano-banana-3"
+    let r_fb = http
+        .post(format!("{}/banana-as-dual/v1beta/models/gemini-nano-banana-3:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "test fallback" }] }],
+            "generationConfig": {
+                "responseModalities": ["TEXT", "IMAGE"],
+                "imageConfig": { "aspectRatio": "3:2", "background": "AUTO", "imageSize": "2K" }
+            }
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_fb.status(), StatusCode::OK);
+    assert_eq!(s1_hits.load(Ordering::Relaxed), 6, "503 must failover to configured backup regardless of body params");
+    let body: Value = r_fb.json().await.unwrap();
+    assert_eq!(
+        body["modelVersion"], "gemini-nano-banana-3",
+        "modelVersion mapped by backup model_map must be restored to requested model_hint"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

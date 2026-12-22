@@ -492,58 +492,6 @@ pub(crate) fn resolve_banana_policy_group(
     (pol_key, leg_alias)
 }
 
-pub(crate) fn requires_self_pool_advanced_feature(
-    payload: Option<&Value>,
-    form_fields: Option<&HashMap<String, String>>,
-) -> bool {
-    let mut out_fmt = String::new();
-    let mut task_val = String::new();
-    let mut frame_cnt: i64 = 1;
-    if let Some(p) = payload {
-        out_fmt = p
-            .get("output_format")
-            .or_else(|| p.pointer("/generationConfig/imageConfig/outputFormat"))
-            .or_else(|| p.pointer("/generationConfig/imageConfig/output_format"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        task_val = p
-            .get("task")
-            .or_else(|| p.pointer("/generationConfig/imageConfig/task"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .trim()
-            .to_ascii_lowercase();
-        frame_cnt = p
-            .get("frame_count")
-            .or_else(|| p.pointer("/generationConfig/imageConfig/frameCount"))
-            .or_else(|| p.pointer("/generationConfig/imageConfig/frame_count"))
-            .and_then(|v| v.as_i64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok())))
-            .unwrap_or(1);
-    }
-    if let Some(ff) = form_fields {
-        if out_fmt.is_empty() {
-            if let Some(f) = ff.get("output_format") {
-                out_fmt = f.trim().to_ascii_lowercase();
-            }
-        }
-        if task_val.is_empty() {
-            if let Some(t) = ff.get("task") {
-                task_val = t.trim().to_ascii_lowercase();
-            }
-        }
-        if frame_cnt <= 1 {
-            if let Some(fc) = ff.get("frame_count").and_then(|s| s.trim().parse::<i64>().ok()) {
-                frame_cnt = fc;
-            }
-        }
-    }
-    matches!(out_fmt.as_str(), "svg" | "gif")
-        || matches!(task_val.as_str(), "svg_layering" | "upscale")
-        || frame_cnt > 1
-}
-
 pub(crate) fn should_auto_switch_to_self_pool(
     model_name: &str,
     route_cfg: &RouteConfig,
@@ -551,8 +499,8 @@ pub(crate) fn should_auto_switch_to_self_pool(
     site: &str,
     _headers: &HeaderMap,
     state: &GatewayState,
-    payload: Option<&Value>,
-    form_fields: Option<&HashMap<String, String>>,
+    _payload: Option<&Value>,
+    _form_fields: Option<&HashMap<String, String>>,
     _ctrl_snap: &crate::config::RuntimeControls,
     is_internal_fallback: bool,
 ) -> bool {
@@ -564,7 +512,6 @@ pub(crate) fn should_auto_switch_to_self_pool(
         return false;
     }
     route_cfg.matches_direct_fallback_model(model_name, site)
-        || requires_self_pool_advanced_feature(payload, form_fields)
 }
 
 pub(crate) fn map_self_pool_model_name(model: &str, state: &GatewayState) -> String {
