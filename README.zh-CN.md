@@ -11,7 +11,7 @@
 
 [English](./README.md) | **简体中文** | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.4](https://img.shields.io/badge/version-v0.1.4-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.4)
+[![Version v0.1.10](https://img.shields.io/badge/version-v0.1.10-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.10)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/架构-零数据库-10b981)](#核心能力与架构原理)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.4">v0.1.4 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.10">v0.1.10 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">更新日志</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.zh-CN.md">开发文档</a>
 </p>
@@ -41,8 +41,8 @@
 | :--- | :--- |
 | **部署形态** | **单二进制 Rust + 内嵌单文件前端**，零外部数据库依赖，高并发下内存占用平坦极低 |
 | **全协议兼容与转换** | **OpenAI 全量 `/v1/*` + Gemini 原生 + Veo + 原生异步任务 + TOML 声明式规则映射** |
-| **统一路由网关工作台** | **转发路由、上游节点与自建号池、协议规则**三合一集中管理，全部配置在线即时热生效 |
-| **上游查余额与号池渲染** | 原生支持 **New-API（密钥额度 / 系统令牌查个人总余额）与 Sub2API 实时查余额**及低额预警；自建号池支持 **`aigate-pool-v2` 声明式协议与任意 JSON 点路径映射**（实时并发槽位、账号明细与进度条） |
+| **统一路由网关工作台** | **转发路由、上游渠道与自建号池、协议规则**三合一集中管理，支持渠道凭证与模型映射自动继承、路由级独立超时（`30s-1800s`），全部配置在线即时热生效 |
+| **上游查余额与号池渲染** | 原生支持 **New-API（业务推理 Key + 可选系统令牌查个人余额）与 Sub2API 实时查余额**、严格 ASCII 密钥校验、一键拉取上游 `/v1/models` 及低额预警；自建号池支持 **`aigate-pool-v2` 声明式协议与任意 JSON 点路径映射**（实时并发槽位、账号明细与进度条） |
 | **多级有序故障转移链** | 支持 **`#1 -> #2 -> #3` 逐级降级故障转移**（同级按空闲槽位负载均衡、单节点模型映射、模型白名单）与路由级 **2K/4K/8K 像素缩水检测与拦截重绘** |
 | **多图扇出与防多扣保护** | **全局 `n=1..20` 并发拆单（默认 `10`）**，自动过滤 **Gemini `thought: true` 思考草图**并严格按请求 `n` 截断输出，彻底杜绝草图误触发缩水或下游按张多倍扣费 |
 | **零 OOM 与零漏链媒体管线** | 本地磁盘 `64KB` `206 Range` 分片或 **8MB S3/R2 分片流式上传**；自动清洗并转存 JSON、Markdown 与 Gemini `text` 尾部附带的上游镜像外链，绝不泄漏上游域名 |
@@ -65,7 +65,7 @@
   </tr>
   <tr>
     <td width="50%">
-      <strong>实时监控控制台（浅色模式）</strong><br />
+      <strong>实时监控控制台（浅色模式 / 卡片视图）</strong><br />
       <img src="./docs/screenshots/zh/dashboard-light.png" alt="AIGate 浅色监控台" width="100%" />
     </td>
     <td width="50%">
@@ -82,6 +82,7 @@
 </table>
 
 - **9 国语言原生多语**：内置简中、繁中、英、日、韩、法、德、俄、越 9 种语言，自动按浏览器语言匹配。
+- **全端自适应与卡片/列表双视图**：监控总览、转发路由与上游渠道全面支持**卡片视图 / 列表视图**一键切换、全页自然滚动、千分位等宽数字排版与 5 胶囊状态码分布；移动端（`<= 820px`）采用 iOS 经典磨砂底部 Tab Bar 与垂直节点拓扑卡。
 - **系统 / 浅色 / 深色主题**：首屏渲染前同步注入主题样式，切换顺滑零白屏闪烁。
 - **内置版本中心与 UI 一键无感更新**：点击顶部导航栏版本号即可查看分类整理好的 GitHub Release 更新日志；按需开启 `SELF_UPDATE_ENABLED=true` 后可直接在浏览器触发 `SO_REUSEPORT` 零掉单升级。
 
@@ -98,7 +99,7 @@ flowchart LR
     Adapter --> Router["路由调度、缩水检测与 #1->#2->#3 多级兜底链"]
     Fanout --> Router
     Router --> Primary["主线路上游 (OpenAI / Gemini / 视频)"]
-    Router --> Pools["商业上游节点与自建号池集群"]
+    Router --> Pools["商业上游渠道与自建号池集群"]
     Primary --> Media["零 OOM 媒体转存与思考草图过滤 (本地 / S3 / R2)"]
     Pools --> Media
     Media --> Scrubber["零漏链外链清洗、账务异常 503 脱敏与统一安全响应"]
@@ -115,11 +116,11 @@ flowchart LR
 
 ## 核心能力与架构原理
 
-### 1. 统一路由网关工作台（`转发路由 | 上游节点 | 协议规则`）
+### 1. 统一路由网关工作台（`转发路由 | 上游渠道 | 协议规则`）
 
-- **转发路由（Forwarding Routes）**：为任意前缀（如 `/openai`、`/gemini`）绑定主上游或主号池，卡片上一键热切报错兜底与 **2K/4K/8K 缩水拦截重绘**；支持按 `#1 -> #2 -> #3` 顺序配置多级故障转移链（同级多节点按实时空闲槽位负载均衡，跨级严格按序降级，每级独立支持模型白名单、自定义重试/中止状态码与报错关键词及单节点模型名映射）。
-- **商业上游查余额与实时健康度**：
-  - **`new-api`**：同时支持直接填写 `sk-` 密钥查询令牌额度，或填写 **系统访问令牌 + 用户 ID（`New-Api-User`）** 通过 `/api/user/self` 实时监控账户个人总余额，支持自定义低余额告警阈值。
+- **转发路由（Forwarding Routes）**：为任意前缀（如 `/openai`、`/gemini`）直接绑定已注册的「上游渠道」（自动继承密钥、模型映射与商业协议语义）或手填临时上游 URL，卡片上一键热切报错兜底与 **2K/4K/8K 缩水拦截重绘**，支持路由级独立超时 `timeout_sec`（`30s-1800s`）及 `#1 -> #2 -> #3` 多级故障转移链（同级按实时空闲槽位负载均衡，跨级严格按序降级，每级独立支持模型白名单、自定义重试/中止状态码与报错关键词及单跳覆写）。
+- **上游渠道查余额与实时健康度**：
+  - **`new-api`**：显式保存业务推理 `sk-` 密钥并启用严格 ASCII 校验与可视化 2 列 `modelMap`（支持一键拉取上游 `/v1/models` 联想），可选折叠区填写 **系统访问令牌 + 用户 ID（`New-Api-User`）** 通过 `/api/user/self` 实时监控账户个人总余额与低余额告警阈值。
   - **`sub2api`**：原生兼容 Sub2API 配额模式与钱包余额模式（`/v1/usage`），实时展示剩余额度、今日消耗与累计消耗。
   - **`relay-only`**：通用 OpenAI / Gemini 上游免查余额探活，实时统计窗口请求量、有效成功率、平均/峰值耗时与状态码分布。
 - **自建号池声明式 JSON 渲染**：
@@ -191,7 +192,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.4 EXPECTED_VERSION=0.1.4 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.10 EXPECTED_VERSION=0.1.10 ./scripts/zero-drop-deploy.sh
 ```
 
 脚本会自动校验新旧容器双活重叠（`old_running=true, new_running=true`）、`reuseport=true` 与目标版本 `/healthz`，异常自动回滚，确认接管后优雅排空旧容器在途请求（最长 `300s`）。
@@ -216,7 +217,7 @@ npx skills add yukkcat/aigate
 # 构建内嵌 Vue 3 + ECharts 单文件控制台
 cd web && npm install && npm run build
 
-# 运行完整 Rust 单元测试与端到端回归测试套件（66 项测试）
+# 运行完整 Rust 单元测试与端到端回归测试套件（90 项测试）
 cd .. && cargo test --locked
 ```
 

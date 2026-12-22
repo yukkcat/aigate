@@ -305,7 +305,7 @@ function routeIsAlert(item) {
 
 function routeStatusBadge(item) {
   const ch = item.ch;
-  if ((ch?.inflight || 0) > 0) return { text: t("pools.inflightTag", { n: ch.inflight }), cls: "ok mono", dot: true };
+  if ((ch?.inflight || 0) > 0) return { text: t("pools.inflightTag", { n: fmtNum(ch.inflight) }), cls: "ok mono", dot: true };
   if (routeHasValidSamples(ch)) {
     const pct = routeEffectivePct(ch);
     return { text: `${pct.toFixed(1)}%`, cls: pct >= 98 ? "ok mono" : (pct >= 90 ? "warn mono" : "danger mono"), dot: true };
@@ -584,7 +584,7 @@ function nodeIsAlert(n) {
 function cardStatusBadge(n, pv) {
   if (!n.enabled) return { text: t("pools.disabled"), cls: "" };
   if (!n.connected) return { text: t("pools.offline"), cls: "danger", dot: true };
-  if ((n.inflight || 0) > 0) return { text: t("pools.inflightTag", { n: n.inflight }), cls: "ok mono", dot: true };
+  if ((n.inflight || 0) > 0) return { text: t("pools.inflightTag", { n: fmtNum(n.inflight) }), cls: "ok mono", dot: true };
   if ((n.validTotal || 0) > 0 && safePct(n.validSuccessPct, 100) < 95) {
     const pct = safePct(n.validSuccessPct, 0);
     return { text: `${pct.toFixed(1)}%`, cls: pct < 90 ? "danger mono" : "warn mono", dot: true };
@@ -1009,12 +1009,12 @@ function hasAnyErr(row) {
           </div>
           <table v-else class="dt-table up-table up-channels-table">
             <colgroup>
+              <col style="width:21%" />
               <col style="width:22%" />
-              <col style="width:24%" />
-              <col style="width:10%" />
-              <col style="width:15%" />
               <col style="width:11%" />
               <col style="width:18%" />
+              <col style="width:11%" />
+              <col style="width:17%" />
             </colgroup>
             <thead>
               <tr>
@@ -1071,7 +1071,7 @@ function hasAnyErr(row) {
                     <div class="up-name-row">
                       <strong :class="{ 'up-muted': !(item.ch?.total || 0) }">{{ fmtNum(item.ch?.total || 0) }}</strong>
                       <span v-if="(item.ch?.inflight || 0) > 0" class="ka-badge ok up-tag">
-                        <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: item.ch.inflight }) }}
+                        <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(item.ch.inflight) }) }}
                       </span>
                     </div>
                     <span v-if="(item.ch?.avgSec || 0) > 0" class="up-cell-sub">{{ item.ch.avgSec }}s</span>
@@ -1080,7 +1080,7 @@ function hasAnyErr(row) {
                 <td class="mono">
                   <div v-if="routeHasValidSamples(item.ch)" class="up-meter">
                     <div class="up-meter-top">
-                      <span class="up-name-row" style="gap:4px">
+                      <span class="up-rate-nums">
                         <template v-if="(item.ch?.fbTriggered || 0) > 0 && (item.ch?.primaryValidTotal || 0) > 0">
                           <span :style="{ color: rateColor(item.ch.primaryValidPct, item.ch.primaryValidTotal) }">
                             {{ safePct(item.ch.primaryValidPct, 100).toFixed(1) }}%
@@ -1092,10 +1092,6 @@ function hasAnyErr(row) {
                         </strong>
                       </span>
                       <span v-if="!hasAnyErr(item.ch)" class="up-err-clean">{{ t("pools.zeroErrors") }}</span>
-                      <span v-else class="up-err-bits">
-                        <span v-if="(item.ch.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(item.ch.s429) }}</b></span>
-                        <span v-if="(item.ch.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(item.ch.s5xx) }}</b></span>
-                      </span>
                     </div>
                     <div class="mini-meter-track">
                       <div
@@ -1103,6 +1099,10 @@ function hasAnyErr(row) {
                         :class="rateFillCls(routeEffectivePct(item.ch))"
                         :style="{ width: Math.max(4, routeEffectivePct(item.ch)) + '%' }"
                       ></div>
+                    </div>
+                    <div v-if="hasAnyErr(item.ch)" class="up-meter-errs">
+                      <span v-if="(item.ch.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(item.ch.s429) }}</b></span>
+                      <span v-if="(item.ch.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(item.ch.s5xx) }}</b></span>
                     </div>
                   </div>
                   <div v-else class="up-cell-stack">
@@ -1497,10 +1497,10 @@ function hasAnyErr(row) {
           </div>
           <table v-else class="dt-table up-table up-nodes-table">
             <colgroup>
-              <col style="width:26%" />
-              <col style="width:21%" />
+              <col style="width:23%" />
+              <col style="width:22%" />
               <col style="width:11%" />
-              <col style="width:16%" />
+              <col style="width:18%" />
               <col style="width:13%" />
               <col style="width:13%" />
             </colgroup>
@@ -1621,11 +1621,11 @@ function hasAnyErr(row) {
                             <div class="up-name-row">
                               <strong>{{ fmtNum(n.total || 0) }}</strong>
                               <span v-if="(n.inflight || 0) > 0" class="ka-badge ok up-tag">
-                                <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: n.inflight }) }}
+                                <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(n.inflight) }) }}
                               </span>
                             </div>
                             <span v-if="pv && (pv.cc.slotLimit || 0) > 0" class="up-cell-sub up-cell-clip">
-                              {{ pv.display?.metrics?.[2]?.label || t("routes.slotsShort") }} {{ fmtNum(pv.cc.inflight || 0) }}/{{ fmtNum(pv.cc.slotLimit) }}
+                              {{ t("routes.slotsShort") }} {{ fmtNum(pv.cc.inflight || 0) }}/{{ fmtNum(pv.cc.slotLimit) }}
                             </span>
                             <span v-else-if="Array.isArray(n.allowedModels) && n.allowedModels.length" class="up-cell-sub up-cell-clip" :title="n.allowedModels.join(', ')">
                               {{ n.allowedModels.length > 1 ? `${n.allowedModels[0]} +${n.allowedModels.length - 1}` : n.allowedModels[0] }}
@@ -1635,7 +1635,7 @@ function hasAnyErr(row) {
                             <div class="up-name-row">
                               <strong :class="{ 'up-muted': !(pv.tr.total || 0) }">{{ fmtNum(pv.tr.total || 0) }}</strong>
                               <span v-if="(pv.cc.inflight || 0) > 0" class="ka-badge info up-tag">
-                                <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: pv.cc.inflight }) }}
+                                <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(pv.cc.inflight) }) }}
                               </span>
                             </div>
                             <span v-if="(pv.cc.slotLimit || 0) > 0" class="up-cell-sub up-cell-clip">
@@ -1663,13 +1663,13 @@ function hasAnyErr(row) {
                               {{ safePct(n.validSuccessPct, 100).toFixed(1) }}%
                             </strong>
                             <span v-if="!hasAnyErr(n)" class="up-err-clean">{{ t("pools.zeroErrors") }}</span>
-                            <span v-else class="up-err-bits">
-                              <span v-if="(n.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(n.s429) }}</b></span>
-                              <span v-if="(n.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(n.s5xx) }}</b></span>
-                            </span>
                           </div>
                           <div class="mini-meter-track">
                             <div class="mini-meter-fill" :class="rateFillCls(n.validSuccessPct)" :style="{ width: Math.max(4, safePct(n.validSuccessPct, 0)) + '%' }"></div>
+                          </div>
+                          <div v-if="hasAnyErr(n)" class="up-meter-errs">
+                            <span v-if="(n.s429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(n.s429) }}</b></span>
+                            <span v-if="(n.s5xx || 0) > 0" class="up-err-chip is-danger"><em>5xx</em><b>{{ fmtNum(n.s5xx) }}</b></span>
                           </div>
                         </div>
                         <div v-else-if="pv && (pv.tr.total || 0) > 0" class="up-meter">
@@ -1692,7 +1692,7 @@ function hasAnyErr(row) {
                         <div class="up-cell-stack">
                           <div>
                             <span v-if="(n.avgSec || 0) > 0" class="ka-badge mono up-lat-pill">
-                              {{ n.avgSec }}s<template v-if="(n.maxSec || 0) > (n.avgSec || 0)"> / {{ t("common.peak", { v: n.maxSec }) }}</template>
+                              {{ n.avgSec }}s<template v-if="(n.maxSec || 0) > (n.avgSec || 0)"> / {{ t("common.peak", { v: fmtNum(n.maxSec) }) }}</template>
                             </span>
                             <span v-else-if="pv && (pv.tr.avgDurationSec || 0) > 0" class="ka-badge mono up-lat-pill">
                               {{ pv.tr.avgDurationSec }}s

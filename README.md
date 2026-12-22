@@ -11,7 +11,7 @@
 
 **English** | [简体中文](./README.zh-CN.md) | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.1.4](https://img.shields.io/badge/version-v0.1.4-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.4)
+[![Version v0.1.10](https://img.shields.io/badge/version-v0.1.10-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.10)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#core-capabilities--architecture)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.4">v0.1.4 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.10">v0.1.10 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">Changelog</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.md">Documentation</a>
 </p>
@@ -41,8 +41,8 @@
 | :--- | :--- |
 | **Deployment Footprint** | **Single Rust binary** + embedded single-file SPA, zero external database, flat low RAM usage |
 | **Protocol Compatibility** | **OpenAI Full `/v1/*` + Gemini Native + Veo + Native Async Tasks + Declarative TOML Adapter** |
-| **Unified Gateway Workspace** | **Forwarding Routes, Upstream Nodes & Account Pools, and Protocol Rules** managed in one hot-reload workspace |
-| **Upstream Balance & Pool Telemetry** | **Live New-API (Key & Personal Wallet) + Sub2API balance monitoring**, low-balance alerts, and **declarative JSON account-pool rendering** (`aigate-pool-v2` or custom JSONPath mapping with live slot concurrency) |
+| **Unified Gateway Workspace** | **Forwarding Routes, Upstream Channels & Account Pools, and Protocol Rules** managed in one hot-reload workspace with **single-source-of-truth credential & `modelMap` inheritance** and **per-route timeout (`30s-1800s`)** |
+| **Upstream Balance & Pool Telemetry** | **Live New-API (API Key + optional Personal Wallet) & Sub2API balance monitoring**, strict ASCII key validation, 1-click upstream `/v1/models` fetch, low-balance alerts, and **declarative JSON account-pool rendering** (`aigate-pool-v2` or custom JSONPath mapping with live slot concurrency) |
 | **Ordered Multi-Tier Failover** | **Cascading `#1 -> #2 -> #3` failover chains** with free-slot load balancing, per-node model remapping, model allowlists, and **2K/4K/8K pixel-shrink detection & redraw** |
 | **Multi-Image Batching & Billing Guard** | **Global `n=1..20` parallel fan-out (default `10`)**, automatic **Gemini `thought: true` draft filtering**, and **strict `requested_n` output capping** so upstream drafts never over-bill downstream callers |
 | **Zero-Leak Media & Video Pipeline** | **Zero-OOM streaming**: Local `64KB` `206 Range` or **8MB S3/R2 Multipart Upload**, plus automatic rehosting & scrubbing of embedded upstream image URLs across JSON, Markdown, and Gemini `text` parts |
@@ -65,7 +65,7 @@
   </tr>
   <tr>
     <td width="50%">
-      <strong>Operations Console (Light Mode)</strong><br />
+      <strong>Operations Console (Light Mode, Card View)</strong><br />
       <img src="./docs/screenshots/en/dashboard-light.png" alt="AIGate Operations Console Light" width="100%" />
     </td>
     <td width="50%">
@@ -82,6 +82,7 @@
 </table>
 
 - **9-Language Native i18n**: Supports `en`, `zh-CN`, `zh-TW`, `ja`, `ko`, `fr`, `de`, `ru`, and `vi` with automatic browser locale matching.
+- **Responsive Desktop & Native iOS Mobile Layout**: Switch seamlessly between **Card View** and **Table View** on Overview, Forwarding Routes, and Upstream Channels with natural full-page scrolling, tabular number alignment, color-coded `2xx/400/451/429/5xx` status pills, and a frosted iOS bottom tab bar on mobile (`<= 820px`).
 - **System / Light / Dark Theme**: Injected before first paint for zero flash.
 - **Release Center & 1-Click Zero-Drop Update**: Click the version pill in the navbar to read categorized GitHub Release notes, or opt into `SELF_UPDATE_ENABLED=true` to run `SO_REUSEPORT` zero-drop container upgrades straight from the browser.
 
@@ -114,11 +115,11 @@ flowchart LR
 
 ## Core Capabilities & Architecture
 
-### 1. Unified Gateway Workspace (`Routes | Upstreams & Pools | Protocol Rules`)
+### 1. Unified Gateway Workspace (`Routes | Upstream Channels | Protocol Rules`)
 
-- **Forwarding Routes**: Bind any route prefix (such as `/openai` or `/gemini`) to a primary upstream or account pool, toggle failover and **2K/4K/8K pixel-shrink redraw** in one click, and chain `#1 -> #2 -> #3` backup tiers with model allowlists, custom retry/abort status codes & error keywords, and per-node model remapping.
-- **Upstream Balance & Health Telemetry**:
-  - **`new-api`**: Monitors commercial or relay New-API nodes via API key quota (`/v1/dashboard/billing/*` or `/v1/token/usage`) or **Personal Account Wallet** (`System Access Token` + `New-Api-User` via `/api/user/self`), with configurable low-balance alert thresholds.
+- **Forwarding Routes**: Bind any route prefix (such as `/openai` or `/gemini`) to registered **Upstream Channels** (`primary_pools`, automatically inheriting API keys, `modelMap`, and protocol semantics) or a custom origin URL; toggle failover and **2K/4K/8K pixel-shrink redraw** in one click, set optional per-route `timeout_sec` (`30s-1800s`), and chain `#1 -> #2 -> #3` backup tiers with model allowlists, custom retry/abort status codes & error keywords, and per-route overrides.
+- **Upstream Channels & Balance Telemetry**:
+  - **`new-api`**: Always stores the forwarding API key (`sk-...`) cleanly with strict ASCII key validation, 2-column visual `modelMap` editor + 1-click `/v1/models` fetch, plus an optional collapsible **Personal Wallet Monitor** (`System Access Token` + `New-Api-User` via `/api/user/self`) and low-balance alert thresholds.
   - **`sub2api`**: Monitors Sub2API nodes across both quota-limited and wallet modes (`/v1/usage`), tracking remaining balance, today's spend, and total usage.
   - **`relay-only`**: Lightweight connectivity probe and live request telemetry (success rate, P95/peak latency, status breakdown) without balance polling.
 - **Declarative Account-Pool Rendering**:
@@ -190,7 +191,7 @@ docker compose up -d --build
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.4 EXPECTED_VERSION=0.1.4 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.10 EXPECTED_VERSION=0.1.10 ./scripts/zero-drop-deploy.sh
 ```
 
 The script verifies live container overlap (`old_running=true, new_running=true`), confirms `reuseport=true` and `/healthz`, rolls back automatically on failure, and drains in-flight requests for up to `300s`.
@@ -215,7 +216,7 @@ Skill specification: [skills/aigate/SKILL.md](./skills/aigate/SKILL.md).
 # Build embedded Vue 3 + ECharts single-file console
 cd web && npm install && npm run build
 
-# Run full Rust unit & end-to-end test suite (66 tests)
+# Run full Rust unit & end-to-end test suite (90 tests)
 cd .. && cargo test --locked
 ```
 

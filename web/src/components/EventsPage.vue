@@ -2,7 +2,7 @@
 import { computed } from "vue";
 import SegmentedTabs from "./SegmentedTabs.vue";
 import { store, resolveSiteLabel } from "../state/store";
-import { eventBadgeMeta } from "../utils/format";
+import { eventBadgeMeta, fmtNum } from "../utils/format";
 import { t } from "../i18n";
 
 const shrinks = computed(() => Array.isArray(store.data?.shrinkRecords) ? store.data.shrinkRecords : []);
@@ -28,7 +28,7 @@ const filteredEvents = computed(() => {
 const h24ShrinkCnt = computed(() => store.data?.windows?.h24?.sizeShrink || shrinks.value.length || 0);
 const feishuMeta = computed(() => {
   const fs = store.data?.feishu || {};
-  return t("events.feishuBadge", { n: fs.totalSent || 0 }) + (fs.lastSentAt ? ` / ${fs.lastSentAt.slice(11)}` : "");
+  return t("events.feishuBadge", { n: fmtNum(fs.totalSent || 0) }) + (fs.lastSentAt ? ` / ${fs.lastSentAt.slice(11)}` : "");
 });
 </script>
 
@@ -37,7 +37,7 @@ const feishuMeta = computed(() => {
     <div class="dt-toolbar">
       <SegmentedTabs v-model="store.eventFilter" :options="filterOptions" size="sm" />
       <div class="dt-toolbar-right ev-toolbar-badges">
-        <span class="ka-badge mono">{{ t("events.h24ShrinkBadge", { n: h24ShrinkCnt }) }}</span>
+        <span class="ka-badge mono">{{ t("events.h24ShrinkBadge", { n: fmtNum(h24ShrinkCnt) }) }}</span>
         <span class="ka-badge mono">{{ feishuMeta }}</span>
       </div>
     </div>

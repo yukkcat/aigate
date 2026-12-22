@@ -16,6 +16,28 @@ let volChart = null;
 let resizeObs = null;
 let hasAnimatedOnce = false;
 
+function loadSavedOverviewView() {
+  try {
+    const saved = window.localStorage.getItem("aigate_overview_view");
+    if (saved === "cards" || saved === "table") return saved;
+  } catch (_) {}
+  return "table";
+}
+const ovViewMode = ref(loadSavedOverviewView());
+function setOvViewMode(mode) {
+  ovViewMode.value = mode === "cards" ? "cards" : "table";
+  try {
+    window.localStorage.setItem("aigate_overview_view", ovViewMode.value);
+  } catch (_) {}
+}
+
+function fmtRpmNum(v) {
+  const n = Number(v || 0);
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  if (n >= 100) return Math.round(n).toLocaleString("en-US");
+  return n.toFixed(1);
+}
+
 const winOptions = computed(() => {
   if (store.isGuest) {
     return [
@@ -337,7 +359,9 @@ const groupRowsList = computed(() => {
   const startMin = u.startMin || 0;
   const gwSet = gwGroupSet.value;
 
+  const all = allCatalog.value;
   return filteredCatalog.value.map((def) => {
+    const colorIdx = Math.max(0, all.findIndex((x) => x.id === def.id));
     const rs = winObj.routes?.[def.id] || {
       total: 0, rpm: 0, ok2xx: 0, s400: 0, s451: 0, s429: 0, s5xx: 0,
       validTotal: 0, validSuccessPct: 100, avgLatencySec: 0, maxLatencySec: 0, models: [],
@@ -362,9 +386,10 @@ const groupRowsList = computed(() => {
     }));
     const isGwRouted = gwSet.has(def.id) || act > 0 || pk > 0;
     const isExpanded = store.expandedGroups[def.id] !== undefined ? store.expandedGroups[def.id] : store.showModels;
-    const concExtra = t("overview.peakShort", { n: pk });
+    const concExtra = t("overview.peakShort", { n: fmtNum(pk) });
     return {
       def,
+      color: groupCurveColor(colorIdx),
       rs,
       act,
       pk,
@@ -675,6 +700,29 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="dt-toolbar-right ov-toolbar-right">
+        <div class="up-view-switch ov-view-switch" role="group">
+          <span class="up-view-glider" :class="{ 'is-table': ovViewMode === 'table' }" aria-hidden="true"></span>
+          <button
+            type="button"
+            class="up-view-btn"
+            :class="{ active: ovViewMode === 'cards' }"
+            :title="t('pools.viewCards')"
+            :aria-label="t('pools.viewCards')"
+            @click="setOvViewMode('cards')"
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </button>
+          <button
+            type="button"
+            class="up-view-btn"
+            :class="{ active: ovViewMode === 'table' }"
+            :title="t('pools.viewTable')"
+            :aria-label="t('pools.viewTable')"
+            @click="setOvViewMode('table')"
+          >
+            <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          </button>
+        </div>
         <button
           type="button"
           class="pill-toggle ov-models-toggle"
@@ -683,26 +731,207 @@ onBeforeUnmount(() => {
           :aria-label="store.showModels ? t('overview.collapseModels') : t('overview.expandModels')"
           @click="toggleAllModels"
         >
-          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M3 6h.01"/><path d="M3 12h.01"/><path d="M3 18h.01"/></svg>
+          <svg width="13.5" height="13.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m12 2 9 4.5-9 4.5-9-4.5Z"/><path d="m3 12 9 4.5 9-4.5"/><path d="m3 17.5 9 4.5 9-4.5"/></svg>
           <span class="ov-models-toggle-lbl">{{ store.showModels ? t("overview.collapseModels") : t("overview.expandModels") }}</span>
         </button>
         <SegmentedTabs v-model="store.routeWin" :options="winOptions" size="sm" />
       </div>
     </div>
 
-    <!-- Group & Model Table -->
-    <div class="dt-container is-ov-table">
+    <!-- Group & Model Section (Card View OR Full-Page Natural Table View) -->
+    <div v-if="ovViewMode === 'cards'" class="ov-cards-wrap">
+      <!-- All-Groups Summary Strip in Card Mode -->
+      <div v-if="store.groupFilter === 'all' && allCatalog.length > 0 && currentWindow.gen" class="ov-summary-strip">
+        <div class="ov-sum-head">
+          <div class="route-title-line">
+            <span class="route-name">{{ t("overview.allGroups") }}</span>
+            <span class="ka-badge info">{{ t("overview.summaryBadge") }}</span>
+            <span class="ov-sum-sub">{{ t("common.groupsCount", { n: allCatalog.length }) }}</span>
+          </div>
+          <span class="ka-badge" :class="statusMeta(kpis.activeGen, currentWindow.gen).cls">
+            <span class="tag-dot"></span>{{ statusMeta(kpis.activeGen, currentWindow.gen).text }}
+          </span>
+        </div>
+        <div class="ov-sum-metrics mono">
+          <div v-if="!store.isGuest" class="ov-sum-kv">
+            <span class="ov-sum-lbl">{{ t("overview.colConc") }}</span>
+            <strong class="ov-sum-val">{{ fmtNum(kpis.activeGen) }}</strong>
+            <span class="ov-sum-meta">{{ t("overview.peakShort", { n: fmtNum(kpis.peakConc) }).replace(/^\s*\/\s*/, "") }}</span>
+          </div>
+          <div v-if="!store.isGuest" class="ov-sum-kv">
+            <span class="ov-sum-lbl">{{ t("overview.colReqs") }}</span>
+            <strong class="ov-sum-val">{{ fmtNum(currentWindow.gen.total || 0) }}</strong>
+            <span class="ov-sum-meta">{{ t("common.perMin", { n: fmtRpmNum(currentWindow.gen.rpm) }) }}</span>
+          </div>
+          <div class="ov-sum-kv">
+            <span class="ov-sum-lbl">{{ t("overview.colRateGuest") }}</span>
+            <strong
+              class="ov-sum-val"
+              :style="hasValidFlag(currentWindow.gen) ? { color: currentWindow.gen.validSuccessPct >= 95 ? 'var(--st-ok)' : (currentWindow.gen.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') } : null"
+            >
+              {{ hasValidFlag(currentWindow.gen) ? fmtPctDisplay(currentWindow.gen.validSuccessPct, 1) + "%" : "—" }}
+            </strong>
+            <span v-if="!store.isGuest && hasValidFlag(currentWindow.gen)" class="ov-sum-meta">{{ t("common.times", { n: fmtNum(currentWindow.gen.validTotal) }) }}</span>
+          </div>
+          <div class="ov-sum-kv">
+            <span class="ov-sum-lbl">{{ t("latency.avg") }}</span>
+            <strong class="ov-sum-val">{{ hasTrafficFlag(currentWindow.gen) && currentWindow.gen.avgLatencySec > 0 ? currentWindow.gen.avgLatencySec + "s" : "—" }}</strong>
+            <span v-if="!store.isGuest && currentWindow.gen.maxLatencySec > currentWindow.gen.avgLatencySec" class="ov-sum-meta">{{ t("common.peak", { v: fmtNum(currentWindow.gen.maxLatencySec) }) }}</span>
+          </div>
+          <div v-if="!store.isGuest" class="ov-sum-codes">
+            <span class="ov-code-pill is-ok" :class="{ 'is-zero': !(currentWindow.gen.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(currentWindow.gen.ok2xx || 0) }}</b></span>
+            <span class="ov-code-pill is-muted" :class="{ 'is-zero': !(currentWindow.gen.s400 || 0) }"><em>400</em><b>{{ fmtNum(currentWindow.gen.s400 || 0) }}</b></span>
+            <span class="ov-code-pill is-soft-warn" :class="{ 'is-zero': !(currentWindow.gen.s451 || 0) }"><em>451</em><b>{{ fmtNum(currentWindow.gen.s451 || 0) }}</b></span>
+            <span class="ov-code-pill is-warn" :class="{ 'is-zero': !(currentWindow.gen.s429 || 0) }"><em>429</em><b>{{ fmtNum(currentWindow.gen.s429 || 0) }}</b></span>
+            <span class="ov-code-pill is-danger" :class="{ 'is-zero': !(currentWindow.gen.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(currentWindow.gen.s5xx || 0) }}</b></span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Empty State -->
+      <div v-if="groupRowsList.length === 0" class="dt-container" style="padding:38px 20px;text-align:center;color:var(--st-text-3);line-height:1.6">
+        <template v-if="!store.isGuest && matchedSite && !matchedSite.connected">
+          {{ matchedSite.name }} {{ t("banner.disconnected", { reason: matchedSite.lastError || t("banner.missingToken") }) }}
+          <div style="margin-top:10px">
+            <button type="button" class="ka-btn sm primary" @click="openSettingsForSiteToken(matchedSite.id)">{{ t("banner.configToken") }}</button>
+          </div>
+        </template>
+        <template v-else>
+          {{ store.isGuest ? t("overview.emptyGuest") : t("overview.emptyAdmin") }}
+        </template>
+      </div>
+
+      <!-- Responsive Group Cards Grid -->
+      <div v-else class="ov-grp-grid">
+        <article
+          v-for="row in groupRowsList"
+          :key="'card_' + row.def.id"
+          class="ov-grp-card"
+        >
+          <div
+            class="ov-grp-head"
+            :class="{ clickable: row.modelRows.length > 0 }"
+            @click="row.modelRows.length > 0 && toggleGroupRow(row.def.id)"
+          >
+            <div class="ov-grp-title-col">
+              <div class="route-title-line" :title="row.def.label">
+                <span class="st-leg-dot" :style="{ background: row.color }"></span>
+                <span class="route-name">{{ row.def.label }}</span>
+                <span v-if="row.modelRows.length > 0" class="ka-badge" style="height:19px;padding:0 7px;font-size:10.5px">{{ t("common.modelsCount", { n: row.modelRows.length }) }}</span>
+              </div>
+              <div v-if="!store.isGuest && store.site === 'all' && row.def.upstream" class="route-sub" :title="row.def.upstream">{{ row.def.upstream }}</div>
+            </div>
+            <div class="ov-grp-head-right">
+              <span v-if="!store.isGuest && row.isGwRouted" class="ka-badge mono" :class="row.act > 0 ? 'info' : ''" style="height:21px;font-size:10.5px">
+                {{ fmtNum(row.act) }} {{ t("overview.mobileConc") }}
+              </span>
+              <span v-else-if="!store.isGuest" class="ka-badge" style="height:21px;font-size:10.5px" :title="t('overview.directTip')">{{ t("common.direct") }}</span>
+              <span class="ka-badge" :class="statusMeta(row.act, row.rs).cls">
+                <span class="tag-dot"></span>{{ statusMeta(row.act, row.rs).text }}
+              </span>
+              <span v-if="row.modelRows.length > 0" class="chev" :class="{ open: row.isExpanded }">
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
+              </span>
+            </div>
+          </div>
+
+          <div v-if="row.uptimeBars.length" class="uptime-strip is-mobile" :aria-label="t('overview.colUptime24h')">
+            <span
+              v-for="(bar, bIdx) in row.uptimeBars"
+              :key="'card_u_' + row.def.id + '_' + bIdx"
+              class="uptime-bar"
+              :class="bar.cls"
+              :title="bar.tip"
+            ></span>
+          </div>
+
+          <div class="ov-grp-kpis mono" :class="{ 'is-2col': store.isGuest }">
+            <div class="ov-grp-kpi" :title="meterTip(row.rs)">
+              <span class="ov-grp-kpi-l">{{ t("overview.colRateGuest") }}</span>
+              <strong
+                class="ov-grp-kpi-v"
+                :style="hasValidFlag(row.rs) ? { color: row.rs.validSuccessPct >= 95 ? 'var(--st-ok)' : (row.rs.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') } : null"
+              >
+                {{ hasValidFlag(row.rs) ? fmtPctDisplay(row.rs.validSuccessPct, 1) + "%" : "—" }}
+              </strong>
+              <span v-if="!store.isGuest && hasValidFlag(row.rs)" class="ov-grp-kpi-sub">{{ t("common.times", { n: fmtNum(row.rs.validTotal) }) }}</span>
+              <span v-else-if="onlyClientFilteredFlag(row.rs)" class="ov-grp-kpi-sub">
+                {{ store.isGuest ? t("overview.onlyClientFilteredGuest") : t("overview.onlyClientFilteredAdmin", { n: fmtNum(row.rs.total) }) }}
+              </span>
+            </div>
+            <div v-if="!store.isGuest" class="ov-grp-kpi">
+              <span class="ov-grp-kpi-l">{{ t("overview.mobileReq") }}</span>
+              <strong class="ov-grp-kpi-v">{{ fmtNum(row.rs.total) }}</strong>
+              <span class="ov-grp-kpi-sub">{{ t("common.perMin", { n: fmtRpmNum(row.rs.rpm) }) }}</span>
+            </div>
+            <div class="ov-grp-kpi">
+              <span class="ov-grp-kpi-l">{{ t("latency.avg") }}</span>
+              <strong class="ov-grp-kpi-v">{{ hasTrafficFlag(row.rs) && row.rs.avgLatencySec > 0 ? row.rs.avgLatencySec + "s" : "—" }}</strong>
+              <span v-if="!store.isGuest && row.rs.maxLatencySec > row.rs.avgLatencySec" class="ov-grp-kpi-sub">{{ t("common.peak", { v: fmtNum(row.rs.maxLatencySec) }) }}</span>
+              <span v-else-if="!store.isGuest && row.isGwRouted && row.pk > 0" class="ov-grp-kpi-sub">{{ row.concExtra.replace(/^\s*\/\s*/, "") }}</span>
+            </div>
+          </div>
+
+          <div v-if="!store.isGuest" class="ov-code-pills mono">
+            <span class="ov-code-pill is-ok" :class="{ 'is-zero': !(row.rs.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(row.rs.ok2xx || 0) }}</b></span>
+            <span class="ov-code-pill is-muted" :class="{ 'is-zero': !(row.rs.s400 || 0) }"><em>400</em><b>{{ fmtNum(row.rs.s400 || 0) }}</b></span>
+            <span class="ov-code-pill is-soft-warn" :class="{ 'is-zero': !(row.rs.s451 || 0) }"><em>451</em><b>{{ fmtNum(row.rs.s451 || 0) }}</b></span>
+            <span class="ov-code-pill is-warn" :class="{ 'is-zero': !(row.rs.s429 || 0) }"><em>429</em><b>{{ fmtNum(row.rs.s429 || 0) }}</b></span>
+            <span class="ov-code-pill is-danger" :class="{ 'is-zero': !(row.rs.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(row.rs.s5xx || 0) }}</b></span>
+          </div>
+
+          <!-- Expandable Per-Model Breakdown inside Card -->
+          <div v-if="row.modelRows.length > 0 && row.isExpanded" class="ov-grp-models mono">
+            <div v-for="mr in row.modelRows" :key="'cm_' + row.def.id + '_' + mr.model" class="ov-grp-model-row">
+              <div class="ov-grp-model-top">
+                <span class="ov-grp-model-name" :title="mr.model">{{ mr.model }}</span>
+                <span v-if="!store.isGuest && (row.activeModelsMap[mr.model] || 0) > 0" class="ka-badge info" style="height:18px;padding:0 6px;font-size:10px">
+                  {{ fmtNum(row.activeModelsMap[mr.model]) }} {{ t("overview.inflightShort") }}
+                </span>
+                <span class="ov-grp-model-stats">
+                  <strong
+                    v-if="hasValidFlag(mr)"
+                    :style="{ color: mr.validSuccessPct >= 95 ? 'var(--st-ok)' : (mr.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') }"
+                  >
+                    {{ fmtPctDisplay(mr.validSuccessPct, 1) }}%
+                  </strong>
+                  <span v-else class="up-muted">—</span>
+                  <span v-if="!store.isGuest" class="up-muted">{{ fmtNum(mr.total) }}</span>
+                  <span class="up-muted">{{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
+                </span>
+              </div>
+              <div v-if="!store.isGuest && ((mr.s429 || 0) > 0 || (mr.s5xx || 0) > 0 || (mr.s451 || 0) > 0)" class="ov-grp-model-errs">
+                <span v-if="(mr.s451 || 0) > 0" class="ov-code-pill is-xs is-soft-warn"><em>451</em><b>{{ fmtNum(mr.s451) }}</b></span>
+                <span v-if="(mr.s429 || 0) > 0" class="ov-code-pill is-xs is-warn"><em>429</em><b>{{ fmtNum(mr.s429) }}</b></span>
+                <span v-if="(mr.s5xx || 0) > 0" class="ov-code-pill is-xs is-danger"><em>5xx</em><b>{{ fmtNum(mr.s5xx) }}</b></span>
+              </div>
+            </div>
+          </div>
+        </article>
+      </div>
+
+      <div class="dt-container" style="overflow:hidden">
+        <div class="dt-footer mono" style="border-top:0">
+          <span v-if="store.isGuest">{{ t("overview.footerGuestFull") }}</span>
+          <span v-else>{{ t("overview.footerAdminFull", { source: kpis.sourceDesc, ok: fmtNum(kpis.todayOk), rescued: fmtNum(kpis.todayRescued), shrink: fmtNum(kpis.todayShrink) }) }}</span>
+          <span>{{ kpis.serverClock }}</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Group & Model Table (Natural Full-Page Scroll, Formatted Numbers & Clean Status Pills) -->
+    <div v-else class="dt-container is-ov-table">
       <div class="dt-scroll desktop-table-wrap">
         <table class="dt-table" :class="{ 'is-guest-table': store.isGuest }">
           <thead>
             <tr>
               <th class="dt-col-name" :style="{ width: store.isGuest ? '30%' : '214px' }">{{ store.isGuest ? t("overview.colGroupModelGuest") : t("overview.colGroupModelAdmin") }}</th>
-              <th :style="{ width: store.isGuest ? '11%' : '92px' }">{{ t("overview.colStatus") }}</th>
+              <th :style="{ width: store.isGuest ? '11%' : '86px' }">{{ t("overview.colStatus") }}</th>
               <th v-if="store.isGuest" style="width:22%">{{ t("overview.colUptime24h") }}</th>
-              <th v-if="!store.isGuest" style="width:104px">{{ t("overview.colConc") }}</th>
-              <th v-if="!store.isGuest" style="width:120px">{{ t("overview.colReqs") }}</th>
-              <th :style="{ width: store.isGuest ? '19%' : '146px' }">{{ store.isGuest ? t("overview.colRateGuest") : t("overview.colRateAdmin") }}</th>
-              <th :style="{ width: store.isGuest ? '18%' : '124px', textAlign: store.isGuest ? 'right' : 'left' }">{{ store.isGuest ? t("overview.colLatencyGuest") : t("overview.colLatency") }}</th>
+              <th v-if="!store.isGuest" style="width:94px">{{ t("overview.colConc") }}</th>
+              <th v-if="!store.isGuest" style="width:118px">{{ t("overview.colReqs") }}</th>
+              <th :style="{ width: store.isGuest ? '19%' : '156px' }">{{ store.isGuest ? t("overview.colRateGuest") : t("overview.colRateAdmin") }}</th>
+              <th :style="{ width: store.isGuest ? '18%' : '108px', textAlign: store.isGuest ? 'right' : 'left' }">{{ store.isGuest ? t("overview.colLatencyGuest") : t("overview.colLatency") }}</th>
               <th v-if="!store.isGuest">{{ t("overview.colCodes") }}</th>
             </tr>
           </thead>
@@ -730,19 +959,24 @@ onBeforeUnmount(() => {
                 </div>
               </td>
               <td v-if="!store.isGuest" class="mono">
-                <strong style="font-size:13px">{{ kpis.activeGen }}</strong>
-                <span style="color:var(--st-text-3)">
-                  {{ " " + t("overview.peakShort", { n: kpis.peakConc }) }}
-                </span>
+                <div class="ov-num-cell">
+                  <strong class="ov-num-main">{{ fmtNum(kpis.activeGen) }}</strong>
+                  <span class="ov-num-sub">{{ t("overview.peakShort", { n: fmtNum(kpis.peakConc) }).replace(/^\s*\/\s*/, "") }}</span>
+                </div>
               </td>
-              <td v-if="!store.isGuest" class="mono"><strong>{{ currentWindow.gen.total || 0 }}</strong> <span style="color:var(--st-text-3)">({{ t("common.perMin", { n: currentWindow.gen.rpm || 0 }) }})</span></td>
+              <td v-if="!store.isGuest" class="mono">
+                <div class="ov-num-cell">
+                  <strong class="ov-num-main">{{ fmtNum(currentWindow.gen.total || 0) }}</strong>
+                  <span class="ov-num-sub">{{ t("common.perMin", { n: fmtRpmNum(currentWindow.gen.rpm) }) }}</span>
+                </div>
+              </td>
               <td>
                 <div v-if="hasValidFlag(currentWindow.gen)" class="mini-meter" :title="meterTip(currentWindow.gen)">
                   <div class="mini-meter-top mono">
                     <span :style="{ color: currentWindow.gen.validSuccessPct >= 95 ? 'var(--st-ok)' : (currentWindow.gen.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)'), fontWeight: 650 }">
                       {{ fmtPctDisplay(currentWindow.gen.validSuccessPct, 1) }}%
                     </span>
-                    <span v-if="!store.isGuest">{{ t("common.times", { n: currentWindow.gen.validTotal }) }}</span>
+                    <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(currentWindow.gen.validTotal) }) }}</span>
                   </div>
                   <div v-if="!store.isGuest && genUptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
                     <span v-for="(bar, bIdx) in genUptimeBars" :key="'adm_sum_u_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
@@ -754,17 +988,20 @@ onBeforeUnmount(() => {
                 <span v-else style="color:var(--st-text-3)">—</span>
               </td>
               <td :style="store.isGuest ? { textAlign: 'right' } : null">
-                <span v-if="hasTrafficFlag(currentWindow.gen) && currentWindow.gen.avgLatencySec > 0" class="ka-badge mono">
-                  {{ currentWindow.gen.avgLatencySec }}s{{ !store.isGuest && currentWindow.gen.maxLatencySec > currentWindow.gen.avgLatencySec ? ` / ${t("common.peak", { v: currentWindow.gen.maxLatencySec })}` : "" }}
-                </span>
+                <div v-if="hasTrafficFlag(currentWindow.gen) && currentWindow.gen.avgLatencySec > 0" class="ov-num-cell mono" :style="store.isGuest ? { alignItems: 'flex-end' } : null">
+                  <strong class="ov-num-main">{{ currentWindow.gen.avgLatencySec }}s</strong>
+                  <span v-if="!store.isGuest && currentWindow.gen.maxLatencySec > currentWindow.gen.avgLatencySec" class="ov-num-sub">{{ t("common.peak", { v: fmtNum(currentWindow.gen.maxLatencySec) }) }}</span>
+                </div>
                 <span v-else style="color:var(--st-text-3)">—</span>
               </td>
-              <td v-if="!store.isGuest" class="mono" style="font-size:11px">
-                <span style="color:var(--st-ok)">2xx {{ currentWindow.gen.ok2xx || 0 }}</span>
-                <span style="color:var(--st-text-3)"> / 400 {{ currentWindow.gen.s400 || 0 }}</span>
-                <span style="color:var(--st-text-3)"> / 451 {{ currentWindow.gen.s451 || 0 }}</span>
-                <span :style="{ color: (currentWindow.gen.s429 || 0) > 0 ? 'var(--st-warn)' : 'var(--st-text-3)' }"> / 429 {{ currentWindow.gen.s429 || 0 }}</span>
-                <span :style="{ color: (currentWindow.gen.s5xx || 0) > 0 ? 'var(--st-danger)' : 'var(--st-text-3)' }"> / 5xx {{ currentWindow.gen.s5xx || 0 }}</span>
+              <td v-if="!store.isGuest">
+                <div class="ov-code-pills mono">
+                  <span class="ov-code-pill is-ok" :class="{ 'is-zero': !(currentWindow.gen.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(currentWindow.gen.ok2xx || 0) }}</b></span>
+                  <span class="ov-code-pill is-muted" :class="{ 'is-zero': !(currentWindow.gen.s400 || 0) }"><em>400</em><b>{{ fmtNum(currentWindow.gen.s400 || 0) }}</b></span>
+                  <span class="ov-code-pill is-soft-warn" :class="{ 'is-zero': !(currentWindow.gen.s451 || 0) }"><em>451</em><b>{{ fmtNum(currentWindow.gen.s451 || 0) }}</b></span>
+                  <span class="ov-code-pill is-warn" :class="{ 'is-zero': !(currentWindow.gen.s429 || 0) }"><em>429</em><b>{{ fmtNum(currentWindow.gen.s429 || 0) }}</b></span>
+                  <span class="ov-code-pill is-danger" :class="{ 'is-zero': !(currentWindow.gen.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(currentWindow.gen.s5xx || 0) }}</b></span>
+                </div>
               </td>
             </tr>
 
@@ -817,19 +1054,25 @@ onBeforeUnmount(() => {
                   </div>
                 </td>
                 <td v-if="!store.isGuest" class="mono">
-                  <template v-if="row.isGwRouted">
-                    <strong style="font-size:13px">{{ row.act }}</strong> <span style="color:var(--st-text-3)">{{ row.concExtra }}</span>
-                  </template>
+                  <div v-if="row.isGwRouted" class="ov-num-cell">
+                    <strong class="ov-num-main">{{ fmtNum(row.act) }}</strong>
+                    <span class="ov-num-sub">{{ row.concExtra.replace(/^\s*\/\s*/, "") }}</span>
+                  </div>
                   <span v-else style="color:var(--st-text-3);font-size:11.5px" :title="t('overview.directTip')">{{ t("common.direct") }}</span>
                 </td>
-                <td v-if="!store.isGuest" class="mono"><strong>{{ row.rs.total }}</strong> <span style="color:var(--st-text-3)">({{ t("common.perMin", { n: row.rs.rpm }) }})</span></td>
+                <td v-if="!store.isGuest" class="mono">
+                  <div class="ov-num-cell">
+                    <strong class="ov-num-main">{{ fmtNum(row.rs.total) }}</strong>
+                    <span class="ov-num-sub">{{ t("common.perMin", { n: fmtRpmNum(row.rs.rpm) }) }}</span>
+                  </div>
+                </td>
                 <td>
                   <div v-if="hasValidFlag(row.rs)" class="mini-meter" :title="meterTip(row.rs)">
                     <div class="mini-meter-top mono">
                       <span :style="{ color: row.rs.validSuccessPct >= 95 ? 'var(--st-ok)' : (row.rs.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)'), fontWeight: 650 }">
                         {{ fmtPctDisplay(row.rs.validSuccessPct, 1) }}%
                       </span>
-                      <span v-if="!store.isGuest">{{ t("common.times", { n: row.rs.validTotal }) }}</span>
+                      <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(row.rs.validTotal) }) }}</span>
                     </div>
                     <div v-if="!store.isGuest && row.uptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
                       <span v-for="(bar, bIdx) in row.uptimeBars" :key="'adm_' + row.def.id + '_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
@@ -839,22 +1082,25 @@ onBeforeUnmount(() => {
                     </div>
                   </div>
                   <span v-else-if="onlyClientFilteredFlag(row.rs)" class="mono" style="color:var(--st-text-3);font-size:11px">
-                    {{ store.isGuest ? t("overview.onlyClientFilteredGuest") : t("overview.onlyClientFilteredAdmin", { n: row.rs.total }) }}
+                    {{ store.isGuest ? t("overview.onlyClientFilteredGuest") : t("overview.onlyClientFilteredAdmin", { n: fmtNum(row.rs.total) }) }}
                   </span>
                   <span v-else style="color:var(--st-text-3)">—</span>
                 </td>
                 <td :style="store.isGuest ? { textAlign: 'right' } : null">
-                  <span v-if="hasTrafficFlag(row.rs) && row.rs.avgLatencySec > 0" class="ka-badge mono">
-                    {{ row.rs.avgLatencySec }}s{{ !store.isGuest && row.rs.maxLatencySec > row.rs.avgLatencySec ? ` / ${t("common.peak", { v: row.rs.maxLatencySec })}` : "" }}
-                  </span>
+                  <div v-if="hasTrafficFlag(row.rs) && row.rs.avgLatencySec > 0" class="ov-num-cell mono" :style="store.isGuest ? { alignItems: 'flex-end' } : null">
+                    <strong class="ov-num-main">{{ row.rs.avgLatencySec }}s</strong>
+                    <span v-if="!store.isGuest && row.rs.maxLatencySec > row.rs.avgLatencySec" class="ov-num-sub">{{ t("common.peak", { v: fmtNum(row.rs.maxLatencySec) }) }}</span>
+                  </div>
                   <span v-else style="color:var(--st-text-3)">—</span>
                 </td>
-                <td v-if="!store.isGuest" class="mono" style="font-size:11px">
-                  <span style="color:var(--st-ok)">2xx {{ row.rs.ok2xx }}</span>
-                  <span style="color:var(--st-text-3)"> / 400 {{ row.rs.s400 || 0 }}</span>
-                  <span style="color:var(--st-text-3)"> / 451 {{ row.rs.s451 }}</span>
-                  <span :style="{ color: row.rs.s429 > 0 ? 'var(--st-warn)' : 'var(--st-text-3)' }"> / 429 {{ row.rs.s429 }}</span>
-                  <span :style="{ color: row.rs.s5xx > 0 ? 'var(--st-danger)' : 'var(--st-text-3)' }"> / 5xx {{ row.rs.s5xx }}</span>
+                <td v-if="!store.isGuest">
+                  <div class="ov-code-pills mono">
+                    <span class="ov-code-pill is-ok" :class="{ 'is-zero': !(row.rs.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(row.rs.ok2xx || 0) }}</b></span>
+                    <span class="ov-code-pill is-muted" :class="{ 'is-zero': !(row.rs.s400 || 0) }"><em>400</em><b>{{ fmtNum(row.rs.s400 || 0) }}</b></span>
+                    <span class="ov-code-pill is-soft-warn" :class="{ 'is-zero': !(row.rs.s451 || 0) }"><em>451</em><b>{{ fmtNum(row.rs.s451 || 0) }}</b></span>
+                    <span class="ov-code-pill is-warn" :class="{ 'is-zero': !(row.rs.s429 || 0) }"><em>429</em><b>{{ fmtNum(row.rs.s429 || 0) }}</b></span>
+                    <span class="ov-code-pill is-danger" :class="{ 'is-zero': !(row.rs.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(row.rs.s5xx || 0) }}</b></span>
+                  </div>
                 </td>
               </tr>
 
@@ -885,18 +1131,23 @@ onBeforeUnmount(() => {
                   </td>
                   <td v-if="!store.isGuest" class="mono">
                     <template v-if="(row.activeModelsMap[mr.model] || 0) > 0">
-                      <strong>{{ row.activeModelsMap[mr.model] }}</strong> {{ t("overview.inflightShort") }}
+                      <strong>{{ fmtNum(row.activeModelsMap[mr.model]) }}</strong> <span style="color:var(--st-text-3)">{{ t("overview.inflightShort") }}</span>
                     </template>
                     <span v-else style="color:var(--st-text-3)">{{ row.isGwRouted ? "0" : "--" }}</span>
                   </td>
-                  <td v-if="!store.isGuest" class="mono">{{ mr.total }} <span style="color:var(--st-text-3)">({{ t("common.perMin", { n: mr.rpm }) }})</span></td>
+                  <td v-if="!store.isGuest" class="mono">
+                    <div class="ov-num-cell is-compact">
+                      <span class="ov-num-main">{{ fmtNum(mr.total) }}</span>
+                      <span class="ov-num-sub">{{ t("common.perMin", { n: fmtRpmNum(mr.rpm) }) }}</span>
+                    </div>
+                  </td>
                   <td>
                     <div v-if="hasValidFlag(mr)" class="mini-meter" :title="meterTip(mr)">
                       <div class="mini-meter-top mono">
                         <span :style="{ color: mr.validSuccessPct >= 95 ? 'var(--st-ok)' : (mr.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)'), fontWeight: 650 }">
                           {{ fmtPctDisplay(mr.validSuccessPct, 1) }}%
                         </span>
-                        <span v-if="!store.isGuest">{{ t("common.times", { n: mr.validTotal }) }}</span>
+                        <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(mr.validTotal) }) }}</span>
                       </div>
                       <div v-if="!store.isGuest && mr.uptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
                         <span v-for="(bar, bIdx) in mr.uptimeBars" :key="'adm_' + row.def.id + '_' + mr.model + '_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
@@ -906,22 +1157,25 @@ onBeforeUnmount(() => {
                       </div>
                     </div>
                     <span v-else-if="onlyClientFilteredFlag(mr)" class="mono" style="color:var(--st-text-3);font-size:11px">
-                      {{ store.isGuest ? t("overview.onlyClientFilteredGuest") : t("overview.onlyClientFilteredAdmin", { n: mr.total }) }}
+                      {{ store.isGuest ? t("overview.onlyClientFilteredGuest") : t("overview.onlyClientFilteredAdmin", { n: fmtNum(mr.total) }) }}
                     </span>
                     <span v-else style="color:var(--st-text-3)">—</span>
                   </td>
                   <td :style="store.isGuest ? { textAlign: 'right' } : null">
-                    <span v-if="hasTrafficFlag(mr) && mr.avgLatencySec > 0" class="ka-badge mono">
-                      {{ mr.avgLatencySec }}s{{ !store.isGuest && mr.maxLatencySec > mr.avgLatencySec ? ` / ${t("common.peak", { v: mr.maxLatencySec })}` : "" }}
-                    </span>
+                    <div v-if="hasTrafficFlag(mr) && mr.avgLatencySec > 0" class="ov-num-cell is-compact mono" :style="store.isGuest ? { alignItems: 'flex-end' } : null">
+                      <span class="ov-num-main">{{ mr.avgLatencySec }}s</span>
+                      <span v-if="!store.isGuest && mr.maxLatencySec > mr.avgLatencySec" class="ov-num-sub">{{ t("common.peak", { v: fmtNum(mr.maxLatencySec) }) }}</span>
+                    </div>
                     <span v-else style="color:var(--st-text-3)">—</span>
                   </td>
-                  <td v-if="!store.isGuest" class="mono" style="font-size:11px">
-                    <span style="color:var(--st-ok)">2xx {{ mr.ok2xx }}</span>
-                    <span style="color:var(--st-text-3)"> / 400 {{ mr.s400 || 0 }}</span>
-                    <span style="color:var(--st-text-3)"> / 451 {{ mr.s451 }}</span>
-                    <span :style="{ color: mr.s429 > 0 ? 'var(--st-warn)' : 'var(--st-text-3)' }"> / 429 {{ mr.s429 }}</span>
-                    <span :style="{ color: mr.s5xx > 0 ? 'var(--st-danger)' : 'var(--st-text-3)' }"> / 5xx {{ mr.s5xx }}</span>
+                  <td v-if="!store.isGuest">
+                    <div class="ov-code-pills is-sub mono">
+                      <span class="ov-code-pill is-xs is-ok" :class="{ 'is-zero': !(mr.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(mr.ok2xx || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-muted" :class="{ 'is-zero': !(mr.s400 || 0) }"><em>400</em><b>{{ fmtNum(mr.s400 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-soft-warn" :class="{ 'is-zero': !(mr.s451 || 0) }"><em>451</em><b>{{ fmtNum(mr.s451 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-warn" :class="{ 'is-zero': !(mr.s429 || 0) }"><em>429</em><b>{{ fmtNum(mr.s429 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-danger" :class="{ 'is-zero': !(mr.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(mr.s5xx || 0) }}</b></span>
+                    </div>
                   </td>
                 </tr>
               </template>
@@ -966,7 +1220,7 @@ onBeforeUnmount(() => {
             ></span>
           </div>
           <div class="m-route-grid mono" :style="store.isGuest ? { gridTemplateColumns: 'repeat(2,minmax(0,1fr))' } : null">
-            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("overview.mobileConc") }}</div><div class="m-kv-v">{{ row.isGwRouted ? row.act : t("common.direct") }}</div></div>
+            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("overview.mobileConc") }}</div><div class="m-kv-v">{{ row.isGwRouted ? fmtNum(row.act) : t("common.direct") }}</div></div>
             <div>
               <div class="m-kv-l">{{ t("overview.colRateGuest") }}</div>
               <div
@@ -977,22 +1231,26 @@ onBeforeUnmount(() => {
               </div>
             </div>
             <div><div class="m-kv-l">{{ t("latency.avg") }}</div><div class="m-kv-v">{{ row.rs.avgLatencySec > 0 ? row.rs.avgLatencySec + "s" : "—" }}</div></div>
-            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("overview.mobileReq") }}</div><div class="m-kv-v">{{ row.rs.total }} ({{ row.rs.rpm }})</div></div>
+            <div v-if="!store.isGuest"><div class="m-kv-l">{{ t("overview.mobileReq") }}</div><div class="m-kv-v">{{ fmtNum(row.rs.total) }} <span class="up-muted">({{ fmtRpmNum(row.rs.rpm) }})</span></div></div>
           </div>
           <div v-if="row.modelRows.length && row.isExpanded" class="m-models-box mono">
             <div v-for="mr in row.modelRows" :key="mr.model" class="m-model-item-wrap">
               <div class="m-model-item">
                 <span class="m-model-name" :title="mr.model">{{ mr.model }}</span>
                 <span v-if="store.isGuest" style="flex-shrink:0;color:var(--st-text-2)">{{ hasValidFlag(mr) ? fmtPctDisplay(mr.validSuccessPct, 1) + "%" : "—" }} | {{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
-                <span v-else style="flex-shrink:0;color:var(--st-text-2)">{{ t("common.times", { n: mr.total }) }} | {{ mr.validTotal > 0 ? mr.validSuccessPct.toFixed(0) + "%" : "—" }} | {{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
+                <span v-else style="flex-shrink:0;color:var(--st-text-2)">{{ t("common.times", { n: fmtNum(mr.total) }) }} | {{ mr.validTotal > 0 ? mr.validSuccessPct.toFixed(1) + "%" : "—" }} | {{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
               </div>
               <div v-if="mr.uptimeBars.length" class="uptime-strip is-mobile-mini">
                 <span v-for="(bar, bIdx) in mr.uptimeBars" :key="'mob_m_' + row.def.id + '_' + mr.model + '_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
               </div>
             </div>
           </div>
-          <div v-if="!store.isGuest" class="mono" style="font-size:11px;color:var(--st-text-3);line-height:1.45">
-            2xx {{ row.rs.ok2xx }} / 400 {{ row.rs.s400 || 0 }} / 451 {{ row.rs.s451 }} / 429 {{ row.rs.s429 }} / 5xx {{ row.rs.s5xx }}
+          <div v-if="!store.isGuest" class="ov-code-pills mono">
+            <span class="ov-code-pill is-xs is-ok" :class="{ 'is-zero': !(row.rs.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(row.rs.ok2xx || 0) }}</b></span>
+            <span class="ov-code-pill is-xs is-muted" :class="{ 'is-zero': !(row.rs.s400 || 0) }"><em>400</em><b>{{ fmtNum(row.rs.s400 || 0) }}</b></span>
+            <span class="ov-code-pill is-xs is-soft-warn" :class="{ 'is-zero': !(row.rs.s451 || 0) }"><em>451</em><b>{{ fmtNum(row.rs.s451 || 0) }}</b></span>
+            <span class="ov-code-pill is-xs is-warn" :class="{ 'is-zero': !(row.rs.s429 || 0) }"><em>429</em><b>{{ fmtNum(row.rs.s429 || 0) }}</b></span>
+            <span class="ov-code-pill is-xs is-danger" :class="{ 'is-zero': !(row.rs.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(row.rs.s5xx || 0) }}</b></span>
           </div>
         </div>
       </div>

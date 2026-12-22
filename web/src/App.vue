@@ -160,7 +160,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="ka-app" :class="{ 'is-guest': store.isGuest, 'is-viewport-locked': store.page === 'events' }">
+  <div class="ka-app" :class="{ 'is-guest': store.isGuest }">
     <TopNavbar />
 
     <main class="ka-main">
