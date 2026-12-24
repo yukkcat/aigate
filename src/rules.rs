@@ -136,6 +136,12 @@ pub struct CompatRule {
     /// by extended Gemini pools; defaults to `false` (strict official Google Gemini schema).
     #[serde(default)]
     pub gemini_extended_config: bool,
+    /// When `true`, OpenAI `/v1/images/*` ingress accepts ecosystem convenience aliases
+    /// (`aspect_ratio`, `image_size` / `resolution`, `quality: xhigh/max`, JSON `images` arrays)
+    /// alongside official OpenAI fields and normalizes them into standard semantics.
+    /// Defaults to `false` (strict official schema only).
+    #[serde(default)]
+    pub accept_oai_image_aliases: bool,
     #[serde(default)]
     pub strip_fields: Vec<String>,
     #[serde(default = "bool_true")]
@@ -187,6 +193,7 @@ impl Default for CompatRule {
             size_mode: default_size_mode(),
             prompt_template: String::new(),
             gemini_extended_config: false,
+            accept_oai_image_aliases: false,
             strip_fields: Vec::new(),
             fanout_multi_n: true,
             bridge_chat_to_images: false,
@@ -1417,6 +1424,14 @@ fn load_rules_from_dir(dir: &Path, reg: &mut HashMap<String, RuleDef>) {
             if let Ok(mut parsed) = toml::from_str::<RuleDef>(&raw) {
                 if parsed.id.trim().is_empty() {
                     parsed.id = stem.to_string();
+                }
+                if !raw.contains("accept_oai_image_aliases")
+                    && matches!(
+                        parsed.protocol.trim().to_ascii_lowercase().as_str(),
+                        "openai" | "gemini_dual"
+                    )
+                {
+                    parsed.compat.accept_oai_image_aliases = true;
                 }
                 let id_clean = parsed.id.trim().to_string();
                 parsed.builtin = is_builtin_rule_id(&id_clean);

@@ -48,11 +48,11 @@ const feishuMeta = computed(() => {
         <table class="dt-table">
           <thead>
             <tr>
-              <th style="width:170px">{{ t("events.colTime") }}</th>
-              <th style="width:175px">{{ t("events.colSiteRoute") }}</th>
-              <th style="width:210px">{{ t("events.colModel") }}</th>
-              <th style="width:185px">{{ t("events.colShrink") }}</th>
-              <th>{{ t("events.colAction") }}</th>
+              <th style="width:18%">{{ t("events.colTime") }}</th>
+              <th style="width:18%">{{ t("events.colSiteRoute") }}</th>
+              <th style="width:24%">{{ t("events.colModel") }}</th>
+              <th style="width:18%">{{ t("events.colShrink") }}</th>
+              <th style="width:22%;text-align:right">{{ t("events.colAction") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -66,7 +66,7 @@ const feishuMeta = computed(() => {
               <td>{{ (sr.siteLabel || resolveSiteLabel(sr.site)) + " / " + (sr.routeLabel || "Image") }}</td>
               <td class="mono"><strong>{{ sr.model || "" }}</strong></td>
               <td class="mono"><span class="ka-badge danger">{{ sr.expectedTier || "2K" }} -> {{ sr.actualDims || "" }}</span></td>
-              <td>
+              <td style="text-align:right">
                 <span style="margin-right:8px;color:var(--st-text-2)">{{ sr.upstream || "Primary" }}</span>
                 <span v-if="sr.intercepted" class="ka-badge ok"><span class="tag-dot"></span>{{ t("events.intercepted") }}</span>
                 <span v-else class="ka-badge warn"><span class="tag-dot"></span>{{ t("events.silent") }}</span>

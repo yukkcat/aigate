@@ -7,6 +7,7 @@ protocol = "openai_standard"
 [compat]
 upstream_input_media = "multipart"
 size_mode = "passthrough"
+accept_oai_image_aliases = false
 strip_fields = []
 fanout_multi_n = false
 bridge_chat_to_images = false

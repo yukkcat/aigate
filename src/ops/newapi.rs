@@ -2241,9 +2241,10 @@ pub(super) fn build_native_site_state_from_acc(
         .map(|s| s.trim().to_lowercase())
         .collect();
 
-    // Single-pass aggregation across all 4 windows + 24 hourly (ok, err) buckets per group and per model
+    // Single-pass aggregation across all 4 windows + 24 clock-hour (ok, err) buckets per group and per model
     let m5_start = cur_min - 4;
     let h1_start = cur_min - 59;
+    let hourly_start_min = cur_min.div_euclid(60) * 60 - 23 * 60;
     let mut grp_win_acc: HashMap<String, [RawCounter; 4]> = HashMap::new();
     let mut grp_hourly_acc: HashMap<String, [(u64, u64); 24]> = HashMap::new();
     for (&m_id, gmap) in acc.group_minutes.iter().chain(acc.task_group_minutes.iter()) {
@@ -2257,8 +2258,8 @@ pub(super) fn build_native_site_state_from_acc(
         if !(in_24h || in_today) {
             continue;
         }
-        let h_idx = if in_24h {
-            Some(((m_id - h24_start_min) / 60).clamp(0, 23) as usize)
+        let h_idx = if m_id >= hourly_start_min {
+            Some(((m_id - hourly_start_min) / 60).clamp(0, 23) as usize)
         } else {
             None
         };
@@ -2300,8 +2301,8 @@ pub(super) fn build_native_site_state_from_acc(
         if !(in_24h || in_today) {
             continue;
         }
-        let h_idx = if in_24h {
-            Some(((m_id - h24_start_min) / 60).clamp(0, 23) as usize)
+        let h_idx = if m_id >= hourly_start_min {
+            Some(((m_id - hourly_start_min) / 60).clamp(0, 23) as usize)
         } else {
             None
         };

@@ -8,19 +8,24 @@ echarts.use([LineChart, BarChart, GridComponent, TooltipComponent, CanvasRendere
 
 const LAT_VAL_KEYS = ["latGen", "latPri", "latFb", "latMax"];
 
-function buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest = false) {
+export function computeSharedBucketSpan(n, plotW, isGuest = false) {
+  if (!n) return 1;
+  if (isGuest) {
+    return n > 400 ? (plotW < 420 ? 45 : 30) : 15;
+  }
+  if (n > 400) {
+    return plotW < 360 ? 20 : (plotW >= 680 ? 10 : 15);
+  }
+  if (n > 90) {
+    return plotW < 360 ? 6 : 4;
+  }
+  return 1;
+}
+
+function buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest = false, forceSpan = 0) {
   const n = series.length;
   if (!n) return { span: 1, buckets: [] };
-  let span = 1;
-  if (isGuest) {
-    // Align visual buckets to coarse 15m/30m guest windows so ECharts renders fluid splines without flat-top staircases
-    if (n > 400) span = plotW < 420 ? 45 : 30;
-    else span = 15;
-  } else if (n > 400) {
-    span = plotW < 360 ? 20 : (plotW >= 680 ? 10 : 15);
-  } else if (n > 90) {
-    span = plotW < 360 ? 6 : 4;
-  }
+  const span = forceSpan > 0 ? forceSpan : computeSharedBucketSpan(n, plotW, isGuest);
 
   const groupIds = dynIds || [];
   const bCount = Math.ceil(n / span);
@@ -187,6 +192,21 @@ export function createEChart(el) {
   return echarts.init(el, null, { renderer: "canvas" });
 }
 
+export function connectCharts(groupName, charts) {
+  if (!groupName || !Array.isArray(charts) || charts.length < 2) return;
+  for (const ch of charts) {
+    if (ch) ch.group = groupName;
+  }
+  echarts.connect(groupName);
+}
+
+export function disconnectCharts(groupName) {
+  if (!groupName) return;
+  try {
+    echarts.disconnect(groupName);
+  } catch (_) {}
+}
+
 export function renderLatencyEChart(chart, {
   series,
   specs,
@@ -197,6 +217,7 @@ export function renderLatencyEChart(chart, {
   isGuest = false,
   isLight = false,
   animate = false,
+  forceSpan = 0,
 }) {
   if (!chart) return;
   const pal = getThemePalette(isLight);
@@ -208,7 +229,7 @@ export function renderLatencyEChart(chart, {
     return;
   }
 
-  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest);
+  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, focusGid, isGuest, forceSpan);
   const xLabels = buckets.map((b) => b.time);
   const nextAxisKey = `${span}|${xLabels.length}`;
   const axisChanged = chart.__aigateAxisKey !== nextAxisKey;
@@ -428,8 +449,11 @@ export function renderLatencyEChart(chart, {
 export function renderVolumeEChart(chart, {
   series,
   dynIds,
+  hiddenBars = null,
+  isGuest = false,
   isLight = false,
   animate = false,
+  forceSpan = 0,
 }) {
   if (!chart) return;
   const pal = getThemePalette(isLight);
@@ -441,7 +465,7 @@ export function renderVolumeEChart(chart, {
     return;
   }
 
-  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, null);
+  const { span, buckets } = buildVisualBuckets(series, plotW, dynIds, null, isGuest, forceSpan);
   const xLabels = buckets.map((b) => b.time);
   const nextAxisKey = `${span}|${xLabels.length}`;
   const axisChanged = chart.__aigateAxisKey !== nextAxisKey;
@@ -450,9 +474,57 @@ export function renderVolumeEChart(chart, {
     chart.__aigateAxisKey = nextAxisKey;
   }
 
+  const showOk = !hiddenBars?.ok;
+  const showRescued = !hiddenBars?.rescued;
+  const showErr = !hiddenBars?.err;
   const okData = buckets.map((b) => Math.max(0, (b.ok || 0) - (b.rescued || 0)));
   const rescuedData = buckets.map((b) => b.rescued || 0);
   const errData = buckets.map((b) => b.err || 0);
+
+  const volSeries = [];
+  if (showOk) {
+    volSeries.push({
+      id: "vol_ok",
+      name: t("overview.leg2xx"),
+      type: "bar",
+      stack: "vol",
+      barMaxWidth: 10,
+      data: okData,
+      itemStyle: { color: pal.bar2xx, borderRadius: [2, 2, 0, 0] },
+    });
+  }
+  if (showRescued) {
+    volSeries.push({
+      id: "vol_rescued",
+      name: t("overview.legRescued"),
+      type: "bar",
+      stack: "vol",
+      barMaxWidth: 10,
+      data: rescuedData,
+      itemStyle: { color: pal.barRescued, borderRadius: [2, 2, 0, 0] },
+    });
+  }
+  if (showErr) {
+    volSeries.push({
+      id: "vol_err",
+      name: t("overview.legErr"),
+      type: "bar",
+      stack: "vol",
+      barMaxWidth: 10,
+      data: errData,
+      itemStyle: { color: pal.barErr, borderRadius: [2, 2, 0, 0] },
+    });
+  }
+  if (!volSeries.length) {
+    volSeries.push({
+      id: "vol_empty",
+      name: t("overview.leg2xx"),
+      type: "bar",
+      barMaxWidth: 10,
+      data: buckets.map(() => 0),
+      itemStyle: { color: "transparent" },
+    });
+  }
 
   const option = {
     animation: animate || axisChanged,
@@ -564,35 +636,7 @@ export function renderVolumeEChart(chart, {
         formatter: (v) => (v >= 1000 ? `${(v / 1000).toFixed(v % 1000 === 0 ? 0 : 1)}k` : `${Math.round(v)}`),
       },
     },
-    series: [
-      {
-        id: "vol_ok",
-        name: t("overview.leg2xx"),
-        type: "bar",
-        stack: "vol",
-        barMaxWidth: 10,
-        data: okData,
-        itemStyle: { color: pal.bar2xx, borderRadius: [2, 2, 0, 0] },
-      },
-      {
-        id: "vol_rescued",
-        name: t("overview.legRescued"),
-        type: "bar",
-        stack: "vol",
-        barMaxWidth: 10,
-        data: rescuedData,
-        itemStyle: { color: pal.barRescued, borderRadius: [2, 2, 0, 0] },
-      },
-      {
-        id: "vol_err",
-        name: t("overview.legErr"),
-        type: "bar",
-        stack: "vol",
-        barMaxWidth: 10,
-        data: errData,
-        itemStyle: { color: pal.barErr, borderRadius: [2, 2, 0, 0] },
-      },
-    ],
+    series: volSeries,
   };
 
   chart.setOption(option, { notMerge: true, lazyUpdate: false });

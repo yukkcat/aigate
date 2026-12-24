@@ -8,6 +8,7 @@ protocol = "gemini_dual"
 upstream_input_media = "inline_base64"
 size_mode = "gemini_nested"
 gemini_extended_config = true
+accept_oai_image_aliases = true
 strip_fields = []
 fanout_multi_n = true
 bridge_chat_to_images = true

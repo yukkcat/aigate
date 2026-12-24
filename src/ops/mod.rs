@@ -3661,6 +3661,7 @@ impl OpsState {
             .filter(|s| !excluded_set.contains(&s.id.trim().to_ascii_lowercase()))
             .collect();
         let cur_min = now.div_euclid(60_000);
+        let hourly_start_min = cur_min.div_euclid(60) * 60 - 23 * 60;
         let today_start_ms = cst_midnight_ms(now);
         let today_start_min = today_start_ms.div_euclid(60_000);
 
@@ -4359,8 +4360,8 @@ impl OpsState {
                 shrinks_cnt += b.size_shrink;
 
                 if !(use_native || use_hybrid) {
-                    let h_idx_24 = if wk == "h24" {
-                        Some(((b.min_id - min_from) / 60).clamp(0, 23) as usize)
+                    let h_idx_24 = if wk == "h24" && b.min_id >= hourly_start_min {
+                        Some(((b.min_id - hourly_start_min) / 60).clamp(0, 23) as usize)
                     } else {
                         None
                     };
@@ -4477,10 +4478,12 @@ impl OpsState {
             );
         }
 
-        // Build pre-aggregated 24-hour availability percentages for gen, each group, and every single model
+        // Build pre-aggregated 24 clock-hour availability percentages + admin counts for gen, each group, and every single model
         let mut gen_hourly_24h = [(0u64, 0u64); 24];
         let mut uptime_routes_json = serde_json::Map::new();
         let mut uptime_models_json = serde_json::Map::new();
+        let mut uptime_routes_counts_json = serde_json::Map::new();
+        let mut uptime_models_counts_json = serde_json::Map::new();
         for def in &effective_catalog {
             let r_hb = route_hourly_24h.get(&def.id).copied().unwrap_or([(0u64, 0u64); 24]);
             if def.is_gen {
@@ -4490,19 +4493,28 @@ impl OpsState {
                 }
             }
             uptime_routes_json.insert(def.id.clone(), finalize_hourly_uptime(&r_hb));
+            uptime_routes_counts_json.insert(def.id.clone(), finalize_hourly_counts(&r_hb));
             if let Some(m_map) = model_hourly_24h.get(&def.id) {
                 let mut m_out = serde_json::Map::new();
+                let mut m_cnt_out = serde_json::Map::new();
                 for (m_name, m_hb) in m_map {
                     m_out.insert(m_name.clone(), finalize_hourly_uptime(m_hb));
+                    m_cnt_out.insert(m_name.clone(), finalize_hourly_counts(m_hb));
                 }
                 uptime_models_json.insert(def.id.clone(), Value::Object(m_out));
+                uptime_models_counts_json.insert(def.id.clone(), Value::Object(m_cnt_out));
             }
         }
         let uptime_24h_json = json!({
-            "startMin": cur_min - 1439,
+            "startMin": hourly_start_min,
             "gen": finalize_hourly_uptime(&gen_hourly_24h),
             "routes": Value::Object(uptime_routes_json),
             "models": Value::Object(uptime_models_json),
+            "counts": {
+                "gen": finalize_hourly_counts(&gen_hourly_24h),
+                "routes": Value::Object(uptime_routes_counts_json),
+                "models": Value::Object(uptime_models_counts_json),
+            },
         });
 
         // Build 24h columnar series (rate == -1.0 when 0 valid calls so UI renders gray idle bar)
@@ -5560,6 +5572,10 @@ fn finalize_hourly_uptime(buckets: &[(u64, u64); 24]) -> Value {
         })
         .collect();
     Value::Array(vals)
+}
+
+fn finalize_hourly_counts(buckets: &[(u64, u64); 24]) -> Value {
+    Value::Array(buckets.iter().map(|&(ok, err)| json!([ok, err])).collect())
 }
 
 pub(crate) fn build_dynamic_native_group_def(group_name: &str, explicit_family: &str) -> RouteCatalogItem {

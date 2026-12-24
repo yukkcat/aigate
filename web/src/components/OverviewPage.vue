@@ -2,8 +2,15 @@
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from "vue";
 import SegmentedTabs from "./SegmentedTabs.vue";
 import { store, getActiveSeriesSlice, openSettingsForSiteToken } from "../state/store";
-import { fmtNum, fmtMinShort, groupCurveColor } from "../utils/format";
-import { createEChart, renderLatencyEChart, renderVolumeEChart } from "../utils/echartsCharts";
+import { fmtNum, fmtMinShort, fmtMinFull, groupCurveColor } from "../utils/format";
+import {
+  createEChart,
+  connectCharts,
+  disconnectCharts,
+  computeSharedBucketSpan,
+  renderLatencyEChart,
+  renderVolumeEChart,
+} from "../utils/echartsCharts";
 import { onHScrollWheel, measureHScrollMask, scrollActiveChipIntoView } from "../utils/hscroll";
 import { t, locale } from "../i18n";
 
@@ -11,6 +18,7 @@ const ovLatEl = ref(null);
 const ovVolEl = ref(null);
 const filterStripEl = ref(null);
 const filterMask = ref({ left: false, right: false });
+const hiddenVolBars = ref({});
 let latChart = null;
 let volChart = null;
 let resizeObs = null;
@@ -24,12 +32,93 @@ function loadSavedOverviewView() {
   return "table";
 }
 const ovViewMode = ref(loadSavedOverviewView());
+const drawerGroupId = ref(null);
+const drawerSort = ref("calls");
+const barTip = ref(null);
+let barTipHideTimer = null;
+
+function showBarTip(bar, ev) {
+  if (barTipHideTimer) {
+    clearTimeout(barTipHideTimer);
+    barTipHideTimer = null;
+  }
+  const el = ev?.currentTarget;
+  if (!el || !bar) return;
+  const rect = el.getBoundingClientRect();
+  const tipHalfW = 112;
+  const rawCenterX = rect.left + rect.width / 2;
+  const x = Math.min(window.innerWidth - tipHalfW - 12, Math.max(tipHalfW + 12, rawCenterX));
+  const arrowOffset = Math.max(-tipHalfW + 20, Math.min(tipHalfW - 20, rawCenterX - x));
+  const placeBottom = rect.top < 130;
+  const y = placeBottom ? rect.bottom + 10 : rect.top - 10;
+  barTip.value = {
+    range: bar.range,
+    statusText: bar.statusText,
+    pctText: bar.pctText,
+    cls: bar.cls,
+    hasCounts: bar.hasCounts,
+    ok: bar.ok,
+    err: bar.err,
+    x,
+    y,
+    arrowOffset,
+    placement: placeBottom ? "bottom" : "top",
+  };
+}
+
+function hideBarTip(immediate = false) {
+  if (barTipHideTimer) {
+    clearTimeout(barTipHideTimer);
+    barTipHideTimer = null;
+  }
+  if (immediate === true) {
+    barTip.value = null;
+    return;
+  }
+  barTipHideTimer = setTimeout(() => {
+    barTip.value = null;
+    barTipHideTimer = null;
+  }, 55);
+}
+
+function onScrollHideBarTip() {
+  hideBarTip(true);
+}
+
 function setOvViewMode(mode) {
   ovViewMode.value = mode === "cards" ? "cards" : "table";
+  if (ovViewMode.value !== "cards") drawerGroupId.value = null;
+  hideBarTip(true);
   try {
     window.localStorage.setItem("aigate_overview_view", ovViewMode.value);
   } catch (_) {}
 }
+
+function openGroupDrawer(id) {
+  hideBarTip(true);
+  drawerGroupId.value = id;
+  drawerSort.value = "calls";
+}
+
+function closeGroupDrawer() {
+  hideBarTip(true);
+  drawerGroupId.value = null;
+}
+
+const drawerSortOptions = computed(() => {
+  if (store.isGuest) {
+    return [
+      { value: "calls", label: t("overview.sortDefault") },
+      { value: "errors", label: t("overview.sortErrors") },
+      { value: "latency", label: t("overview.sortLatency") },
+    ];
+  }
+  return [
+    { value: "calls", label: t("overview.sortCalls") },
+    { value: "errors", label: t("overview.sortErrors") },
+    { value: "latency", label: t("overview.sortLatency") },
+  ];
+});
 
 function fmtRpmNum(v) {
   const n = Number(v || 0);
@@ -199,21 +288,49 @@ function fmtSecDisplay(v) {
   return store.isGuest ? String(Math.round(num)) : num.toFixed(1);
 }
 
-// Server pre-aggregated 24-segment hourly availability strip (zero call counts, works for gen, groups & individual models)
-function buildBarsFromPctArray(arr, startMin) {
+// Server pre-aggregated 24 clock-hour availability strip (admin mode includes per-hour ok/err counts; guest stays strictly percentage-only)
+function buildBarsFromPctArray(arr, startMin, countsArr) {
   if (!Array.isArray(arr) || arr.length === 0) return [];
   const out = new Array(arr.length);
   const baseMin = typeof startMin === "number" && startMin > 0 ? startMin : 0;
+  const allowCounts = !store.isGuest && Array.isArray(countsArr);
   for (let h = 0; h < arr.length; h++) {
     const v = arr[h];
-    const tLabel = baseMin > 0
-      ? `${fmtMinShort(baseMin + h * 60)} - ${fmtMinShort(baseMin + h * 60 + 59)}`
+    const slotMin = baseMin > 0 ? baseMin + h * 60 : 0;
+    const tLabel = slotMin > 0
+      ? `${fmtMinFull(slotMin)}–${fmtMinShort(slotMin + 60)}`
       : t("status.hourIndex", { n: h + 1 });
+    const pair = allowCounts && Array.isArray(countsArr[h]) && countsArr[h].length >= 2 ? countsArr[h] : null;
+    const okCnt = pair ? Number(pair[0] || 0) : 0;
+    const errCnt = pair ? Number(pair[1] || 0) : 0;
+    const hasCounts = Boolean(pair && (okCnt > 0 || errCnt > 0));
     if (typeof v !== "number" || v < 0) {
-      out[h] = { cls: "idle", tip: t("status.hourIdle", { range: tLabel }) };
+      out[h] = {
+        cls: "idle",
+        range: tLabel,
+        statusText: t("common.idle"),
+        pctText: "—",
+        hasCounts: false,
+        ok: 0,
+        err: 0,
+        tip: t("status.hourIdle", { range: tLabel }),
+      };
     } else {
       const cls = v >= 95 ? "ok" : (v >= 80 ? "warn" : "danger");
-      out[h] = { cls, tip: t("status.hourRate", { range: tLabel, pct: fmtPctDisplay(v, 1) }) };
+      const statusText = cls === "ok"
+        ? t("common.normal")
+        : (cls === "warn" ? t("common.minorFluctuation") : t("common.highErrors"));
+      const pctStr = fmtPctDisplay(v, 1);
+      out[h] = {
+        cls,
+        range: tLabel,
+        statusText,
+        pctText: pctStr + "%",
+        hasCounts,
+        ok: okCnt,
+        err: errCnt,
+        tip: t("status.hourRate", { range: tLabel, pct: pctStr }),
+      };
     }
   }
   return out;
@@ -223,7 +340,7 @@ const genUptimeBars = computed(() => {
   void locale.value;
   const u = store.data?.uptime24h;
   if (!u || !Array.isArray(u.gen)) return [];
-  return buildBarsFromPctArray(u.gen, u.startMin);
+  return buildBarsFromPctArray(u.gen, u.startMin, u.counts?.gen);
 });
 
 const chartCtx = computed(() => {
@@ -262,10 +379,21 @@ function ensureCharts() {
     volChart = createEChart(ovVolEl.value);
     if (resizeObs) resizeObs.observe(ovVolEl.value);
   }
+  if (latChart && volChart && !store.isGuest) {
+    connectCharts("ov-sync", [latChart, volChart]);
+  }
 }
 
 function toggleCurve(tid) {
   store.hiddenCurves[tid] = !store.hiddenCurves[tid];
+  paintCharts(true);
+}
+
+function toggleVolBar(key) {
+  hiddenVolBars.value = {
+    ...hiddenVolBars.value,
+    [key]: !hiddenVolBars.value[key],
+  };
   paintCharts(true);
 }
 
@@ -275,6 +403,16 @@ function paintCharts(animate = false) {
   const cInfo = chartCtx.value;
   const doAnim = Boolean(animate && slice.length > 0);
   const isLight = store.theme === "light";
+  const sharedSpan = !store.isGuest && latChart && volChart
+    ? computeSharedBucketSpan(
+        slice.length,
+        Math.min(
+          Math.max(240, (latChart.getWidth() || 600) - 80),
+          Math.max(240, (volChart.getWidth() || 600) - 60)
+        ),
+        false
+      )
+    : 0;
   if (latChart) {
     renderLatencyEChart(latChart, {
       series: slice,
@@ -286,14 +424,18 @@ function paintCharts(animate = false) {
       isGuest: store.isGuest,
       isLight,
       animate: doAnim,
+      forceSpan: sharedSpan,
     });
   }
   if (volChart && !store.isGuest) {
     renderVolumeEChart(volChart, {
       series: slice,
       dynIds: store.dynamicGroupIds,
+      hiddenBars: hiddenVolBars.value,
+      isGuest: store.isGuest,
       isLight,
       animate: doAnim,
+      forceSpan: sharedSpan,
     });
   }
   if (slice.length > 0) hasAnimatedOnce = true;
@@ -380,9 +522,10 @@ const groupRowsList = computed(() => {
       }
     }
     const modUptimeMap = u.models?.[def.id] || {};
+    const modCountMap = u.counts?.models?.[def.id] || {};
     const modelRows = rawModels.map((mr) => ({
       ...mr,
-      uptimeBars: buildBarsFromPctArray(modUptimeMap[mr.model], startMin),
+      uptimeBars: buildBarsFromPctArray(modUptimeMap[mr.model], startMin, modCountMap[mr.model]),
     }));
     const isGwRouted = gwSet.has(def.id) || act > 0 || pk > 0;
     const isExpanded = store.expandedGroups[def.id] !== undefined ? store.expandedGroups[def.id] : store.showModels;
@@ -398,10 +541,62 @@ const groupRowsList = computed(() => {
       isGwRouted,
       isExpanded,
       concExtra,
-      uptimeBars: buildBarsFromPctArray(u.routes?.[def.id], startMin),
+      uptimeBars: buildBarsFromPctArray(u.routes?.[def.id], startMin, u.counts?.routes?.[def.id]),
     };
   });
 });
+
+const drawerRow = computed(() => {
+  if (!drawerGroupId.value) return null;
+  return groupRowsList.value.find((r) => r.def.id === drawerGroupId.value) || null;
+});
+
+const drawerModels = computed(() => {
+  const row = drawerRow.value;
+  if (!row || !Array.isArray(row.modelRows)) return [];
+  const list = row.modelRows.slice();
+  const actMap = row.activeModelsMap || {};
+  if (drawerSort.value === "errors") {
+    list.sort((a, b) => {
+      const ae = (a.s429 || 0) + (a.s5xx || 0);
+      const be = (b.s429 || 0) + (b.s5xx || 0);
+      if (be !== ae) return be - ae;
+      const ar = hasValidFlag(a) ? a.validSuccessPct : 101;
+      const br = hasValidFlag(b) ? b.validSuccessPct : 101;
+      if (ar !== br) return ar - br;
+      return (b.total || 0) - (a.total || 0);
+    });
+  } else if (drawerSort.value === "latency") {
+    list.sort((a, b) => {
+      const d = (b.avgLatencySec || 0) - (a.avgLatencySec || 0);
+      if (d !== 0) return d;
+      return (b.maxLatencySec || 0) - (a.maxLatencySec || 0);
+    });
+  } else {
+    list.sort((a, b) => {
+      const bt = b.total || 0;
+      const at = a.total || 0;
+      if (bt !== at) return bt - at;
+      return (actMap[b.model] || 0) - (actMap[a.model] || 0);
+    });
+  }
+  return list;
+});
+
+watch(
+  () => [store.site, store.groupFilter],
+  () => {
+    if (drawerGroupId.value && !groupRowsList.value.some((r) => r.def.id === drawerGroupId.value)) {
+      drawerGroupId.value = null;
+    }
+  }
+);
+
+function onDrawerKeydown(ev) {
+  if (ev.key === "Escape" && drawerGroupId.value) {
+    drawerGroupId.value = null;
+  }
+}
 
 function toggleGroupRow(id) {
   const cur = store.expandedGroups[id] !== undefined ? store.expandedGroups[id] : store.showModels;
@@ -454,10 +649,16 @@ onMounted(() => {
     syncFilterMask();
   });
   window.addEventListener("resize", onWinResize);
+  window.addEventListener("keydown", onDrawerKeydown);
+  window.addEventListener("scroll", onScrollHideBarTip, { passive: true, capture: true });
 });
 
 onBeforeUnmount(() => {
+  hideBarTip(true);
   window.removeEventListener("resize", onWinResize);
+  window.removeEventListener("keydown", onDrawerKeydown);
+  window.removeEventListener("scroll", onScrollHideBarTip, { capture: true });
+  disconnectCharts("ov-sync");
   if (resizeObs) {
     resizeObs.disconnect();
     resizeObs = null;
@@ -511,7 +712,8 @@ onBeforeUnmount(() => {
               :key="'guest_card_u_' + bIdx"
               class="uptime-bar"
               :class="bar.cls"
-              :title="bar.tip"
+              @mouseenter="showBarTip(bar, $event)"
+              @mouseleave="hideBarTip"
             ></span>
           </div>
           <div v-else class="ov-bar-track"><div class="ov-bar-fill idle" style="width:100%"></div></div>
@@ -653,9 +855,33 @@ onBeforeUnmount(() => {
             <span class="st-panel-sub mono">{{ volSumText }}</span>
           </div>
           <div class="st-legend">
-            <span class="st-leg-item"><span class="st-leg-bar" style="background:#60a5fa"></span>{{ t("overview.leg2xx") }}</span>
-            <span class="st-leg-item"><span class="st-leg-bar" style="background:#fbbf24"></span>{{ t("overview.legRescued") }}</span>
-            <span class="st-leg-item"><span class="st-leg-bar" style="background:#f87171"></span>{{ t("overview.legErr") }}</span>
+            <button
+              type="button"
+              class="st-leg-item"
+              :class="{ 'is-off': hiddenVolBars.ok }"
+              @click="toggleVolBar('ok')"
+            >
+              <span class="st-leg-bar" :style="{ background: store.theme === 'light' ? '#3b82f6' : '#60a5fa' }"></span>
+              <span>{{ t("overview.leg2xx") }}</span>
+            </button>
+            <button
+              type="button"
+              class="st-leg-item"
+              :class="{ 'is-off': hiddenVolBars.rescued }"
+              @click="toggleVolBar('rescued')"
+            >
+              <span class="st-leg-bar" :style="{ background: store.theme === 'light' ? '#f59e0b' : '#fbbf24' }"></span>
+              <span>{{ t("overview.legRescued") }}</span>
+            </button>
+            <button
+              type="button"
+              class="st-leg-item"
+              :class="{ 'is-off': hiddenVolBars.err }"
+              @click="toggleVolBar('err')"
+            >
+              <span class="st-leg-bar" :style="{ background: store.theme === 'light' ? '#ef4444' : '#f87171' }"></span>
+              <span>{{ t("overview.legErr") }}</span>
+            </button>
           </div>
         </div>
         <div class="st-panel-body">
@@ -724,6 +950,7 @@ onBeforeUnmount(() => {
           </button>
         </div>
         <button
+          v-if="ovViewMode === 'table'"
           type="button"
           class="pill-toggle ov-models-toggle"
           :class="{ active: store.showModels }"
@@ -801,18 +1028,16 @@ onBeforeUnmount(() => {
         </template>
       </div>
 
-      <!-- Responsive Group Cards Grid -->
+      <!-- Responsive Group Cards Grid (Fixed Uniform Height; Click Opens Right Slide-Over Drawer) -->
       <div v-else class="ov-grp-grid">
         <article
           v-for="row in groupRowsList"
           :key="'card_' + row.def.id"
           class="ov-grp-card"
+          :class="{ clickable: row.modelRows.length > 0, 'is-drawer-active': drawerGroupId === row.def.id }"
+          @click="row.modelRows.length > 0 && openGroupDrawer(row.def.id)"
         >
-          <div
-            class="ov-grp-head"
-            :class="{ clickable: row.modelRows.length > 0 }"
-            @click="row.modelRows.length > 0 && toggleGroupRow(row.def.id)"
-          >
+          <div class="ov-grp-head">
             <div class="ov-grp-title-col">
               <div class="route-title-line" :title="row.def.label">
                 <span class="st-leg-dot" :style="{ background: row.color }"></span>
@@ -829,7 +1054,7 @@ onBeforeUnmount(() => {
               <span class="ka-badge" :class="statusMeta(row.act, row.rs).cls">
                 <span class="tag-dot"></span>{{ statusMeta(row.act, row.rs).text }}
               </span>
-              <span v-if="row.modelRows.length > 0" class="chev" :class="{ open: row.isExpanded }">
+              <span v-if="row.modelRows.length > 0" class="chev ov-card-chev">
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m9 18 6-6-6-6"/></svg>
               </span>
             </div>
@@ -841,7 +1066,8 @@ onBeforeUnmount(() => {
               :key="'card_u_' + row.def.id + '_' + bIdx"
               class="uptime-bar"
               :class="bar.cls"
-              :title="bar.tip"
+              @mouseenter="showBarTip(bar, $event)"
+              @mouseleave="hideBarTip"
             ></span>
           </div>
 
@@ -879,36 +1105,138 @@ onBeforeUnmount(() => {
             <span class="ov-code-pill is-warn" :class="{ 'is-zero': !(row.rs.s429 || 0) }"><em>429</em><b>{{ fmtNum(row.rs.s429 || 0) }}</b></span>
             <span class="ov-code-pill is-danger" :class="{ 'is-zero': !(row.rs.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(row.rs.s5xx || 0) }}</b></span>
           </div>
-
-          <!-- Expandable Per-Model Breakdown inside Card -->
-          <div v-if="row.modelRows.length > 0 && row.isExpanded" class="ov-grp-models mono">
-            <div v-for="mr in row.modelRows" :key="'cm_' + row.def.id + '_' + mr.model" class="ov-grp-model-row">
-              <div class="ov-grp-model-top">
-                <span class="ov-grp-model-name" :title="mr.model">{{ mr.model }}</span>
-                <span v-if="!store.isGuest && (row.activeModelsMap[mr.model] || 0) > 0" class="ka-badge info" style="height:18px;padding:0 6px;font-size:10px">
-                  {{ fmtNum(row.activeModelsMap[mr.model]) }} {{ t("overview.inflightShort") }}
-                </span>
-                <span class="ov-grp-model-stats">
-                  <strong
-                    v-if="hasValidFlag(mr)"
-                    :style="{ color: mr.validSuccessPct >= 95 ? 'var(--st-ok)' : (mr.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') }"
-                  >
-                    {{ fmtPctDisplay(mr.validSuccessPct, 1) }}%
-                  </strong>
-                  <span v-else class="up-muted">—</span>
-                  <span v-if="!store.isGuest" class="up-muted">{{ fmtNum(mr.total) }}</span>
-                  <span class="up-muted">{{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
-                </span>
-              </div>
-              <div v-if="!store.isGuest && ((mr.s429 || 0) > 0 || (mr.s5xx || 0) > 0 || (mr.s451 || 0) > 0)" class="ov-grp-model-errs">
-                <span v-if="(mr.s451 || 0) > 0" class="ov-code-pill is-xs is-soft-warn"><em>451</em><b>{{ fmtNum(mr.s451) }}</b></span>
-                <span v-if="(mr.s429 || 0) > 0" class="ov-code-pill is-xs is-warn"><em>429</em><b>{{ fmtNum(mr.s429) }}</b></span>
-                <span v-if="(mr.s5xx || 0) > 0" class="ov-code-pill is-xs is-danger"><em>5xx</em><b>{{ fmtNum(mr.s5xx) }}</b></span>
-              </div>
-            </div>
-          </div>
         </article>
       </div>
+
+      <!-- Animated Right Slide-Over Drawer for Per-Model Status & Breakdown -->
+      <Teleport to="body">
+        <Transition name="ov-drawer-slide">
+          <div
+            v-if="drawerRow"
+            class="ov-drawer-backdrop"
+            @click.self="closeGroupDrawer"
+          >
+            <aside
+              class="ov-drawer"
+              role="dialog"
+              aria-modal="true"
+              :aria-label="drawerRow.def.label"
+            >
+              <header class="ov-drawer-head">
+                <div class="ov-drawer-title-wrap">
+                  <span class="st-leg-dot" :style="{ background: drawerRow.color }"></span>
+                  <strong class="ov-drawer-title" :title="drawerRow.def.label">{{ drawerRow.def.label }}</strong>
+                  <span class="ka-badge" style="height:20px;padding:0 7px;font-size:10.5px">{{ t("common.modelsCount", { n: drawerRow.modelRows.length }) }}</span>
+                  <span class="ka-badge" :class="statusMeta(drawerRow.act, drawerRow.rs).cls">
+                    <span class="tag-dot"></span>{{ statusMeta(drawerRow.act, drawerRow.rs).text }}
+                  </span>
+                </div>
+                <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="closeGroupDrawer">
+                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                </button>
+              </header>
+
+              <div class="ov-drawer-bar">
+                <div class="ov-drawer-brief mono">
+                  <strong
+                    v-if="hasValidFlag(drawerRow.rs)"
+                    :style="{ color: drawerRow.rs.validSuccessPct >= 95 ? 'var(--st-ok)' : (drawerRow.rs.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') }"
+                  >
+                    {{ fmtPctDisplay(drawerRow.rs.validSuccessPct, 1) }}%
+                  </strong>
+                  <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(drawerRow.rs.total) }) }}</span>
+                  <span v-if="drawerRow.rs.avgLatencySec > 0">{{ drawerRow.rs.avgLatencySec }}s</span>
+                </div>
+                <div class="ov-drawer-sort">
+                  <SegmentedTabs v-model="drawerSort" :options="drawerSortOptions" size="xs" />
+                </div>
+              </div>
+
+              <div class="ov-drawer-body" @scroll.passive="hideBarTip">
+                <div
+                  v-for="mr in drawerModels"
+                  :key="'dm_' + drawerRow.def.id + '_' + mr.model"
+                  class="ov-dm-card"
+                >
+                  <div class="ov-dm-top">
+                    <div class="ov-dm-name-wrap">
+                      <span
+                        class="ka-status-dot"
+                        :class="statusMeta(drawerRow.activeModelsMap[mr.model] || 0, mr).cls === 'ok' ? '' : (statusMeta(drawerRow.activeModelsMap[mr.model] || 0, mr).cls || 'muted')"
+                      ></span>
+                      <strong class="ov-dm-name mono" :title="mr.model">{{ mr.model }}</strong>
+                      <span
+                        v-if="!store.isGuest && (drawerRow.activeModelsMap[mr.model] || 0) > 0"
+                        class="ka-badge info mono"
+                        style="height:19px;padding:0 7px;font-size:10px"
+                      >
+                        {{ fmtNum(drawerRow.activeModelsMap[mr.model]) }} {{ t("overview.inflightShort") }}
+                      </span>
+                      <span
+                        v-else-if="store.isGuest || (hasValidFlag(mr) && mr.validSuccessPct < 95)"
+                        class="ka-badge"
+                        :class="statusMeta(0, mr).cls"
+                        style="height:19px;padding:0 7px;font-size:10px"
+                      >
+                        {{ statusMeta(0, mr).text }}
+                      </span>
+                    </div>
+                    <div class="ov-dm-kpis mono" :title="meterTip(mr)">
+                      <strong
+                        v-if="hasValidFlag(mr)"
+                        class="ov-dm-rate"
+                        :style="{ color: mr.validSuccessPct >= 95 ? 'var(--st-ok)' : (mr.validSuccessPct >= 80 ? 'var(--st-warn)' : 'var(--st-danger)') }"
+                      >
+                        {{ fmtPctDisplay(mr.validSuccessPct, 1) }}%
+                      </strong>
+                      <span v-else class="up-muted">—</span>
+                      <span v-if="!store.isGuest" class="ov-dm-num">{{ fmtNum(mr.total) }}</span>
+                      <span class="ov-dm-lat">{{ mr.avgLatencySec > 0 ? mr.avgLatencySec + "s" : "—" }}</span>
+                    </div>
+                  </div>
+
+                  <div v-if="mr.uptimeBars && mr.uptimeBars.length" class="uptime-strip is-drawer-model" :aria-label="mr.model + ' ' + t('overview.colUptime24h')">
+                    <span
+                      v-for="(bar, bIdx) in mr.uptimeBars"
+                      :key="'dm_u_' + drawerRow.def.id + '_' + mr.model + '_' + bIdx"
+                      class="uptime-bar"
+                      :class="bar.cls"
+                      @mouseenter="showBarTip(bar, $event)"
+                      @mouseleave="hideBarTip"
+                    ></span>
+                  </div>
+                  <div v-else-if="hasValidFlag(mr)" class="mini-meter-track" style="height:5px">
+                    <div
+                      class="mini-meter-fill"
+                      :class="mr.validSuccessPct >= 95 ? '' : (mr.validSuccessPct >= 80 ? 'warn' : 'danger')"
+                      :style="{ width: Math.max(4, mr.validSuccessPct) + '%' }"
+                    ></div>
+                  </div>
+
+                  <div v-if="!store.isGuest" class="ov-dm-foot mono">
+                    <div class="ov-code-pills">
+                      <span class="ov-code-pill is-xs is-ok" :class="{ 'is-zero': !(mr.ok2xx || 0) }"><em>2xx</em><b>{{ fmtNum(mr.ok2xx || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-muted" :class="{ 'is-zero': !(mr.s400 || 0) }"><em>400</em><b>{{ fmtNum(mr.s400 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-soft-warn" :class="{ 'is-zero': !(mr.s451 || 0) }"><em>451</em><b>{{ fmtNum(mr.s451 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-warn" :class="{ 'is-zero': !(mr.s429 || 0) }"><em>429</em><b>{{ fmtNum(mr.s429 || 0) }}</b></span>
+                      <span class="ov-code-pill is-xs is-danger" :class="{ 'is-zero': !(mr.s5xx || 0) }"><em>5xx</em><b>{{ fmtNum(mr.s5xx || 0) }}</b></span>
+                    </div>
+                    <div class="ov-dm-meta">
+                      <span v-if="mr.rpm > 0">{{ t("common.perMin", { n: fmtRpmNum(mr.rpm) }) }}</span>
+                      <span v-if="mr.maxLatencySec > mr.avgLatencySec">{{ t("common.peak", { v: fmtNum(mr.maxLatencySec) }) }}</span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <footer class="ov-drawer-foot">
+                <SegmentedTabs v-model="store.routeWin" :options="winOptions" size="xs" />
+                <button type="button" class="ka-btn sm" @click="closeGroupDrawer">{{ t("common.close") }}</button>
+              </footer>
+            </aside>
+          </div>
+        </Transition>
+      </Teleport>
 
       <div class="dt-container" style="overflow:hidden">
         <div class="dt-footer mono" style="border-top:0">
@@ -925,14 +1253,14 @@ onBeforeUnmount(() => {
         <table class="dt-table" :class="{ 'is-guest-table': store.isGuest }">
           <thead>
             <tr>
-              <th class="dt-col-name" :style="{ width: store.isGuest ? '30%' : '214px' }">{{ store.isGuest ? t("overview.colGroupModelGuest") : t("overview.colGroupModelAdmin") }}</th>
-              <th :style="{ width: store.isGuest ? '11%' : '86px' }">{{ t("overview.colStatus") }}</th>
+              <th class="dt-col-name" :style="{ width: store.isGuest ? '30%' : '19%' }">{{ store.isGuest ? t("overview.colGroupModelGuest") : t("overview.colGroupModelAdmin") }}</th>
+              <th :style="{ width: store.isGuest ? '11%' : '8%' }">{{ t("overview.colStatus") }}</th>
               <th v-if="store.isGuest" style="width:22%">{{ t("overview.colUptime24h") }}</th>
-              <th v-if="!store.isGuest" style="width:94px">{{ t("overview.colConc") }}</th>
-              <th v-if="!store.isGuest" style="width:118px">{{ t("overview.colReqs") }}</th>
-              <th :style="{ width: store.isGuest ? '19%' : '156px' }">{{ store.isGuest ? t("overview.colRateGuest") : t("overview.colRateAdmin") }}</th>
-              <th :style="{ width: store.isGuest ? '18%' : '108px', textAlign: store.isGuest ? 'right' : 'left' }">{{ store.isGuest ? t("overview.colLatencyGuest") : t("overview.colLatency") }}</th>
-              <th v-if="!store.isGuest">{{ t("overview.colCodes") }}</th>
+              <th v-if="!store.isGuest" style="width:8%">{{ t("overview.colConc") }}</th>
+              <th v-if="!store.isGuest" style="width:10%">{{ t("overview.colReqs") }}</th>
+              <th :style="{ width: store.isGuest ? '19%' : '15%' }">{{ store.isGuest ? t("overview.colRateGuest") : t("overview.colRateAdmin") }}</th>
+              <th :style="{ width: store.isGuest ? '18%' : '9%', textAlign: store.isGuest ? 'right' : 'left' }">{{ store.isGuest ? t("overview.colLatencyGuest") : t("overview.colLatency") }}</th>
+              <th v-if="!store.isGuest" style="width:31%;text-align:right">{{ t("overview.colCodes") }}</th>
             </tr>
           </thead>
           <tbody>
@@ -954,7 +1282,8 @@ onBeforeUnmount(() => {
                     :key="'sum_u_' + bIdx"
                     class="uptime-bar"
                     :class="bar.cls"
-                    :title="bar.tip"
+                    @mouseenter="showBarTip(bar, $event)"
+                    @mouseleave="hideBarTip"
                   ></span>
                 </div>
               </td>
@@ -979,7 +1308,7 @@ onBeforeUnmount(() => {
                     <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(currentWindow.gen.validTotal) }) }}</span>
                   </div>
                   <div v-if="!store.isGuest && genUptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
-                    <span v-for="(bar, bIdx) in genUptimeBars" :key="'adm_sum_u_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
+                    <span v-for="(bar, bIdx) in genUptimeBars" :key="'adm_sum_u_' + bIdx" class="uptime-bar" :class="bar.cls" @mouseenter="showBarTip(bar, $event)" @mouseleave="hideBarTip"></span>
                   </div>
                   <div v-else class="mini-meter-track">
                     <div class="mini-meter-fill" :class="currentWindow.gen.validSuccessPct >= 95 ? '' : (currentWindow.gen.validSuccessPct >= 80 ? 'warn' : 'danger')" :style="{ width: Math.max(4, currentWindow.gen.validSuccessPct) + '%' }"></div>
@@ -1049,7 +1378,8 @@ onBeforeUnmount(() => {
                       :key="row.def.id + '_u_' + bIdx"
                       class="uptime-bar"
                       :class="bar.cls"
-                      :title="bar.tip"
+                      @mouseenter="showBarTip(bar, $event)"
+                      @mouseleave="hideBarTip"
                     ></span>
                   </div>
                 </td>
@@ -1075,7 +1405,7 @@ onBeforeUnmount(() => {
                       <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(row.rs.validTotal) }) }}</span>
                     </div>
                     <div v-if="!store.isGuest && row.uptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
-                      <span v-for="(bar, bIdx) in row.uptimeBars" :key="'adm_' + row.def.id + '_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
+                      <span v-for="(bar, bIdx) in row.uptimeBars" :key="'adm_' + row.def.id + '_' + bIdx" class="uptime-bar" :class="bar.cls" @mouseenter="showBarTip(bar, $event)" @mouseleave="hideBarTip"></span>
                     </div>
                     <div v-else class="mini-meter-track">
                       <div class="mini-meter-fill" :class="row.rs.validSuccessPct >= 95 ? '' : (row.rs.validSuccessPct >= 80 ? 'warn' : 'danger')" :style="{ width: Math.max(4, row.rs.validSuccessPct) + '%' }"></div>
@@ -1124,7 +1454,8 @@ onBeforeUnmount(() => {
                         :key="row.def.id + '_' + mr.model + '_u_' + bIdx"
                         class="uptime-bar"
                         :class="bar.cls"
-                        :title="bar.tip"
+                        @mouseenter="showBarTip(bar, $event)"
+                        @mouseleave="hideBarTip"
                       ></span>
                     </div>
                     <span v-else class="guest-sub-hint">—</span>
@@ -1150,7 +1481,7 @@ onBeforeUnmount(() => {
                         <span v-if="!store.isGuest">{{ t("common.times", { n: fmtNum(mr.validTotal) }) }}</span>
                       </div>
                       <div v-if="!store.isGuest && mr.uptimeBars.length" class="uptime-strip is-admin-mini" :aria-label="t('overview.colUptime24h')">
-                        <span v-for="(bar, bIdx) in mr.uptimeBars" :key="'adm_' + row.def.id + '_' + mr.model + '_' + bIdx" class="uptime-bar" :class="bar.cls" :title="bar.tip"></span>
+                        <span v-for="(bar, bIdx) in mr.uptimeBars" :key="'adm_' + row.def.id + '_' + mr.model + '_' + bIdx" class="uptime-bar" :class="bar.cls" @mouseenter="showBarTip(bar, $event)" @mouseleave="hideBarTip"></span>
                       </div>
                       <div v-else class="mini-meter-track">
                         <div class="mini-meter-fill" :class="mr.validSuccessPct >= 95 ? '' : (mr.validSuccessPct >= 80 ? 'warn' : 'danger')" :style="{ width: Math.max(4, mr.validSuccessPct) + '%' }"></div>
@@ -1261,5 +1592,37 @@ onBeforeUnmount(() => {
         <span>{{ kpis.serverClock }}</span>
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="barTip"
+        class="uptime-float-tip mono"
+        :class="{ 'is-bottom': barTip.placement === 'bottom' }"
+        :style="{ left: barTip.x + 'px', top: barTip.y + 'px', '--arrow-x': barTip.arrowOffset + 'px' }"
+      >
+        <div class="uptime-float-head">
+          <span class="uptime-float-range">{{ barTip.range }}</span>
+          <span class="uptime-float-status" :class="barTip.cls">
+            <span class="uptime-float-dot"></span>{{ barTip.statusText }}
+          </span>
+        </div>
+        <div class="uptime-float-rows">
+          <div class="uptime-float-row">
+            <span class="uptime-float-lbl">{{ t("overview.colRateGuest") }}</span>
+            <strong class="uptime-float-metric" :class="barTip.cls">{{ barTip.pctText }}</strong>
+          </div>
+          <template v-if="barTip.hasCounts">
+            <div class="uptime-float-row">
+              <span class="uptime-float-lbl"><i class="uptime-float-bullet is-ok"></i>2xx</span>
+              <strong class="uptime-float-num">{{ fmtNum(barTip.ok) }}</strong>
+            </div>
+            <div class="uptime-float-row">
+              <span class="uptime-float-lbl"><i class="uptime-float-bullet" :class="barTip.err > 0 ? 'is-err' : 'is-zero'"></i>429 / 5xx</span>
+              <strong class="uptime-float-num" :class="{ 'is-err': barTip.err > 0, 'is-zero': barTip.err === 0 }">{{ fmtNum(barTip.err) }}</strong>
+            </div>
+          </template>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

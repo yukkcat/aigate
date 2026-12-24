@@ -11,6 +11,7 @@ single_image_field = "image"
 multi_image_field = "reference_images"
 image_object_key = ""
 size_mode = "passthrough"
+accept_oai_image_aliases = true
 strip_fields = []
 fanout_multi_n = true
 bridge_chat_to_images = true

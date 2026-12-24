@@ -16,6 +16,7 @@ const feishuWebhookInput = ref("");
 const newOpsPwdInput = ref("");
 const trustedCdnsInput = ref("");
 const alertsChecked = ref(true);
+const showAlertAdvanced = ref(false);
 const backfillUsageChecked = ref(false);
 const pushingFeishu = ref(false);
 const alertPolicyForm = ref({
@@ -96,14 +97,6 @@ const tabOptions = computed(() => [
   { value: "guard", label: t("settings.tabGuard") },
   { value: "sources", label: t("settings.tabSources"), count: monitorSites.value.length || "" },
 ]);
-
-const subHintText = computed(() => {
-  const tab = store.settings.activeTab;
-  if (tab === "policies") return t("settings.hintPolicies");
-  if (tab === "storage") return t("settings.hintStorage");
-  if (tab === "guard") return t("settings.hintGuard");
-  return t("settings.hintSources");
-});
 
 watch(
   () => store.modals.settings,
@@ -191,17 +184,9 @@ const upstreamTimeoutSecVal = computed(() => {
   const v = Number(controls.value.upstreamTimeoutSec);
   return Number.isFinite(v) && v >= 30 ? Math.min(1800, Math.floor(v)) : 600;
 });
-const upstreamTimeoutMinText = computed(() => {
-  const mins = Math.round((upstreamTimeoutSecVal.value / 60) * 10) / 10;
-  return String(mins);
-});
 const hopTimeoutSecVal = computed(() => {
   const v = Number(controls.value.hopTimeoutSec);
   return Number.isFinite(v) && v >= 15 ? Math.min(1800, Math.floor(v)) : 0;
-});
-const hopTimeoutMinText = computed(() => {
-  const mins = Math.round((hopTimeoutSecVal.value / 60) * 10) / 10;
-  return String(mins);
 });
 const imageBatchFanoutVal = computed(() => controls.value.imageBatchFanout !== false);
 
@@ -337,6 +322,10 @@ function isSiteVisibleToGuest(siteId) {
 function toggleGuestSiteVisibility(siteId) {
   const clean = String(siteId || "").trim().toLowerCase();
   if (!clean) return;
+  const matched = guestCandidateSites.value.find(
+    (s) => String(s.id || "").trim().toLowerCase() === clean
+  );
+  const displayName = matched?.name || siteId;
   const next = new Set(guestHiddenSiteSet.value);
   if (next.has(clean)) next.delete(clean);
   else next.add(clean);
@@ -346,8 +335,8 @@ function toggleGuestSiteVisibility(siteId) {
   fastPolicyPatch(
     { guestHiddenSites: nextArr },
     next.has(clean)
-      ? t("settings.guestSiteHiddenToast", { name: siteId })
-      : t("settings.guestSiteShownToast", { name: siteId })
+      ? t("settings.guestSiteHiddenToast", { name: displayName })
+      : t("settings.guestSiteShownToast", { name: displayName })
   );
 }
 
@@ -757,8 +746,7 @@ const feishuReady = computed(() => {
         </div>
 
         <div class="ka-modal-body-scroll">
-          <div style="font-size:12px;color:var(--st-text-3);line-height:1.45">{{ subHintText }}</div>
-        <!-- SECTION 1: GROUP & PER-GROUP MODEL FALLBACK -->
+        <!-- TAB 1: GATEWAY POLICIES -->
         <div v-if="store.settings.activeTab === 'policies'" class="cfg-pane">
           <div class="ka-switch-group">
             <label class="ka-switch-card">
@@ -787,7 +775,7 @@ const feishuReady = computed(() => {
                     {{ cp.label }}
                   </button>
                 </div>
-                <div class="fb-cap-custom">
+                <div class="cfg-num-ctrl">
                   <input
                     v-model="customCapInput"
                     type="number"
@@ -798,7 +786,7 @@ const feishuReady = computed(() => {
                     :placeholder="t('settings.capInputPh')"
                     @keydown.enter.prevent="submitCustomCap"
                   />
-                  <button type="button" class="ka-btn sm" @click="submitCustomCap">{{ t("common.confirm") }}</button>
+                  <button type="button" class="ka-btn xs" @click="submitCustomCap">{{ t("common.confirm") }}</button>
                 </div>
               </div>
             </div>
@@ -813,11 +801,7 @@ const feishuReady = computed(() => {
               <input type="checkbox" class="ka-toggle" :checked="imageBatchFanoutVal" @change="toggleImageBatchFanout" />
             </label>
 
-            <div class="fb-models-drawer">
-              <div class="fb-models-head">
-                <span>{{ t("settings.maxBatchNLabel") }}</span>
-                <span class="mono">{{ t("settings.maxBatchNLive", { n: maxBatchNVal }) }}</span>
-              </div>
+            <div class="fb-models-drawer" :class="{ 'is-muted': !imageBatchFanoutVal }">
               <div class="fb-cap-row">
                 <div class="fb-cap-presets">
                   <button
@@ -831,7 +815,7 @@ const feishuReady = computed(() => {
                     n={{ np }}
                   </button>
                 </div>
-                <div class="fb-cap-custom">
+                <div class="cfg-num-ctrl">
                   <input
                     v-model="customBatchNInput"
                     type="number"
@@ -842,42 +826,20 @@ const feishuReady = computed(() => {
                     placeholder="1-20"
                     @keydown.enter.prevent="submitCustomBatchN"
                   />
-                  <button type="button" class="ka-btn sm" @click="submitCustomBatchN">{{ t("common.confirm") }}</button>
+                  <button type="button" class="ka-btn xs" @click="submitCustomBatchN">{{ t("common.confirm") }}</button>
                 </div>
               </div>
             </div>
           </div>
 
           <div class="ka-switch-group">
-            <div class="ka-switch-card" style="cursor:default">
-              <div class="ka-switch-info">
-                <strong>{{ t("settings.upstreamTimeoutTitle") }}</strong>
-                <small>{{ t("settings.upstreamTimeoutDesc") }}</small>
-              </div>
-              <span class="ka-badge ok mono" style="height:22px;padding:0 9px;font-size:11px">
-                {{ upstreamTimeoutSecVal }}s
-              </span>
-            </div>
-
-            <div class="fb-models-drawer">
-              <div class="fb-models-head">
-                <span>{{ t("settings.upstreamTimeoutLabel") }}</span>
-                <span class="mono">{{ t("settings.upstreamTimeoutLive", { sec: upstreamTimeoutSecVal, min: upstreamTimeoutMinText }) }}</span>
-              </div>
-              <div class="fb-cap-row">
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="tp in timeoutSecPresets"
-                    :key="tp.val"
-                    type="button"
-                    class="fb-cap-pill mono"
-                    :class="{ 'is-on': upstreamTimeoutSecVal === tp.val }"
-                    @click="setUpstreamTimeoutSec(tp.val)"
-                  >
-                    {{ tp.label }}
-                  </button>
+            <div class="cfg-compact-block">
+              <div class="cfg-compact-head">
+                <div class="cfg-compact-title">
+                  <strong>{{ t("settings.upstreamTimeoutTitle") }}</strong>
+                  <small>{{ t("settings.upstreamTimeoutDesc") }}</small>
                 </div>
-                <div class="fb-cap-custom">
+                <div class="cfg-num-ctrl">
                   <input
                     v-model="customTimeoutSecInput"
                     type="number"
@@ -888,44 +850,31 @@ const feishuReady = computed(() => {
                     placeholder="30-1800"
                     @keydown.enter.prevent="submitCustomTimeoutSec"
                   />
-                  <button type="button" class="ka-btn sm" @click="submitCustomTimeoutSec">{{ t("common.confirm") }}</button>
+                  <span class="cfg-num-unit mono">s</span>
+                  <button type="button" class="ka-btn xs" @click="submitCustomTimeoutSec">{{ t("common.confirm") }}</button>
                 </div>
               </div>
-            </div>
-          </div>
-
-          <div class="ka-switch-group">
-            <div class="ka-switch-card" style="cursor:default">
-              <div class="ka-switch-info">
-                <strong>{{ t("settings.hopTimeoutTitle") }}</strong>
-                <small>{{ t("settings.hopTimeoutDesc") }}</small>
+              <div class="fb-cap-presets">
+                <button
+                  v-for="tp in timeoutSecPresets"
+                  :key="tp.val"
+                  type="button"
+                  class="fb-cap-pill mono"
+                  :class="{ 'is-on': upstreamTimeoutSecVal === tp.val }"
+                  @click="setUpstreamTimeoutSec(tp.val)"
+                >
+                  {{ tp.label }}
+                </button>
               </div>
-              <span class="ka-badge mono" :class="hopTimeoutSecVal > 0 ? 'ok' : ''" style="height:22px;padding:0 9px;font-size:11px">
-                {{ hopTimeoutSecVal > 0 ? `${hopTimeoutSecVal}s` : t("settings.hopTimeoutFollowGlobal") }}
-              </span>
             </div>
 
-            <div class="fb-models-drawer">
-              <div class="fb-models-head">
-                <span>{{ t("settings.hopTimeoutLabel") }}</span>
-                <span class="mono">
-                  {{ hopTimeoutSecVal > 0 ? t("settings.hopTimeoutLive", { sec: hopTimeoutSecVal, min: hopTimeoutMinText }) : t("settings.hopTimeoutLiveOff") }}
-                </span>
-              </div>
-              <div class="fb-cap-row">
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="hp in hopTimeoutPresets"
-                    :key="hp.val"
-                    type="button"
-                    class="fb-cap-pill mono"
-                    :class="{ 'is-on': hopTimeoutSecVal === hp.val }"
-                    @click="setHopTimeoutSec(hp.val)"
-                  >
-                    {{ hp.label }}
-                  </button>
+            <div class="cfg-compact-block cfg-divider">
+              <div class="cfg-compact-head">
+                <div class="cfg-compact-title">
+                  <strong>{{ t("settings.hopTimeoutTitle") }}</strong>
+                  <small>{{ t("settings.hopTimeoutDesc") }}</small>
                 </div>
-                <div class="fb-cap-custom">
+                <div class="cfg-num-ctrl">
                   <input
                     v-model="customHopTimeoutSecInput"
                     type="number"
@@ -933,32 +882,40 @@ const feishuReady = computed(() => {
                     max="1800"
                     step="10"
                     class="fb-cap-input mono"
-                    placeholder="0 / 15-1800"
+                    placeholder="0"
                     @keydown.enter.prevent="submitCustomHopTimeoutSec"
                   />
-                  <button type="button" class="ka-btn sm" @click="submitCustomHopTimeoutSec">{{ t("common.confirm") }}</button>
+                  <span class="cfg-num-unit mono">s</span>
+                  <button type="button" class="ka-btn xs" @click="submitCustomHopTimeoutSec">{{ t("common.confirm") }}</button>
                 </div>
+              </div>
+              <div class="fb-cap-presets">
+                <button
+                  v-for="hp in hopTimeoutPresets"
+                  :key="hp.val"
+                  type="button"
+                  class="fb-cap-pill mono"
+                  :class="{ 'is-on': hopTimeoutSecVal === hp.val }"
+                  @click="setHopTimeoutSec(hp.val)"
+                >
+                  {{ hp.label }}
+                </button>
               </div>
             </div>
           </div>
 
           <div class="ka-switch-group">
-            <label class="ka-switch-card" style="padding:10px 12px">
+            <label class="ka-switch-card" style="padding:10px 14px">
               <div class="ka-switch-info">
                 <strong>{{ t("settings.backfillTitle") }}</strong>
                 <small>{{ t("settings.backfillDesc") }}</small>
               </div>
               <input type="checkbox" class="ka-toggle" :checked="backfillUsageChecked" @change="toggleBackfillUsageImmediate" />
             </label>
-          </div>
 
-          <div class="ka-switch-group">
-            <div class="ka-switch-card" style="padding:10px 12px">
+            <div class="ka-switch-card cfg-divider" style="padding:10px 14px">
               <div class="ka-switch-info">
-                <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                  <span>{{ t("settings.videoRehost") }}</span>
-                  <span class="ka-badge" :class="videoRehostChecked ? 'ok' : ''">{{ videoRehostChecked ? t("settings.videoRehostOn") : t("settings.videoRehostOff") }}</span>
-                </strong>
+                <strong>{{ t("settings.videoRehost") }}</strong>
                 <small>{{ t("settings.videoRehostDesc") }}</small>
               </div>
               <input type="checkbox" class="ka-toggle" :checked="videoRehostChecked" @change="toggleVideoRehostImmediate" />
@@ -1081,36 +1038,27 @@ const feishuReady = computed(() => {
               </div>
             </div>
             <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
-              <div style="font-size:11.5px;color:var(--st-text-3);line-height:1.5">
-                {{ t("settings.guardCardDesc") }}
-              </div>
-
-              <div class="fb-models-drawer" style="gap:8px">
-                <div style="font-size:11.5px;color:var(--st-text-3);line-height:1.45">
-                  {{ t("settings.guardSafetyRespHint") }}
+              <div class="ka-form-grid safety-resp-grid">
+                <div class="ka-field">
+                  <label>{{ t("settings.guardSafetyStatusLabel") }}</label>
+                  <input
+                    v-model.number="guardForm.safetyResponseStatus"
+                    class="ka-input mono"
+                    type="number"
+                    min="400"
+                    max="499"
+                    placeholder="451"
+                  />
                 </div>
-                <div class="ka-form-grid safety-resp-grid">
-                  <div class="ka-field">
-                    <label>{{ t("settings.guardSafetyStatusLabel") }}</label>
-                    <input
-                      v-model.number="guardForm.safetyResponseStatus"
-                      class="ka-input mono"
-                      type="number"
-                      min="400"
-                      max="499"
-                      placeholder="451"
-                    />
-                  </div>
-                  <div class="ka-field">
-                    <label>{{ t("settings.guardSafetyMsgLabel") }}</label>
-                    <input
-                      v-model="guardForm.safetyResponseMessage"
-                      class="ka-input"
-                      type="text"
-                      maxlength="500"
-                      :placeholder="guardForm.defaultSafetyResponseMessage || 'prompt or image unsafe'"
-                    />
-                  </div>
+                <div class="ka-field">
+                  <label>{{ t("settings.guardSafetyMsgLabel") }}</label>
+                  <input
+                    v-model="guardForm.safetyResponseMessage"
+                    class="ka-input"
+                    type="text"
+                    maxlength="500"
+                    :placeholder="guardForm.defaultSafetyResponseMessage || 'prompt or image unsafe'"
+                  />
                 </div>
               </div>
 
@@ -1250,7 +1198,6 @@ const feishuReady = computed(() => {
             <div class="st-panel-head">
               <div class="st-panel-title">
                 <span>{{ t("settings.newApiSites") }}</span>
-                <span class="st-panel-sub">{{ t("settings.sitesSub") }}</span>
               </div>
               <button type="button" class="ka-btn sm primary" @click="openAddSite">{{ t("settings.addSite") }}</button>
             </div>
@@ -1350,13 +1297,9 @@ const feishuReady = computed(() => {
             </div>
             <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
               <div class="ka-switch-group">
-                <div class="ka-switch-card" style="padding:10px 12px">
+                <div class="ka-switch-card" style="padding:10px 14px">
                   <div class="ka-switch-info">
-                    <strong style="display:flex;align-items:center;gap:7px;flex-wrap:wrap">
-                      <span>{{ t("settings.guestMode") }}</span>
-                      <span class="ka-badge" :class="guestModeChecked ? 'ok' : ''">{{ guestModeChecked ? t("settings.guestOpen") : t("settings.guestClosed") }}</span>
-                    </strong>
-                    <small>{{ t("settings.guestDesc") }}</small>
+                    <strong>{{ t("settings.guestMode") }}</strong>
                   </div>
                   <div class="ka-switch-acts">
                     <button v-if="guestModeChecked" type="button" class="ka-btn xs" @click="copyGuestStatusUrl">{{ t("settings.copyLink") }}</button>
@@ -1382,10 +1325,9 @@ const feishuReady = computed(() => {
                 </div>
               </div>
               <div class="ka-switch-group">
-                <label class="ka-switch-card" style="padding:10px 12px">
+                <label class="ka-switch-card" style="padding:10px 14px">
                   <div class="ka-switch-info">
                     <strong>{{ t("settings.feishuAlertTitle") }}</strong>
-                    <small>{{ t("settings.feishuAlertDesc") }}</small>
                   </div>
                   <input type="checkbox" class="ka-toggle" :checked="alertsChecked" @change="toggleAlertsImmediate" />
                 </label>
@@ -1441,7 +1383,16 @@ const feishuReady = computed(() => {
                       <span class="pol-dot"></span><span>{{ t("settings.alertCatRecovery") }}</span>
                     </button>
                   </div>
-                  <div class="alert-param-grid">
+                  <button
+                    type="button"
+                    class="cfg-fold-trigger"
+                    :class="{ 'is-open': showAlertAdvanced }"
+                    @click="showAlertAdvanced = !showAlertAdvanced"
+                  >
+                    <span class="chev">▸</span>
+                    <span>{{ t("settings.alertAdvancedToggle") }}</span>
+                  </button>
+                  <div v-if="showAlertAdvanced" class="alert-param-grid">
                     <div class="ka-field">
                       <label>{{ t("settings.alertFaultHits") }}</label>
                       <input v-model.number="alertPolicyForm.faultHitThreshold" class="ka-input mono" type="number" min="1" max="50" />

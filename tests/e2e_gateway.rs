@@ -817,8 +817,13 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         .await
         .unwrap();
 
-    // Primary mock rejects ["TEXT"] alone on banana-3, so 200 proves gateway upgraded to ["TEXT", "IMAGE"]
+    // Primary mock rejects ["TEXT"] alone on banana-3, so 200 proves gateway upgraded to ["IMAGE"]
     // and converted inlineData into a markdown/text URL pointing to local storage /f/{key}!
+    assert_eq!(
+        mock_st.last_primary_body.lock()["generationConfig"]["responseModalities"],
+        json!(["IMAGE"]),
+        "Legacy ['TEXT'] URL mode must upgrade upstream responseModalities to ['IMAGE']"
+    );
     let part_text = gem_resp["candidates"][0]["content"]["parts"][0]["text"]
         .as_str()
         .expect("Expected text URL output when caller requested ['TEXT']");
@@ -867,6 +872,11 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     let data_arr = b3_layers["data"].as_array().expect("Expected OAI data array");
     assert_eq!(data_arr.len(), 3, "Multi-layer decomposition must return all 3 layers");
     let sent_pri = mock_st.last_primary_body.lock().clone();
+    assert_eq!(
+        sent_pri["generationConfig"]["responseModalities"],
+        json!(["IMAGE"]),
+        "OpenAI /v1/images/* bridge must send official image-only responseModalities: ['IMAGE']"
+    );
     assert_eq!(sent_pri["generationConfig"]["imageConfig"]["imageSize"], "8K");
     assert!(
         sent_pri["generationConfig"]["imageConfig"].get("outputMimeType").is_none(),

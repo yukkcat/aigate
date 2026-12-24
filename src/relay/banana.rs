@@ -6,7 +6,7 @@ use crate::media::{
 use crate::ops::feishu::now_unix_ms;
 use crate::ops::RequestTracker;
 use crate::relay::{
-    collect_json_ref_candidates, ensure_openai_images_usage, extract_embedded_upstream_error,
+    collect_json_ref_candidates_with_compat, ensure_openai_images_usage, extract_embedded_upstream_error,
     extract_gemini_usage_tokens, extract_public_origin, extract_readable_error, is_reqwest_timeout, is_youtube_url,
     json_error, read_body_bytes, resolve_dynamic_upstream_origin, resolve_input_media_bytes,
     safe_fetch_external_bytes, should_backfill_image_usage, GatewayState, GeminiUsageTokens, ResolvedMediaInput,
@@ -162,30 +162,10 @@ async fn run_gemini_images_bridge(
 
     let task_trimmed = task.trim();
     let is_upscale = task_trimmed.eq_ignore_ascii_case("upscale");
-    let is_layer_decomp_hint = task_trimmed.eq_ignore_ascii_case("layer_decomposition");
-    let mut out_fmt_low = output_format.trim().to_ascii_lowercase();
-    if out_fmt_low.is_empty() && is_layer_decomp_hint {
-        out_fmt_low = "png".into();
-    }
+    let out_fmt_low = output_format.trim().to_ascii_lowercase();
     let is_svg_task = task_trimmed.eq_ignore_ascii_case("svg_layering") || out_fmt_low == "svg";
-    let mut bg_upper = background.trim().to_ascii_uppercase();
-    if bg_upper.is_empty() && is_layer_decomp_hint {
-        bg_upper = "TRANSPARENT".into();
-    }
-
-    let mut eff_prompt = prompt.trim().to_string();
-    if eff_prompt.is_empty() && is_layer_decomp_hint {
-        eff_prompt = "Decompose this image from bottom to top along the Z-axis into independent full-canvas pixel-aligned layers: a clean inpainted background base layer followed by each foreground subject isolated on a true transparent RGBA PNG background.".into();
-    }
-    if !is_self_pool && bg_upper == "TRANSPARENT" && !is_upscale && !is_svg_task {
-        let p_low = eff_prompt.to_ascii_lowercase();
-        if !p_low.contains("transparent") && !p_low.contains("rgba") && !eff_prompt.contains("透明") {
-            if !eff_prompt.is_empty() {
-                eff_prompt.push('\n');
-            }
-            eff_prompt.push_str("Output on a true transparent RGBA PNG background.");
-        }
-    }
+    let bg_upper = background.trim().to_ascii_uppercase();
+    let eff_prompt = prompt.trim().to_string();
 
     let mut parts: Vec<Value> = Vec::new();
     for yt in youtube_refs {
@@ -263,8 +243,11 @@ async fn run_gemini_images_bridge(
         }
     }
 
+    // OpenAI `/v1/images/*` is strictly an image-delivery contract; request Google's
+    // official image-only modality (`["IMAGE"]`) so Gemini does not reply with
+    // conversational text and zero generated images.
     let mut gen_cfg = json!({
-        "responseModalities": ["TEXT", "IMAGE"],
+        "responseModalities": ["IMAGE"],
         "imageConfig": img_cfg,
     });
     if let Some(tc) = thinking_config {
@@ -819,6 +802,7 @@ async fn rehost_markdown_image_urls_in_text(
 async fn rewrite_gemini_response_json(
     parsed: &mut Value,
     caller_wants_inline_b64: bool,
+    official_uri_delivery: bool,
     keep_external_url: bool,
     folder_prefix: &str,
     public_origin: &str,
@@ -912,7 +896,20 @@ async fn rewrite_gemini_response_json(
                             .store_generated_image(Bytes::from(img_bytes), &mime, folder_prefix, public_origin)
                             .await
                         {
-                            if is_thought {
+                            if official_uri_delivery {
+                                let mut rep = json!({
+                                    "fileData": {
+                                        "mimeType": mime,
+                                        "fileUri": r2u,
+                                    }
+                                });
+                                if is_thought {
+                                    rep["thought"] = json!(true);
+                                } else {
+                                    emitted_final_r2_urls.push(r2u);
+                                }
+                                slots[idx].push(rep);
+                            } else if is_thought {
                                 slots[idx].push(json!({
                                     "thought": true,
                                     "file_data": {
@@ -983,12 +980,21 @@ async fn rewrite_gemini_response_json(
                         && !is_own_public_media_url(&uri, &active_pub_media, &active_pub_img, public_origin)
                     {
                         if let Some(cached_r2u) = rehosted_url_map.get(&uri).cloned() {
-                            let mut rep = json!({
-                                "file_data": {
-                                    "mime_type": mime_hint,
-                                    "file_uri": cached_r2u,
-                                }
-                            });
+                            let mut rep = if official_uri_delivery {
+                                json!({
+                                    "fileData": {
+                                        "mimeType": mime_hint,
+                                        "fileUri": cached_r2u,
+                                    }
+                                })
+                            } else {
+                                json!({
+                                    "file_data": {
+                                        "mime_type": mime_hint,
+                                        "file_uri": cached_r2u,
+                                    }
+                                })
+                            };
                             if is_thought {
                                 rep["thought"] = json!(true);
                             }
@@ -1008,12 +1014,21 @@ async fn rewrite_gemini_response_json(
                                 .await
                             {
                                 rehosted_url_map.insert(uri, r2u.clone());
-                                let mut rep = json!({
-                                    "file_data": {
-                                        "mime_type": use_mime,
-                                        "file_uri": r2u,
-                                    }
-                                });
+                                let mut rep = if official_uri_delivery {
+                                    json!({
+                                        "fileData": {
+                                            "mimeType": use_mime,
+                                            "fileUri": r2u,
+                                        }
+                                    })
+                                } else {
+                                    json!({
+                                        "file_data": {
+                                            "mime_type": use_mime,
+                                            "file_uri": r2u,
+                                        }
+                                    })
+                                };
                                 if is_thought {
                                     rep["thought"] = json!(true);
                                 } else {
@@ -1103,7 +1118,20 @@ async fn rewrite_gemini_response_json(
                                         .await
                                     {
                                         rehosted_url_map.insert(standalone_u.clone(), r2u.clone());
-                                        if is_thought {
+                                        if official_uri_delivery {
+                                            let mut rep = json!({
+                                                "fileData": {
+                                                    "mimeType": use_mime,
+                                                    "fileUri": r2u,
+                                                }
+                                            });
+                                            if is_thought {
+                                                rep["thought"] = json!(true);
+                                            } else {
+                                                emitted_final_r2_urls.push(r2u);
+                                            }
+                                            slots[idx].push(rep);
+                                        } else if is_thought {
                                             slots[idx].push(json!({
                                                 "thought": true,
                                                 "file_data": {
@@ -1214,7 +1242,6 @@ fn parse_banana_ratio_dims(ratio: &str) -> Option<(f64, f64)> {
         "4:5" => Some((4.0, 5.0)),
         "5:4" => Some((5.0, 4.0)),
         "21:9" => Some((21.0, 9.0)),
-        "9:21" => Some((9.0, 21.0)),
         "1:4" => Some((1.0, 4.0)),
         "4:1" => Some((4.0, 1.0)),
         "1:8" => Some((1.0, 8.0)),
@@ -1260,19 +1287,22 @@ fn compute_safe_tier_anchor(rw: f64, rh: f64, tier: &str) -> String {
     format!("{}x{}", nw, nh)
 }
 
-fn normalize_self_pool_image_params(payload: &mut Value, has_ref_inputs: bool) {
+fn normalize_self_pool_image_params(payload: &mut Value, has_ref_inputs: bool, accept_oai_aliases: bool) {
     let Some(obj) = payload.as_object_mut() else {
         return;
     };
     let model = obj.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
     let raw_size = obj.get("size").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let raw_ratio_in = obj
-        .get("aspect_ratio")
-        .or_else(|| obj.get("aspectRatio"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let raw_ratio_in = if accept_oai_aliases {
+        obj.get("aspect_ratio")
+            .or_else(|| obj.get("aspectRatio"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
     let raw_ratio = if raw_ratio_in.eq_ignore_ascii_case("auto") {
         String::new()
     } else {
@@ -1280,47 +1310,31 @@ fn normalize_self_pool_image_params(payload: &mut Value, has_ref_inputs: bool) {
     };
 
     let parsed_wxh = parse_pixel_wxh(&raw_size);
-    let wxh_inferred_tier = parsed_wxh.and_then(|(w, h)| {
-        let geo = ((w as f64) * (h as f64)).sqrt();
-        if geo >= 5500.0 {
-            Some(if is_banana3_model(&model) { "8K" } else { "4K" })
-        } else if geo >= 3000.0 {
-            Some("4K")
-        } else if geo >= 1400.0 {
-            Some("2K")
-        } else if geo <= 560.0 {
-            Some("512")
-        } else {
-            None
-        }
-    });
+    let wxh_inferred_tier = parse_wxh_tier(&raw_size, &model);
 
     let cur_qual = obj.get("quality").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-    let qual_inferred_tier = match cur_qual.to_ascii_lowercase().as_str() {
-        "xhigh" | "max" => Some(if is_banana3_model(&model) { "8K" } else { "4K" }),
-        "high" => Some("4K"),
-        "medium" | "hd" => Some("2K"),
-        "low" | "standard" => Some("1K"),
-        _ => None,
+    let qual_inferred_tier = parse_quality_tier(&cur_qual, &model, accept_oai_aliases);
+
+    let explicit_tier = if accept_oai_aliases {
+        obj.get("image_size")
+            .and_then(|v| v.as_str())
+            .and_then(|s| parse_banana_tier_token(s, &model))
+            .or_else(|| {
+                obj.get("resolution")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| parse_banana_tier_token(s, &model))
+            })
+            .or_else(|| {
+                obj.get("imageSize")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| parse_banana_tier_token(s, &model))
+            })
+            .or_else(|| parse_banana_tier_token(&raw_size, &model))
+    } else {
+        None
     };
 
-    let mut raw_tier = obj
-        .get("image_size")
-        .and_then(|v| v.as_str())
-        .and_then(|s| parse_banana_tier_token(s, &model))
-        .or_else(|| {
-            obj.get("resolution")
-                .and_then(|v| v.as_str())
-                .and_then(|s| parse_banana_tier_token(s, &model))
-        })
-        .or_else(|| {
-            obj.get("imageSize")
-                .and_then(|v| v.as_str())
-                .and_then(|s| parse_banana_tier_token(s, &model))
-        })
-        .or_else(|| parse_banana_tier_token(&raw_size, &model))
-        .or(qual_inferred_tier)
-        .or(wxh_inferred_tier);
+    let mut raw_tier = explicit_tier.or_else(|| higher_tier(wxh_inferred_tier, qual_inferred_tier));
 
     if is_1k_only_banana_model(&model) && matches!(raw_tier, Some("2K" | "4K" | "8K")) {
         raw_tier = Some("1K");
@@ -1338,7 +1352,11 @@ fn normalize_self_pool_image_params(payload: &mut Value, has_ref_inputs: bool) {
         }
     }
 
-    let explicit_ratio_dims = parse_banana_ratio_dims(&raw_ratio).or_else(|| parse_banana_ratio_dims(&raw_size));
+    let explicit_ratio_dims = if accept_oai_aliases {
+        parse_banana_ratio_dims(&raw_ratio).or_else(|| parse_banana_ratio_dims(&raw_size))
+    } else {
+        None
+    };
 
     let tier_key = raw_tier.unwrap_or("1K");
     if let Some((w, h)) = parsed_wxh {
@@ -1797,6 +1815,8 @@ async fn handle_banana_relay_inner(
         .to_string();
     let mut caller_wants_b64 = route_cfg.force_base64;
     let mut caller_wants_inline_b64 = route_cfg.force_base64;
+    let mut caller_wants_official_uri_delivery = false;
+    let accept_oai_aliases = route_rule.compat.accept_oai_image_aliases;
     let mut min_required_long_edge = 0u64;
     let mut requested_min_edge_for_detect = 0u64;
     let mut requested_n_cap: usize = 1;
@@ -2207,7 +2227,8 @@ async fn handle_banana_relay_inner(
                 let resolved_gem_tier = resolve_target_gemini_model(&model_hint, route_cfg.is_self_pool, model_map.as_ref(), state);
                 let supports_multi_k = model_eligible_for_shrink_check(&model_hint, &resolved_gem_tier, &route_rule.failover);
                 if supports_multi_k && (eff_size_detect || eff_size_intercept) {
-                    requested_min_edge_for_detect = detect_requested_min_pixels(Some(&payload), None, &model_hint);
+                    requested_min_edge_for_detect =
+                        detect_requested_min_pixels_with_compat(Some(&payload), None, &model_hint, accept_oai_aliases);
                     if eff_size_intercept {
                         min_required_long_edge = requested_min_edge_for_detect;
                     }
@@ -2234,9 +2255,9 @@ async fn handle_banana_relay_inner(
                         }
                     }
 
-                    let req_tier = detect_requested_tier(Some(&payload), None, &model_hint);
-                    let req_ratio = extract_aspect_ratio_hint(Some(&payload), None);
-                    let ref_candidates = collect_json_ref_candidates(&payload);
+                    let req_tier = detect_requested_tier_with_compat(Some(&payload), None, &model_hint, accept_oai_aliases);
+                    let req_ratio = extract_aspect_ratio_hint_with_compat(Some(&payload), None, accept_oai_aliases);
+                    let ref_candidates = collect_json_ref_candidates_with_compat(&payload, accept_oai_aliases);
                     let mut youtube_refs = Vec::new();
                     let mut binary_ref_strs = Vec::new();
                     for r in &ref_candidates {
@@ -2299,11 +2320,17 @@ async fn handle_banana_relay_inner(
                         }
                     };
 
+                    // Official Gemini image models do not support GIF output_format.
+                    if out_fmt.trim().eq_ignore_ascii_case("gif") {
+                        return json_error(
+                            StatusCode::BAD_REQUEST,
+                            "output_format 'gif' is not supported by Gemini image models; use png, jpeg, webp, or svg",
+                            "invalid_request_error",
+                        );
+                    }
                     // Unified Native Gemini `/v1beta/models/{model}:generateContent` Bridge for BOTH Primary and Self-Pool!
-                    // Converts OpenAI `/v1/images/*` directly to standard Google `imageConfig` (zero WxH re-guessing,
-                    // zero `fitImage` downscaling, zero 4096x4096 400 rejection, zero PNG re-encode CPU burn).
-                    // Only OpenAI-only features (`output_format=gif`, `mask`, `stream=true`) stay on `/v1/images/*`.
-                    let wants_multi_frame_gif = out_fmt.trim().eq_ignore_ascii_case("gif");
+                    // Converts OpenAI `/v1/images/*` directly to standard Google `imageConfig`.
+                    // Only OpenAI-only features (`mask`, `stream=true`) stay on `/v1/images/*`.
                     let has_mask_json = payload
                         .get("mask")
                         .and_then(|v| v.as_str())
@@ -2311,7 +2338,7 @@ async fn handle_banana_relay_inner(
                         .unwrap_or(false);
                     let wants_stream_json = payload.get("stream").and_then(|v| v.as_bool()).unwrap_or(false);
                     let out_comp_json = payload.get("output_compression").and_then(|v| v.as_i64());
-                    let use_native_gemini_bridge = !wants_multi_frame_gif && !has_mask_json && !wants_stream_json;
+                    let use_native_gemini_bridge = !has_mask_json && !wants_stream_json;
 
                     if use_native_gemini_bridge {
                         let resolved = resolve_refs_once(&mut resolved_cache, &binary_ref_strs, state).await;
@@ -2339,7 +2366,7 @@ async fn handle_banana_relay_inner(
                             out_comp_json,
                             &bg_str,
                             &task_str,
-                            compute_hop_timeout_ms(route_cfg.has_failover_target()),
+                            compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
                             caller_wants_b64,
                             &route_cfg.folder,
                             &public_origin,
@@ -2423,7 +2450,7 @@ async fn handle_banana_relay_inner(
                             obj.remove("response_format");
                         }
                         let has_refs = !ref_candidates.is_empty() || target_sub_path.contains("/images/edits");
-                        normalize_self_pool_image_params(&mut payload, has_refs);
+                        normalize_self_pool_image_params(&mut payload, has_refs, accept_oai_aliases);
                         if has_refs {
                             if ref_candidates.is_empty() {
                                 return json_error(
@@ -2443,8 +2470,6 @@ async fn handle_banana_relay_inner(
                                 "quality",
                                 "output_format",
                                 "output_compression",
-                                "frame_count",
-                                "frame_duration_ms",
                                 "background",
                                 "task",
                                 "thinking_level",
@@ -2500,8 +2525,6 @@ async fn handle_banana_relay_inner(
                                 "size",
                                 "output_format",
                                 "output_compression",
-                                "frame_count",
-                                "frame_duration_ms",
                                 "background",
                                 "task",
                             ] {
@@ -2573,7 +2596,10 @@ async fn handle_banana_relay_inner(
                         })
                         .unwrap_or(false);
 
-                    if route_cfg.allow_text_modality_url && has_explicit_text_only_modality(&payload) {
+                    if gemini_requests_uri_delivery(&payload) {
+                        caller_wants_official_uri_delivery = true;
+                        caller_wants_inline_b64 = false;
+                    } else if route_cfg.allow_text_modality_url && has_explicit_text_only_modality(&payload) {
                         caller_wants_inline_b64 = false;
                     } else if caller_sent_image_mod && !route_cfg.force_url {
                         caller_wants_inline_b64 = true;
@@ -2585,10 +2611,10 @@ async fn handle_banana_relay_inner(
                             state,
                             &model_hint,
                             caller_sent_image_mod,
-                            route_cfg.force_url,
                             supports_multi_k,
                             route_cfg.is_self_pool,
                             !is_gemini_standard,
+                            accept_oai_aliases,
                         )
                         .await;
                     } else if is_banana_image_generation_model(&model_hint) {
@@ -2631,10 +2657,10 @@ async fn handle_banana_relay_inner(
                             }
                         }
                     }
-                    let req_tier = detect_requested_tier(Some(&opts_probe), None, &model_hint);
-                    let req_ratio = extract_aspect_ratio_hint(Some(&opts_probe), None);
+                    let req_tier = detect_requested_tier_with_compat(Some(&opts_probe), None, &model_hint, accept_oai_aliases);
+                    let req_ratio = extract_aspect_ratio_hint_with_compat(Some(&opts_probe), None, accept_oai_aliases);
                     let mut all_refs = raw_imgs;
-                    for extra_ref in collect_json_ref_candidates(&opts_probe) {
+                    for extra_ref in collect_json_ref_candidates_with_compat(&opts_probe, accept_oai_aliases) {
                         if !all_refs.contains(&extra_ref) {
                             all_refs.push(extra_ref);
                         }
@@ -2712,7 +2738,7 @@ async fn handle_banana_relay_inner(
                         out_comp,
                         &bg_str,
                         &task_str,
-                        compute_hop_timeout_ms(route_cfg.has_failover_target()),
+                        compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
                         false,
                         &route_cfg.folder,
                         &public_origin,
@@ -2882,19 +2908,26 @@ async fn handle_banana_relay_inner(
                 let resolved_gem_tier = resolve_target_gemini_model(&model_hint, route_cfg.is_self_pool, model_map.as_ref(), state);
                 let supports_multi_k = model_eligible_for_shrink_check(&model_hint, &resolved_gem_tier, &route_rule.failover);
                 if supports_multi_k && (eff_size_detect || eff_size_intercept) {
-                    requested_min_edge_for_detect = detect_requested_min_pixels(None, Some(&tmp_fields), &model_hint);
+                    requested_min_edge_for_detect =
+                        detect_requested_min_pixels_with_compat(None, Some(&tmp_fields), &model_hint, accept_oai_aliases);
                     if eff_size_intercept {
                         min_required_long_edge = requested_min_edge_for_detect;
                     }
                 }
 
-                let mp_tier = detect_requested_tier(None, Some(&tmp_fields), &model_hint);
-                let mp_ratio = extract_aspect_ratio_hint(None, Some(&tmp_fields));
+                let mp_tier = detect_requested_tier_with_compat(None, Some(&tmp_fields), &model_hint, accept_oai_aliases);
+                let mp_ratio = extract_aspect_ratio_hint_with_compat(None, Some(&tmp_fields), accept_oai_aliases);
                 let mp_thinking = build_thinking_config_from_form(&tmp_fields);
                 let mp_tools = build_gemini_tools_from_form(&tmp_fields);
                 let of_mp = tmp_fields.get("output_format").cloned().unwrap_or_default();
                 let comp_mp = tmp_fields.get("output_compression").and_then(|s| s.parse::<i64>().ok());
-                let wants_mp_gif = of_mp.trim().eq_ignore_ascii_case("gif");
+                if of_mp.trim().eq_ignore_ascii_case("gif") {
+                    return json_error(
+                        StatusCode::BAD_REQUEST,
+                        "output_format 'gif' is not supported by Gemini image models; use png, jpeg, webp, or svg",
+                        "invalid_request_error",
+                    );
+                }
                 let wants_mp_stream = tmp_fields
                     .get("stream")
                     .map(|s| s.eq_ignore_ascii_case("true"))
@@ -2904,8 +2937,8 @@ async fn handle_banana_relay_inner(
                 requested_n_cap = n_mp_parsed.clamp(1, state.cfg.active_max_image_batch_n());
 
                 // Unified Native Gemini `/v1beta/models/{model}:generateContent` Bridge for Multipart `/v1/images/edits`
-                // on BOTH Primary and Self-Pool (only gif / mask / stream stay on `/v1/images/edits`).
-                let need_mp_bridge = !wants_mp_gif && !has_mp_mask && !wants_mp_stream;
+                // on BOTH Primary and Self-Pool (only mask / stream stay on `/v1/images/edits`).
+                let need_mp_bridge = !has_mp_mask && !wants_mp_stream;
 
                 if need_mp_bridge {
                     let mut mp_refs = Vec::new();
@@ -2968,7 +3001,7 @@ async fn handle_banana_relay_inner(
                         comp_mp,
                         &bg_mp,
                         &task_mp,
-                        compute_hop_timeout_ms(route_cfg.has_failover_target()),
+                        compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
                         caller_wants_b64,
                         &route_cfg.folder,
                         &public_origin,
@@ -3095,7 +3128,11 @@ async fn handle_banana_relay_inner(
                     }
                     if route_cfg.is_self_pool {
                         let mut form_val = Value::Object(form_obj);
-                        normalize_self_pool_image_params(&mut form_val, !files.is_empty() || target_sub_path.contains("/images/edits"));
+                        normalize_self_pool_image_params(
+                            &mut form_val,
+                            !files.is_empty() || target_sub_path.contains("/images/edits"),
+                            accept_oai_aliases,
+                        );
                         if let Some(m) = form_val.as_object() {
                             for (k, v) in m {
                                 if let Some(s) = v.as_str() {
@@ -3358,6 +3395,7 @@ async fn handle_banana_relay_inner(
             let up_orig_cl = upstream_origin.clone();
             let keep_ext = route_cfg.keep_external_url;
             let inline_b64 = caller_wants_inline_b64;
+            let official_uri = caller_wants_official_uri_delivery;
 
             let byte_stream = upstream_resp.bytes_stream();
             let transformed = futures_util::stream::unfold(
@@ -3367,7 +3405,8 @@ async fn handle_banana_relay_inner(
                         if let Some(split_idx) = buf.find("\n\n") {
                             let block = buf[..split_idx].to_string();
                             buf = buf[split_idx + 2..].to_string();
-                            let rewritten = rewrite_sse_block(&block, inline_b64, keep_ext, &fld_s, &pub_s, &orig_s, &st_s).await;
+                            let rewritten =
+                                rewrite_sse_block(&block, inline_b64, official_uri, keep_ext, &fld_s, &pub_s, &orig_s, &st_s).await;
                             return Some((Ok::<Bytes, std::io::Error>(Bytes::from(rewritten)), (s, buf, st_s, fld_s, pub_s, orig_s)));
                         }
                         match s.next().await {
@@ -3377,7 +3416,8 @@ async fn handle_banana_relay_inner(
                             Some(Err(_)) | None => {
                                 if !buf.trim().is_empty() {
                                     let rest = std::mem::take(&mut buf);
-                                    let rewritten = rewrite_sse_block(&rest, inline_b64, keep_ext, &fld_s, &pub_s, &orig_s, &st_s).await;
+                                    let rewritten =
+                                        rewrite_sse_block(&rest, inline_b64, official_uri, keep_ext, &fld_s, &pub_s, &orig_s, &st_s).await;
                                     return Some((Ok(Bytes::from(rewritten)), (s, buf, st_s, fld_s, pub_s, orig_s)));
                                 }
                                 return None;
@@ -3510,7 +3550,6 @@ async fn handle_banana_relay_inner(
                     let hint_mime = match hint_fmt.as_str() {
                         "jpeg" | "jpg" => "image/jpeg",
                         "webp" => "image/webp",
-                        "gif" => "image/gif",
                         "svg" => "image/svg+xml",
                         _ => "",
                     };
@@ -3677,6 +3716,7 @@ async fn handle_banana_relay_inner(
                     let (measured_dims, url_rep, is_safety) = rewrite_gemini_response_json(
                         &mut parsed,
                         caller_wants_inline_b64,
+                        caller_wants_official_uri_delivery,
                         route_cfg.keep_external_url,
                         &route_cfg.folder,
                         &public_origin,
@@ -3898,6 +3938,7 @@ async fn handle_banana_relay_inner(
 async fn rewrite_sse_block(
     block: &str,
     caller_wants_inline_b64: bool,
+    official_uri_delivery: bool,
     keep_external_url: bool,
     folder_prefix: &str,
     public_origin: &str,
@@ -3926,6 +3967,7 @@ async fn rewrite_sse_block(
                 rewrite_gemini_response_json(
                     &mut parsed,
                     caller_wants_inline_b64,
+                    official_uri_delivery,
                     keep_external_url,
                     folder_prefix,
                     public_origin,
@@ -3973,15 +4015,16 @@ fn normalize_response_modalities_in_gen_cfg(gen_cfg: &mut Value) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn normalize_standard_gemini_payload(
     payload: &mut Value,
     state: &GatewayState,
     model_hint: &str,
     caller_sent_image_mod: bool,
-    force_url: bool,
     supports_multi_k: bool,
     is_self_pool: bool,
     auto_inject_image_modality: bool,
+    accept_oai_aliases: bool,
 ) {
     // 0. Strip null / empty `tools` arrays or empty tool objects (`[{}]`) that trigger strict 400s
     if let Some(obj) = payload.as_object_mut() {
@@ -4156,8 +4199,8 @@ async fn normalize_standard_gemini_payload(
 
     normalize_response_modalities_in_gen_cfg(&mut payload["generationConfig"]);
 
-    if auto_inject_image_modality && (!caller_sent_image_mod || force_url) && is_banana_image_generation_model(model_hint) {
-        payload["generationConfig"]["responseModalities"] = json!(["TEXT", "IMAGE"]);
+    if auto_inject_image_modality && !caller_sent_image_mod && is_banana_image_generation_model(model_hint) {
+        payload["generationConfig"]["responseModalities"] = json!(["IMAGE"]);
         if let Some(gobj) = payload["generationConfig"].as_object_mut() {
             gobj.remove("response_modalities");
         }
@@ -4183,6 +4226,17 @@ async fn normalize_standard_gemini_payload(
         if let Some(mt) = ic.remove("mime_type") {
             ic.entry("mimeType").or_insert(mt);
         }
+        if let Some(ioo) = ic.remove("image_output_options") {
+            ic.entry("imageOutputOptions").or_insert(ioo);
+        }
+        if let Some(ioo_obj) = ic.get_mut("imageOutputOptions").and_then(|v| v.as_object_mut()) {
+            if let Some(mt) = ioo_obj.remove("mime_type") {
+                ioo_obj.entry("mimeType").or_insert(mt);
+            }
+            if let Some(cq) = ioo_obj.remove("compression_quality") {
+                ioo_obj.entry("compressionQuality").or_insert(cq);
+            }
+        }
         if let Some(bg) = ic.get("background").and_then(|v| v.as_str()).map(|s| s.trim().to_ascii_uppercase()) {
             if !bg.is_empty() {
                 ic.insert("background".into(), Value::String(bg));
@@ -4199,28 +4253,99 @@ async fn normalize_standard_gemini_payload(
         }
     }
 
-    let top_ratio = payload
-        .get("aspect_ratio")
-        .or_else(|| payload.get("aspectRatio"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let top_tier = payload
-        .get("image_size")
-        .or_else(|| payload.get("imageSize"))
-        .or_else(|| payload.get("size"))
-        .and_then(|v| v.as_str())
-        .and_then(|s| parse_banana_tier_token(s, model_hint));
-    let top_bg = payload
-        .get("background")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_uppercase())
-        .filter(|s| !s.is_empty());
-    let top_task = payload
-        .get("task")
-        .and_then(|v| v.as_str())
-        .map(|s| s.trim().to_ascii_uppercase())
-        .filter(|s| !s.is_empty());
+    // Official Gemini `generationConfig.responseFormat.image`:
+    // Normalize camelCase, strip `delivery: "URI"` before calling upstream (AIGate stores image in R2
+    // and emits official `fileData.fileUri` on response), and mirror aspectRatio / imageSize into `imageConfig`
+    // so standard commercial relays still honor them even if `responseFormat` is stripped.
+    let mut rf_ratio: Option<String> = None;
+    let mut rf_tier: Option<&'static str> = None;
+    if let Some(gobj) = payload["generationConfig"].as_object_mut() {
+        if let Some(rf) = gobj.remove("response_format") {
+            gobj.entry("responseFormat").or_insert(rf);
+        }
+        if let Some(rf_img) = gobj
+            .get_mut("responseFormat")
+            .and_then(|v| v.get_mut("image"))
+            .and_then(|v| v.as_object_mut())
+        {
+            if let Some(ar) = rf_img.remove("aspect_ratio") {
+                rf_img.entry("aspectRatio").or_insert(ar);
+            }
+            if let Some(isz) = rf_img.remove("image_size") {
+                rf_img.entry("imageSize").or_insert(isz);
+            }
+            if let Some(mt) = rf_img.remove("mime_type") {
+                rf_img.entry("mimeType").or_insert(mt);
+            }
+            rf_img.remove("delivery");
+            rf_ratio = rf_img
+                .get("aspectRatio")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| is_valid_banana_ratio(s));
+            rf_tier = rf_img
+                .get("imageSize")
+                .and_then(|v| v.as_str())
+                .and_then(|s| parse_banana_tier_token(s, model_hint));
+            if let Some(t) = rf_tier {
+                rf_img.insert("imageSize".into(), Value::String(t.into()));
+            }
+        }
+        let drop_empty_rf = gobj
+            .get("responseFormat")
+            .and_then(|v| v.get("image"))
+            .and_then(|v| v.as_object())
+            .map_or(false, |m| m.is_empty());
+        if drop_empty_rf {
+            if let Some(rf_obj) = gobj.get_mut("responseFormat").and_then(|v| v.as_object_mut()) {
+                rf_obj.remove("image");
+                if rf_obj.is_empty() {
+                    gobj.remove("responseFormat");
+                }
+            }
+        }
+    }
+
+    let top_ratio = if accept_oai_aliases {
+        payload
+            .get("aspect_ratio")
+            .or_else(|| payload.get("aspectRatio"))
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_string())
+            .filter(|s| is_valid_banana_ratio(s))
+    } else {
+        None
+    }
+    .or(rf_ratio);
+    let top_tier = if accept_oai_aliases {
+        payload
+            .get("image_size")
+            .or_else(|| payload.get("imageSize"))
+            .or_else(|| payload.get("size"))
+            .and_then(|v| v.as_str())
+            .and_then(|s| parse_banana_tier_token(s, model_hint))
+    } else {
+        None
+    }
+    .or(rf_tier);
+    let top_bg = if accept_oai_aliases {
+        payload
+            .get("background")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| !s.is_empty())
+    } else {
+        None
+    };
+    let top_task = if accept_oai_aliases {
+        payload
+            .get("task")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_uppercase())
+            .filter(|s| matches!(s.as_str(), "UPSCALE" | "SVG_LAYERING"))
+    } else {
+        None
+    };
 
     if top_ratio.is_some() || top_tier.is_some() || top_bg.is_some() || top_task.is_some() {
         if !payload["generationConfig"]["imageConfig"].is_object() {
@@ -4252,10 +4377,10 @@ async fn normalize_standard_gemini_payload(
         .pointer_mut("/generationConfig/imageConfig")
         .and_then(|v| v.as_object_mut())
     {
-        if ic.get("task").and_then(|v| v.as_str()) == Some("LAYER_DECOMPOSITION") {
-            ic.remove("task");
-            ic.entry("background").or_insert(json!("TRANSPARENT"));
-            ic.entry("outputMimeType").or_insert(json!("image/png"));
+        if let Some(ar) = ic.get("aspectRatio").and_then(|v| v.as_str()) {
+            if !is_valid_banana_ratio(ar.trim()) {
+                ic.remove("aspectRatio");
+            }
         }
         if ic.get("task").and_then(|v| v.as_str()) == Some("UPSCALE") {
             ic.remove("aspectRatio");
@@ -4402,7 +4527,7 @@ mod tests {
             "aspect_ratio": "1:1",
             "image_size": "4K"
         });
-        normalize_self_pool_image_params(&mut p1, true);
+        normalize_self_pool_image_params(&mut p1, true, true);
         assert_eq!(p1["size"], "4098x4094");
         assert_eq!(p1["quality"], "high");
 
@@ -4411,7 +4536,7 @@ mod tests {
             "model": "gemini-image-alias-3",
             "size": "4096x4096"
         });
-        normalize_self_pool_image_params(&mut p2, true);
+        normalize_self_pool_image_params(&mut p2, true, true);
         assert_eq!(p2["size"], "4098x4094");
         assert_eq!(p2["quality"], "high");
 
@@ -4421,7 +4546,7 @@ mod tests {
             "aspect_ratio": "4:3",
             "image_size": "8K"
         });
-        normalize_self_pool_image_params(&mut p8k, false);
+        normalize_self_pool_image_params(&mut p8k, false, true);
         assert_eq!(p8k["size"], "9459x7094");
         assert_eq!(p8k["quality"], "xhigh");
 
@@ -4430,7 +4555,7 @@ mod tests {
             "model": "gemini-image-alias-3",
             "image_size": "8K"
         });
-        normalize_self_pool_image_params(&mut p8k_auto, false);
+        normalize_self_pool_image_params(&mut p8k_auto, false, true);
         assert_eq!(p8k_auto["size"], "auto");
         assert_eq!(p8k_auto["quality"], "xhigh");
 
@@ -4440,7 +4565,7 @@ mod tests {
             "size": "1024x1024",
             "quality": "high"
         });
-        normalize_self_pool_image_params(&mut p_qual, false);
+        normalize_self_pool_image_params(&mut p_qual, false, false);
         assert_eq!(p_qual["size"], "4098x4094");
         assert_eq!(p_qual["quality"], "high");
 
@@ -4449,7 +4574,7 @@ mod tests {
             "model": "gemini-image-alias-3",
             "size": "1536x2752"
         });
-        normalize_self_pool_image_params(&mut p3, true);
+        normalize_self_pool_image_params(&mut p3, true, true);
         let (w3, h3) = parse_pixel_wxh(p3["size"].as_str().unwrap()).unwrap();
         assert!(!(w3 <= 4096 && h3 <= 4096 && w3 % 64 == 0 && h3 % 64 == 0));
         let geo3 = ((w3 as f64) * (h3 as f64)).sqrt();
@@ -4462,9 +4587,23 @@ mod tests {
             "aspect_ratio": "1:1",
             "image_size": "512"
         });
-        normalize_self_pool_image_params(&mut p4, false);
+        normalize_self_pool_image_params(&mut p4, false, true);
         assert_eq!(p4["size"], "514x510");
         assert!(p4.get("quality").is_none());
+
+        // Strict official OpenAI mode (accept_oai_aliases = false) ignores non-official aliases
+        let mut p_strict = json!({
+            "model": "gemini-image-alias-3",
+            "aspect_ratio": "16:9",
+            "image_size": "8K",
+            "size": "1024x1024",
+            "quality": "high"
+        });
+        normalize_self_pool_image_params(&mut p_strict, false, false);
+        assert_eq!(p_strict["size"], "4098x4094");
+        assert_eq!(p_strict["quality"], "high");
+        assert!(p_strict.get("aspect_ratio").is_none());
+        assert!(p_strict.get("image_size").is_none());
 
         assert!(is_upstream_safety_block(
             "AI Studio CreateInteractionStream 返回 HTTP 400、协议错误码 3: Image generation blocked for unspecified reasons."

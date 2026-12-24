@@ -142,7 +142,11 @@ pub fn is_1k_only_banana_model(model: &str) -> bool {
     let m = model.trim().to_ascii_lowercase();
     matches!(
         m.as_str(),
-        "gemini-2.5-flash-image" | "gemini-2.5-flash-image-preview" | "gemini-3.1-flash-lite-image"
+        "gemini-2.5-flash-image"
+            | "gemini-2.5-flash-image-preview"
+            | "gemini-3.1-flash-lite-image"
+            | "nano-banana"
+            | "nano-banana-1"
     ) || m.ends_with("-lite")
         || m.contains("-lite-")
 }
@@ -217,12 +221,85 @@ pub(crate) fn is_valid_banana_ratio(s: &str) -> bool {
             | "4:5"
             | "5:4"
             | "21:9"
-            | "9:21"
             | "1:4"
             | "4:1"
             | "1:8"
             | "8:1"
     )
+}
+
+pub(crate) fn extract_gemini_response_format_image(payload: &Value) -> Option<&serde_json::Map<String, Value>> {
+    let gen_cfg = payload.get("generationConfig").or_else(|| payload.get("generation_config"))?;
+    let rf = gen_cfg.get("responseFormat").or_else(|| gen_cfg.get("response_format"))?;
+    rf.get("image").and_then(|v| v.as_object())
+}
+
+pub(crate) fn gemini_requests_uri_delivery(payload: &Value) -> bool {
+    extract_gemini_response_format_image(payload)
+        .and_then(|img| img.get("delivery"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().eq_ignore_ascii_case("uri"))
+        .unwrap_or(false)
+}
+
+pub(crate) fn tier_rank(tier: &str) -> u8 {
+    match tier {
+        "512" => 0,
+        "1K" => 1,
+        "2K" => 2,
+        "4K" => 3,
+        "8K" => 4,
+        _ => 1,
+    }
+}
+
+pub(crate) fn higher_tier(a: Option<&'static str>, b: Option<&'static str>) -> Option<&'static str> {
+    match (a, b) {
+        (Some(x), Some(y)) => {
+            if tier_rank(y) > tier_rank(x) {
+                Some(y)
+            } else {
+                Some(x)
+            }
+        }
+        (Some(x), None) => Some(x),
+        (None, Some(y)) => Some(y),
+        (None, None) => None,
+    }
+}
+
+pub(crate) fn parse_wxh_tier(raw_pixel_size: &str, model: &str) -> Option<&'static str> {
+    let (ws, hs) = raw_pixel_size.split_once('x').or_else(|| raw_pixel_size.split_once('X'))?;
+    let w = ws.trim().parse::<u64>().ok()?;
+    let h = hs.trim().parse::<u64>().ok()?;
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let area = w.saturating_mul(h);
+    if area >= MIN_PIXELS_8K {
+        return Some(if is_banana3_model(model) { "8K" } else { "4K" });
+    }
+    if area >= MIN_PIXELS_4K {
+        return Some("4K");
+    }
+    if area >= MIN_PIXELS_2K {
+        return Some("2K");
+    }
+    let geo = ((w as f64) * (h as f64)).sqrt();
+    if geo <= 560.0 {
+        return Some("512");
+    }
+    Some("1K")
+}
+
+pub(crate) fn parse_quality_tier(raw_quality: &str, model: &str, accept_oai_aliases: bool) -> Option<&'static str> {
+    match raw_quality.trim().to_ascii_lowercase().as_str() {
+        "xhigh" | "max" if accept_oai_aliases => Some(if is_banana3_model(model) { "8K" } else { "4K" }),
+        "high" => Some("4K"),
+        "medium" | "hd" => Some("2K"),
+        "low" | "standard" => Some("1K"),
+        _ => None,
+    }
 }
 
 pub(crate) fn extract_banana_model_hint(
@@ -260,29 +337,81 @@ pub(crate) fn extract_banana_model_hint(
     String::new()
 }
 
+#[allow(dead_code)]
 pub(crate) fn detect_requested_min_pixels(
     payload: Option<&Value>,
     form_fields: Option<&HashMap<String, String>>,
     model: &str,
 ) -> u64 {
-    let mut tier: Option<&'static str> = None;
+    detect_requested_min_pixels_with_compat(payload, form_fields, model, true)
+}
+
+pub(crate) fn detect_requested_min_pixels_with_compat(
+    payload: Option<&Value>,
+    form_fields: Option<&HashMap<String, String>>,
+    model: &str,
+    accept_oai_aliases: bool,
+) -> u64 {
+    match detect_requested_tier_with_compat(payload, form_fields, model, accept_oai_aliases) {
+        "8K" => MIN_PIXELS_8K,
+        "4K" => MIN_PIXELS_4K,
+        "2K" => MIN_PIXELS_2K,
+        _ => 0,
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn detect_requested_tier(
+    payload: Option<&Value>,
+    form_fields: Option<&HashMap<String, String>>,
+    model: &str,
+) -> &'static str {
+    detect_requested_tier_with_compat(payload, form_fields, model, true)
+}
+
+pub(crate) fn detect_requested_tier_with_compat(
+    payload: Option<&Value>,
+    form_fields: Option<&HashMap<String, String>>,
+    model: &str,
+    accept_oai_aliases: bool,
+) -> &'static str {
+    let mut explicit_tier: Option<&'static str> = None;
     let mut raw_pixel_size = String::new();
 
     if let Some(p) = payload {
         let gen_cfg = p.get("generationConfig").or_else(|| p.get("generation_config"));
         let img_cfg = gen_cfg.and_then(|g| g.get("imageConfig").or_else(|| g.get("image_config")));
-        let candidates = [
+        let rf_img = extract_gemini_response_format_image(p);
+        // Official Gemini imageSize fields always apply regardless of OpenAI alias toggle.
+        for c in [
             img_cfg.and_then(|c| c.get("imageSize")).and_then(|v| v.as_str()),
             img_cfg.and_then(|c| c.get("image_size")).and_then(|v| v.as_str()),
-            p.get("imageSize").and_then(|v| v.as_str()),
-            p.get("image_size").and_then(|v| v.as_str()),
-            p.get("resolution").and_then(|v| v.as_str()),
-            p.get("size").and_then(|v| v.as_str()),
-        ];
-        for c in candidates.into_iter().flatten() {
+            rf_img.and_then(|c| c.get("imageSize")).and_then(|v| v.as_str()),
+            rf_img.and_then(|c| c.get("image_size")).and_then(|v| v.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        {
             if let Some(t) = parse_banana_tier_token(c, model) {
-                tier = Some(t);
+                explicit_tier = Some(t);
                 break;
+            }
+        }
+        // OpenAI ingress convenience aliases (`image_size` / `resolution` / tier token inside `size`)
+        if explicit_tier.is_none() && accept_oai_aliases {
+            for c in [
+                p.get("imageSize").and_then(|v| v.as_str()),
+                p.get("image_size").and_then(|v| v.as_str()),
+                p.get("resolution").and_then(|v| v.as_str()),
+                p.get("size").and_then(|v| v.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                if let Some(t) = parse_banana_tier_token(c, model) {
+                    explicit_tier = Some(t);
+                    break;
+                }
             }
         }
         if let Some(sz) = p.get("size").and_then(|v| v.as_str()) {
@@ -290,141 +419,110 @@ pub(crate) fn detect_requested_min_pixels(
         }
     }
 
-    if tier.is_none() {
-        if let Some(ff) = form_fields {
+    if let Some(ff) = form_fields {
+        if explicit_tier.is_none() && accept_oai_aliases {
             for k in ["image_size", "imageSize", "resolution", "size"] {
                 if let Some(v) = ff.get(k) {
                     if let Some(t) = parse_banana_tier_token(v, model) {
-                        tier = Some(t);
+                        explicit_tier = Some(t);
                         break;
                     }
                 }
             }
+        }
+        if raw_pixel_size.is_empty() {
             if let Some(sz) = ff.get("size") {
                 raw_pixel_size = sz.trim().to_string();
             }
         }
     }
 
-    match tier {
-        Some("8K") => return MIN_PIXELS_8K,
-        Some("4K") => return MIN_PIXELS_4K,
-        Some("2K") => return MIN_PIXELS_2K,
-        Some("512" | "1K") => return 0,
-        _ => {}
-    }
+    let resolved = if let Some(t) = explicit_tier {
+        t
+    } else {
+        let wxh_tier = parse_wxh_tier(&raw_pixel_size, model);
+        let q = payload
+            .and_then(|p| p.get("quality").and_then(|v| v.as_str()))
+            .or_else(|| form_fields.and_then(|f| f.get("quality").map(|s| s.as_str())))
+            .unwrap_or("");
+        let qual_tier = parse_quality_tier(q, model, accept_oai_aliases);
+        higher_tier(wxh_tier, qual_tier).unwrap_or("1K")
+    };
 
-    if let Some((ws, hs)) = raw_pixel_size.split_once('x').or_else(|| raw_pixel_size.split_once('X')) {
-        if let (Ok(w), Ok(h)) = (ws.trim().parse::<u64>(), hs.trim().parse::<u64>()) {
-            let area = w.saturating_mul(h);
-            if area >= MIN_PIXELS_8K {
-                return if is_banana3_model(model) {
-                    MIN_PIXELS_8K
-                } else {
-                    MIN_PIXELS_4K
-                };
-            }
-            if area >= MIN_PIXELS_4K {
-                return MIN_PIXELS_4K;
-            }
-            if area >= MIN_PIXELS_2K {
-                return MIN_PIXELS_2K;
-            }
-        }
+    if is_1k_only_banana_model(model) && matches!(resolved, "2K" | "4K" | "8K") {
+        "1K"
+    } else {
+        resolved
     }
-    0
 }
 
-pub(crate) fn detect_requested_tier(
-    payload: Option<&Value>,
-    form_fields: Option<&HashMap<String, String>>,
-    model: &str,
-) -> &'static str {
-    if let Some(p) = payload {
-        let gen_cfg = p.get("generationConfig").or_else(|| p.get("generation_config"));
-        let img_cfg = gen_cfg.and_then(|g| g.get("imageConfig").or_else(|| g.get("image_config")));
-        for c in [
-            img_cfg.and_then(|c| c.get("imageSize")).and_then(|v| v.as_str()),
-            img_cfg.and_then(|c| c.get("image_size")).and_then(|v| v.as_str()),
-            p.get("imageSize").and_then(|v| v.as_str()),
-            p.get("image_size").and_then(|v| v.as_str()),
-            p.get("resolution").and_then(|v| v.as_str()),
-        ]
-        .into_iter()
-        .flatten()
-        {
-            if parse_banana_tier_token(c, model) == Some("512") {
-                return "512";
-            }
-        }
-    }
-    if let Some(ff) = form_fields {
-        for k in ["image_size", "imageSize", "resolution"] {
-            if let Some(v) = ff.get(k) {
-                if parse_banana_tier_token(v, model) == Some("512") {
-                    return "512";
-                }
-            }
-        }
-    }
-    let min_pixels = detect_requested_min_pixels(payload, form_fields, model);
-    if min_pixels >= MIN_PIXELS_8K {
-        return "8K";
-    }
-    if min_pixels >= MIN_PIXELS_4K {
-        return "4K";
-    }
-    if min_pixels >= MIN_PIXELS_2K {
-        return "2K";
-    }
-    let q = payload
-        .and_then(|p| p.get("quality").and_then(|v| v.as_str()))
-        .or_else(|| form_fields.and_then(|f| f.get("quality").map(|s| s.as_str())))
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    if q == "xhigh" || q == "max" {
-        return if is_banana3_model(model) { "8K" } else { "4K" };
-    }
-    if q == "high" {
-        return "4K";
-    }
-    if q == "medium" || q == "hd" {
-        return "2K";
-    }
-    "1K"
-}
-
+#[allow(dead_code)]
 pub(crate) fn extract_aspect_ratio_hint(
     payload: Option<&Value>,
     form_fields: Option<&HashMap<String, String>>,
 ) -> String {
-    let mut candidates = Vec::new();
+    extract_aspect_ratio_hint_with_compat(payload, form_fields, true)
+}
+
+pub(crate) fn extract_aspect_ratio_hint_with_compat(
+    payload: Option<&Value>,
+    form_fields: Option<&HashMap<String, String>>,
+    accept_oai_aliases: bool,
+) -> String {
+    let mut ratio_candidates: Vec<String> = Vec::new();
+    let mut wxh_candidates: Vec<String> = Vec::new();
     if let Some(p) = payload {
         let gen_cfg = p.get("generationConfig").or_else(|| p.get("generation_config"));
         let img_cfg = gen_cfg.and_then(|g| g.get("imageConfig").or_else(|| g.get("image_config")));
+        let rf_img = extract_gemini_response_format_image(p);
         for c in [
             img_cfg.and_then(|c| c.get("aspectRatio")).and_then(|v| v.as_str()),
             img_cfg.and_then(|c| c.get("aspect_ratio")).and_then(|v| v.as_str()),
-            p.get("aspect_ratio").and_then(|v| v.as_str()),
-            p.get("aspectRatio").and_then(|v| v.as_str()),
-            p.get("size").and_then(|v| v.as_str()),
+            rf_img.and_then(|c| c.get("aspectRatio")).and_then(|v| v.as_str()),
+            rf_img.and_then(|c| c.get("aspect_ratio")).and_then(|v| v.as_str()),
         ]
         .into_iter()
         .flatten()
         {
-            candidates.push(c.trim().to_string());
+            ratio_candidates.push(c.trim().to_string());
+        }
+        if accept_oai_aliases {
+            for c in [
+                p.get("aspect_ratio").and_then(|v| v.as_str()),
+                p.get("aspectRatio").and_then(|v| v.as_str()),
+            ]
+            .into_iter()
+            .flatten()
+            {
+                ratio_candidates.push(c.trim().to_string());
+            }
+        }
+        if let Some(sz) = p.get("size").and_then(|v| v.as_str()) {
+            let trimmed = sz.trim().to_string();
+            if accept_oai_aliases {
+                ratio_candidates.push(trimmed.clone());
+            }
+            wxh_candidates.push(trimmed);
         }
     }
     if let Some(ff) = form_fields {
-        for k in ["aspect_ratio", "aspectRatio", "size"] {
-            if let Some(v) = ff.get(k) {
-                candidates.push(v.trim().to_string());
+        if accept_oai_aliases {
+            for k in ["aspect_ratio", "aspectRatio"] {
+                if let Some(v) = ff.get(k) {
+                    ratio_candidates.push(v.trim().to_string());
+                }
             }
+        }
+        if let Some(v) = ff.get("size") {
+            let trimmed = v.trim().to_string();
+            if accept_oai_aliases {
+                ratio_candidates.push(trimmed.clone());
+            }
+            wxh_candidates.push(trimmed);
         }
     }
 
-    const ALL_RATIOS: [(&str, f64, f64); 15] = [
+    const ALL_RATIOS: [(&str, f64, f64); 14] = [
         ("1:1", 1.0, 1.0),
         ("16:9", 16.0, 9.0),
         ("9:16", 9.0, 16.0),
@@ -435,20 +533,21 @@ pub(crate) fn extract_aspect_ratio_hint(
         ("4:5", 4.0, 5.0),
         ("5:4", 5.0, 4.0),
         ("21:9", 21.0, 9.0),
-        ("9:21", 9.0, 21.0),
         ("1:4", 1.0, 4.0),
         ("4:1", 4.0, 1.0),
         ("1:8", 1.0, 8.0),
         ("8:1", 8.0, 1.0),
     ];
 
-    for s in candidates {
+    for s in ratio_candidates {
         if s.is_empty() {
             continue;
         }
         if is_valid_banana_ratio(&s) {
             return s;
         }
+    }
+    for s in wxh_candidates {
         if let Some((w, h)) = parse_pixel_wxh(&s) {
             let target_log = (w as f64).ln() - (h as f64).ln();
             if let Some((best_name, _, _)) = ALL_RATIOS.iter().min_by(|a, b| {
@@ -700,4 +799,76 @@ pub(crate) fn has_explicit_text_only_modality(payload: &Value) -> bool {
         }
     }
     has_text && !has_image
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_14_ratios_only_and_reject_9_21() {
+        for r in [
+            "1:1", "16:9", "9:16", "4:3", "3:4", "3:2", "2:3", "4:5", "5:4", "21:9", "1:4", "4:1", "1:8", "8:1",
+        ] {
+            assert!(is_valid_banana_ratio(r), "expected official ratio {}", r);
+        }
+        assert!(!is_valid_banana_ratio("9:21"));
+    }
+
+    #[test]
+    fn size_and_quality_take_higher_tier_and_respect_alias_switch() {
+        let p = json!({
+            "model": "gemini-nano-banana-3",
+            "size": "2048x2048",
+            "quality": "high"
+        });
+        assert_eq!(detect_requested_tier_with_compat(Some(&p), None, "gemini-nano-banana-3", false), "4K");
+        assert_eq!(detect_requested_min_pixels_with_compat(Some(&p), None, "gemini-nano-banana-3", false), MIN_PIXELS_4K);
+
+        let p_strict = json!({
+            "model": "gemini-nano-banana-3",
+            "aspect_ratio": "16:9",
+            "image_size": "4K",
+            "quality": "xhigh",
+            "size": "1536x1024"
+        });
+        // Strict official OpenAI mode ignores non-official aliases & xhigh, still maps official 1536x1024 -> 3:2 + 1K
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_strict), None, "gemini-nano-banana-3", false), "1K");
+        assert_eq!(extract_aspect_ratio_hint_with_compat(Some(&p_strict), None, false), "3:2");
+
+        // Alias-enabled mode honors explicit image_size & aspect_ratio
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_strict), None, "gemini-nano-banana-3", true), "4K");
+        assert_eq!(extract_aspect_ratio_hint_with_compat(Some(&p_strict), None, true), "16:9");
+
+        // xhigh maps to 8K on banana3 only when alias toggle is on
+        let p_xhigh = json!({ "model": "gemini-nano-banana-3", "quality": "xhigh" });
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_xhigh), None, "gemini-nano-banana-3", true), "8K");
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_xhigh), None, "gemini-3-pro-image-preview", true), "4K");
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_xhigh), None, "gemini-nano-banana-3", false), "1K");
+
+        // 1K-only models always clamp to 1K
+        let p_1k = json!({ "model": "nano-banana", "image_size": "4K", "quality": "high" });
+        assert_eq!(detect_requested_tier_with_compat(Some(&p_1k), None, "nano-banana", true), "1K");
+    }
+
+    #[test]
+    fn official_gemini_response_format_image_and_uri_delivery() {
+        let p = json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "cat" }] }],
+            "generationConfig": {
+                "responseModalities": ["IMAGE"],
+                "responseFormat": {
+                    "image": {
+                        "aspectRatio": "21:9",
+                        "imageSize": "4K",
+                        "delivery": "URI"
+                    }
+                }
+            }
+        });
+        assert!(gemini_requests_uri_delivery(&p));
+        // Official Gemini fields ALWAYS work even when OpenAI alias switch is false
+        assert_eq!(detect_requested_tier_with_compat(Some(&p), None, "gemini-nano-banana-3", false), "4K");
+        assert_eq!(extract_aspect_ratio_hint_with_compat(Some(&p), None, false), "21:9");
+    }
 }

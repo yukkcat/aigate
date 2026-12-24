@@ -57,8 +57,11 @@ fanout_multi_n = true
 # - false : 原样透传对话与 Responses 端点（适合通用对话、Codex 或视频渠道）
 bridge_chat_to_images = true
 
-# 4c. Gemini 扩展画图参数与 64 倍数尺寸对齐（适配自建 Gemini 号池）：
+# 4c. Gemini 扩展画图参数支持（适配支持 background / task / imageOutputOptions / responseFormat 的 Gemini 号池）：
 gemini_extended_config = false
+
+# 4d. OpenAI 入口扩展参数兼容开关（false = 严格纯 OpenAI 官方字段；true = 额外兼容 aspect_ratio / image_size / resolution / xhigh / JSON images）：
+accept_oai_image_aliases = false
 
 # 5. 出站成品图交付格式：
 # - "r2_url"            : 优先转存至 R2/S3 CDN 或网关本地 /f/* 外链交付

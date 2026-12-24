@@ -629,7 +629,7 @@ pub async fn handle_async_image_submit(
             .map(|t| {
                 matches!(
                     t.trim().to_ascii_lowercase().as_str(),
-                    "upscale" | "layer_decomposition" | "svg_layering"
+                    "upscale" | "svg_layering"
                 )
             })
             .unwrap_or(false);
@@ -841,7 +841,6 @@ pub async fn handle_async_image_submit(
                 let fmt = v.get("output_format").and_then(|x| x.as_str()).unwrap_or("").trim();
                 let bg = v.get("background").and_then(|x| x.as_str()).unwrap_or("").trim();
                 task.eq_ignore_ascii_case("svg_layering")
-                    || task.eq_ignore_ascii_case("layer_decomposition")
                     || fmt.eq_ignore_ascii_case("svg")
                     || bg.eq_ignore_ascii_case("transparent")
             })

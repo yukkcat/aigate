@@ -499,6 +499,10 @@ pub async fn resolve_input_media_bytes(raw_ref: &str, state: &GatewayState) -> O
 }
 
 pub fn collect_json_ref_candidates(payload: &Value) -> Vec<String> {
+    collect_json_ref_candidates_with_compat(payload, true)
+}
+
+pub fn collect_json_ref_candidates_with_compat(payload: &Value, accept_extended_aliases: bool) -> Vec<String> {
     let mut out = Vec::new();
     let Some(obj) = payload.as_object() else {
         return out;
@@ -542,19 +546,24 @@ pub fn collect_json_ref_candidates(payload: &Value) -> Vec<String> {
         }
     };
 
-    for key in [
-        "image",
-        "images",
-        "image_url",
-        "reference_images",
-        "file",
-        "files",
-        "file_url",
-        "video",
-        "video_url",
-        "youtube_url",
-    ] {
-        if let Some(val) = obj.get(key) {
+    let keys: &[&str] = if accept_extended_aliases {
+        &[
+            "image",
+            "images",
+            "image_url",
+            "reference_images",
+            "file",
+            "files",
+            "file_url",
+            "video",
+            "video_url",
+            "youtube_url",
+        ]
+    } else {
+        &["image"]
+    };
+    for key in keys {
+        if let Some(val) = obj.get(*key) {
             push_val(val);
         }
     }

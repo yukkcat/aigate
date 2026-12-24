@@ -8,6 +8,7 @@ protocol = "openai"
 [compat]
 upstream_input_media = "multipart"
 size_mode = "prompt_inject"
+accept_oai_image_aliases = true
 prompt_template = "目标画布宽高比为 {aspect}，参考分辨率档位 {tier}，请严格按该构图比例生成图片。"
 strip_fields = ["response_format", "aspect_ratio", "aspectRatio", "image_size", "imageSize", "resolution"]
 fanout_multi_n = true

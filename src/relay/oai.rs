@@ -6,10 +6,10 @@ use crate::media::{
 use crate::ops::feishu::now_unix_ms;
 use crate::ops::RequestTracker;
 use crate::relay::{
-    build_effective_model_map_with_pool, build_oai_net_error_response, collect_json_ref_candidates, ensure_openai_images_usage,
-    extract_embedded_upstream_error, extract_public_origin, json_error, lookup_model_map_ci, read_body_bytes,
-    resolve_dynamic_upstream_origin, resolve_input_media_bytes, safe_fetch_external_bytes, should_backfill_image_usage,
-    GatewayState,
+    build_effective_model_map_with_pool, build_oai_net_error_response, collect_json_ref_candidates_with_compat,
+    ensure_openai_images_usage, extract_embedded_upstream_error, extract_public_origin, json_error, lookup_model_map_ci,
+    read_body_bytes, resolve_dynamic_upstream_origin, resolve_input_media_bytes, safe_fetch_external_bytes,
+    should_backfill_image_usage, GatewayState,
 };
 use axum::body::Body;
 use axum::extract::Request;
@@ -65,23 +65,31 @@ fn normalize_gpt_tier(val: &str) -> &'static str {
     }
 }
 
-fn parse_oai_dim_spec(payload: &Value, prompt_fallback: &str) -> OaiDimSpec {
+fn parse_oai_dim_spec(payload: &Value, prompt_fallback: &str, accept_oai_aliases: bool) -> OaiDimSpec {
     let raw_size = payload.get("size").and_then(|v| v.as_str()).unwrap_or("").trim();
-    let mut raw_aspect = payload
-        .get("aspect_ratio")
-        .or_else(|| payload.get("aspectRatio"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
-    let mut raw_tier = payload
-        .get("image_size")
-        .or_else(|| payload.get("imageSize"))
-        .or_else(|| payload.get("resolution"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let mut raw_aspect = if accept_oai_aliases {
+        payload
+            .get("aspect_ratio")
+            .or_else(|| payload.get("aspectRatio"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
+    let mut raw_tier = if accept_oai_aliases {
+        payload
+            .get("image_size")
+            .or_else(|| payload.get("imageSize"))
+            .or_else(|| payload.get("resolution"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    } else {
+        String::new()
+    };
 
     if let Some((ws, hs)) = raw_size.split_once('x').or_else(|| raw_size.split_once('X')) {
         if let (Ok(w), Ok(h)) = (ws.trim().parse::<u32>(), hs.trim().parse::<u32>()) {
@@ -107,7 +115,11 @@ fn parse_oai_dim_spec(payload: &Value, prompt_fallback: &str) -> OaiDimSpec {
         }
     }
 
-    if !raw_size.is_empty() && !raw_size.eq_ignore_ascii_case("auto") && !raw_size.eq_ignore_ascii_case("default") {
+    if accept_oai_aliases
+        && !raw_size.is_empty()
+        && !raw_size.eq_ignore_ascii_case("auto")
+        && !raw_size.eq_ignore_ascii_case("default")
+    {
         if raw_size.contains(':') && raw_aspect.is_empty() {
             raw_aspect = raw_size.to_string();
         } else if !normalize_gpt_tier(raw_size).is_empty() && raw_tier.is_empty() {
@@ -261,7 +273,7 @@ fn apply_codex_ratio_to_chat(payload: &mut Value, custom_template: &str) -> bool
         .and_then(|m| m.get("content").and_then(|c| c.as_str()))
         .unwrap_or("")
         .to_string();
-    let spec = parse_oai_dim_spec(payload, &cur_text);
+    let spec = parse_oai_dim_spec(payload, &cur_text, true);
     let mut changed = false;
 
     if spec.has_explicit_dim || !spec.tier.is_empty() {
@@ -302,7 +314,7 @@ fn apply_codex_ratio_to_chat(payload: &mut Value, custom_template: &str) -> bool
 
 fn apply_codex_ratio_to_responses(payload: &mut Value, custom_template: &str) -> bool {
     let cur_text = payload.get("input").and_then(|v| v.as_str()).unwrap_or("").to_string();
-    let spec = parse_oai_dim_spec(payload, &cur_text);
+    let spec = parse_oai_dim_spec(payload, &cur_text, true);
     let mut changed = false;
     if !spec.canonical_oai_size.is_empty() {
         if let Some(tools) = payload.get_mut("tools").and_then(|v| v.as_array_mut()) {
@@ -663,7 +675,8 @@ async fn build_bridged_image_request(
         .and_then(|v| v.as_str())
         .unwrap_or("")
         .to_string();
-    let spec = parse_oai_dim_spec(&img_body, &prompt_str);
+    let accept_oai_aliases = rule.compat.accept_oai_image_aliases || route_cfg.inject_ratio_prompt || route_cfg.keep_ext_fields;
+    let spec = parse_oai_dim_spec(&img_body, &prompt_str, accept_oai_aliases);
     if route_cfg.inject_ratio_prompt && (spec.has_explicit_dim || !spec.tier.is_empty()) {
         let enhanced = build_ratio_enhanced_prompt(&prompt_str, &spec, &rule.compat.prompt_template);
         if enhanced != prompt_str {
@@ -1554,7 +1567,9 @@ pub async fn handle_oai_relay(
                     }
                     let prompt_str = payload.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
                     usage_prompt_hint = prompt_str.clone();
-                    let spec = parse_oai_dim_spec(&payload, &prompt_str);
+                    let accept_oai_aliases =
+                        rule.compat.accept_oai_image_aliases || route_cfg.inject_ratio_prompt || route_cfg.keep_ext_fields;
+                    let spec = parse_oai_dim_spec(&payload, &prompt_str, accept_oai_aliases);
                     if route_cfg.inject_ratio_prompt && (spec.has_explicit_dim || !spec.tier.is_empty()) {
                         let enhanced = build_ratio_enhanced_prompt(&prompt_str, &spec, &rule.compat.prompt_template);
                         if enhanced != prompt_str {
@@ -1588,7 +1603,7 @@ pub async fn handle_oai_relay(
                         }
                     }
 
-                    let refs = collect_json_ref_candidates(&payload);
+                    let refs = collect_json_ref_candidates_with_compat(&payload, accept_oai_aliases);
                     let mask_ref = payload
                         .get("mask")
                         .and_then(|v| v.as_str().or_else(|| v.get("url").or_else(|| v.get("image_url")).and_then(|x| x.as_str())))
@@ -1908,7 +1923,7 @@ pub async fn handle_oai_relay(
                     }
                     usage_input_media_count = files.iter().filter(|(k, _, _, _)| k != "mask").count();
                     if route_cfg.inject_ratio_prompt {
-                        let spec = parse_oai_dim_spec(&Value::Object(dim_probe), &usage_prompt_hint);
+                        let spec = parse_oai_dim_spec(&Value::Object(dim_probe), &usage_prompt_hint, true);
                         if spec.has_explicit_dim || !spec.tier.is_empty() {
                             let enhanced = build_ratio_enhanced_prompt(&usage_prompt_hint, &spec, &rule.compat.prompt_template);
                             if enhanced != usage_prompt_hint {
@@ -2123,6 +2138,11 @@ pub async fn handle_oai_relay(
         }
     }
     let routed_direct_to_backup = false;
+    let can_failover = !pinned_existing_video_task
+        && cap_ok
+        && route_cfg.enable_fallback
+        && !effective_chain.is_empty()
+        && state.cfg.controls.read().fallback_enabled;
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
     let oai_start_ms = now_unix_ms();
@@ -2151,7 +2171,7 @@ pub async fn handle_oai_relay(
             let ct = forward_ct.clone();
             let b = forward_body.clone();
             let xh = extra_hdrs.clone();
-            let hop_ms = compute_hop_timeout_ms(routed_direct_to_backup || route_cfg.has_failover_target());
+            let hop_ms = compute_hop_timeout_ms(routed_direct_to_backup || can_failover);
             let req_to = std::time::Duration::from_millis(hop_ms);
             async move {
                 let mut last_res = None;
@@ -2354,7 +2374,7 @@ pub async fn handle_oai_relay(
         let is_body = method != Method::GET && method != Method::HEAD;
         let xh_cl = extra_hdrs.clone();
         let rng_cl = range_val.clone();
-        let hop_ms = compute_hop_timeout_ms(is_fb || route_cfg.has_failover_target());
+        let hop_ms = compute_hop_timeout_ms(is_fb || can_failover);
         let req_to = std::time::Duration::from_millis(hop_ms);
         async move {
             let up_guard = ops_cl.begin_upstream_attempt(&orig_s, &pfx_s, is_fb);
@@ -2416,12 +2436,6 @@ pub async fn handle_oai_relay(
             res
         }
     };
-
-    let can_failover = !pinned_existing_video_task
-        && cap_ok
-        && route_cfg.enable_fallback
-        && !effective_chain.is_empty()
-        && state.cfg.controls.read().fallback_enabled;
 
     let is_video_content_fetch = is_videos
         && (method == Method::GET || method == Method::HEAD)

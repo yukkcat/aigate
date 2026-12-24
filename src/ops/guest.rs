@@ -531,7 +531,12 @@ mod tests {
                 "startMin": 1000,
                 "gen": [99.94, 99.6, 100.0, -1],
                 "routes": { "grp_1": [95.83, 100.0] },
-                "models": { "grp_1": { "a-model": [99.92, 97.4], "phantom-400": [-1, -1] } }
+                "models": { "grp_1": { "a-model": [99.92, 97.4], "phantom-400": [-1, -1] } },
+                "counts": {
+                    "gen": [[1666, 1], [249, 1], [100, 0], [0, 0]],
+                    "routes": { "grp_1": [[23, 1], [50, 0]] },
+                    "models": { "grp_1": { "a-model": [[1249, 1], [37, 1]] } }
+                }
             },
             "series24h": {
                 "startMin": 1000,
@@ -567,11 +572,12 @@ mod tests {
         assert_eq!(models[0]["validSuccessPct"], 100.0);
         assert_eq!(models[1]["model"], "z-model");
         assert_eq!(models[1]["validSuccessPct"], 99.0);
-        // Uptime quantized & phantom model removed
+        // Uptime quantized & phantom model removed & raw hourly counts stripped
         assert_eq!(out["uptime24h"]["gen"], json!([99.9, 99.0, 100.0, -1]));
         assert_eq!(out["uptime24h"]["routes"]["grp_1"], json!([95.0, 100.0]));
         assert!(out["uptime24h"]["models"]["grp_1"].get("phantom-400").is_none());
         assert!(out["uptime24h"]["models"]["grp_1"].get("a-model").is_some());
+        assert!(out["uptime24h"].get("counts").is_none());
         // Series coarsened to 15-minute quantized windows & peak latency stripped
         let sr = out["series24h"]["rate"].as_array().unwrap();
         assert_eq!(sr[0], json!(99.9));

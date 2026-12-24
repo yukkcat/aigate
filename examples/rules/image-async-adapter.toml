@@ -11,6 +11,7 @@ multi_image_field = "image_urls"
 image_object_key = ""
 # 支持 "openai_standard" | "passthrough" | "aspect_ratio" (如 1792x1024 自动转为 16:9) | "prompt_inject" | "gemini_nested"
 size_mode = "aspect_ratio"
+accept_oai_image_aliases = true
 delivery_mode = "r2_url"
 fanout_multi_n = false
 bridge_chat_to_images = true

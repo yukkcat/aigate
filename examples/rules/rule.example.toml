@@ -57,8 +57,11 @@ fanout_multi_n = true
 # - false : Pass Chat and Responses straight through natively (for chat, Codex, or video channels)
 bridge_chat_to_images = true
 
-# 4c. Optional Gemini extended config & 64x dimension alignment (for self-hosted Gemini pools):
+# 4c. Optional Gemini extended config (for Gemini pools supporting background / task / imageOutputOptions / responseFormat):
 gemini_extended_config = false
+
+# 4d. OpenAI ingress extended alias compat (false = strict official OpenAI fields only; true = also accept aspect_ratio / image_size / resolution / xhigh / JSON images):
+accept_oai_image_aliases = false
 
 # 5. Outbound image delivery format:
 # - "r2_url"            : Re-host generated images to R2 CDN or local /f/* URLs

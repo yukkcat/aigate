@@ -84,6 +84,7 @@ const form = ref({
   fanout_multi_n: true,
   bridge_chat_to_images: false,
   gemini_extended_config: false,
+  accept_oai_image_aliases: false,
   custom_endpoint: "",
   strip_fields: "",
   model_map_text: "",
@@ -232,6 +233,7 @@ function loadFromRuleObj(r, cloneAsNew) {
     fanout_multi_n: c.fanout_multi_n !== false,
     bridge_chat_to_images: Boolean(c.bridge_chat_to_images),
     gemini_extended_config: Boolean(c.gemini_extended_config),
+    accept_oai_image_aliases: Boolean(c.accept_oai_image_aliases),
     custom_endpoint: c.custom_endpoint || "",
     strip_fields: Array.isArray(c.strip_fields) ? c.strip_fields.join(", ") : "",
     model_map_text: mapToLines(c.model_map, false),
@@ -353,6 +355,7 @@ async function submit() {
       fanout_multi_n: isImageProto.value ? Boolean(form.value.fanout_multi_n) : false,
       bridge_chat_to_images: isImageProto.value ? Boolean(form.value.bridge_chat_to_images) : false,
       gemini_extended_config: isGeminiProto.value ? Boolean(form.value.gemini_extended_config) : false,
+      accept_oai_image_aliases: isImageProto.value ? Boolean(form.value.accept_oai_image_aliases) : false,
       delivery_mode: form.value.delivery_mode,
       video_delivery_mode: form.value.video_delivery_mode || "r2_url",
       model_map: parseKvLines(form.value.model_map_text, false),
@@ -518,6 +521,14 @@ async function submit() {
               <small>{{ t("ruleModal.bridgeDesc") }}</small>
             </div>
             <input v-model="form.bridge_chat_to_images" type="checkbox" class="ka-toggle" />
+          </label>
+
+          <label class="ka-switch-card" style="padding:9px 12px">
+            <div class="ka-switch-info">
+              <strong>{{ t("ruleModal.oaiAliasTitle") }}</strong>
+              <small>{{ t("ruleModal.oaiAliasDesc") }}</small>
+            </div>
+            <input v-model="form.accept_oai_image_aliases" type="checkbox" class="ka-toggle" />
           </label>
         </template>
 
