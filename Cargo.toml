@@ -1,6 +1,6 @@
 [package]
 name = "aigate"
-version = "0.1.10"
+version = "0.1.11"
 edition = "2021"
 description = "AIGate: Zero-DB high-concurrency Rust AI multi-protocol media gateway, declarative protocol adapter, multi-pool failover shield & real-time telemetry console"
 repository = "https://github.com/yukkcat/aigate"

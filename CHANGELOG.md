@@ -2,6 +2,16 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.11] - 2026-12-24
+
+### 协议内核对齐官方规范、OpenAI 入口扩展参数规则开关与浅色模式灰阶精修
+
+- **全面对齐 Google Gemini 官方图像协议并移除非官方内核硬编码**：移除 Gemini 路径中不支持的 `gif` 特殊分支与 `frame_count`/`frame_duration_ms` 转发（请求 `output_format: "gif"` 统一返回清晰 HTTP 400）；移除非官方 `task: "LAYER_DECOMPOSITION"`、静默改写用户 Prompt 的透明背景注入逻辑及非官方 `9:21` 宽高比，严格对齐 Google 官方 14 种 `aspectRatio`、官方 `UPSCALE` / `SVG_LAYERING` 与 `imageOutputOptions`。
+- **补齐官方 `responseFormat.image` 与 `delivery: "URI"` 托管交付并修复档位优先级**：原生解析 `generationConfig.responseFormat.image`（`aspectRatio`、`imageSize`、`mimeType`、`background`、`delivery: "URI"`），客户端请求官方 `delivery: "URI"` 时由网关自动转存自有存储并返回官方驼峰 `parts[].fileData`（`mimeType` / `fileUri`），同时 100% 保留既有 `r2_url` / `protocol_adaptive` 兼容行为；修复 `size` 与 `quality` 同时传入时的档位解析优先级（取两者较高档位）并补齐 `nano-banana` 1K 专属限档识别。
+- **OpenAI 图像桥接默认请求官方纯图模态 `responseModalities: ["IMAGE"]` 并修复禁用兜底路由误受单跳超时截断**：OpenAI `/v1/images/*` 转 Gemini `:generateContent` 以及旧式 `["TEXT"]` 外链升级统一向 Gemini 上游发送官方纯图模态 `["IMAGE"]`（同时在 Gemini 原生入口完整保留调用方显式传入的 `responseModalities`），避免图片模型回复纯聊天文本而导致的空图 `502` 与长耗时；同时修复当路由已暂停兜底（`enable_fallback = false` 但保留备用链）时，OpenAI 桥接与直通路径仍错误套用单跳切备超时（`hopTimeoutSec`）提前截断单跳请求的问题，确保未启用兜底的路由完整享有全局/路由级超时预算。
+- **新增可配置规则开关 `accept_oai_image_aliases`（9 国语言 UI 同步）**：在 `CompatRule` 与后台规则编辑器新增「OpenAI 入口扩展参数兼容」开关；纯直通标准规则（`openai-standard` / `gemini-standard`）默认关闭走严格官方字段，画图规则（`gemini-dual` / `openai-image`）默认开启并支持一键关闭为严格纯官方，且对升级前已保存的旧画图规则文件自动保持平滑向后兼容。
+- **优化浅色纯白一体化视觉、图表联动交互、右侧滑出模型抽屉、24h 条形实时浮窗、居中 Toast 与精简配置弹窗**：浅色模式保持纯白无缝顶栏与画布（`#ffffff`），胶囊分段控件与「配置」按钮升级为纯白描边外框 + 轻透微灰选中滑块，消除未选中轨道偏深与顶栏割裂感，并修复浅色下 `.ka-badge` 语义底色被覆盖的问题；修复右侧吞吐柱图悬停浮窗报错（`isGuest` 未定义），支持图例点击显隐与左右双图十字线同步联动；监控总览列表改用均衡百分比列宽消除右侧留白，卡片模式点击分组改由右侧平滑滑出模型详情抽屉（含紧凑顶部概览条、每模型 24h 可用条、完整 5 色状态码、排序切换与移动端底部弹层）；全站 24h 小时可用条按整点时钟对齐并升级为带指针箭头的 0ms 悬停毛玻璃详情浮窗（与图表浮窗同源，展示日期时段、状态徽章、有效成功率及后台专属该时段 `2xx` / `429/5xx` 明细，访客页严格剔除调用量）；Toast 改为顶部居中悬浮且显示站点名称；「网关配置」弹窗采用视口百分比稳定尺寸与 `scrollbar-gutter: stable` 消除切 Tab 跳动，移除重复提示小字、合并超时与附加开关组，并将飞书 9 项高级阈值收纳为默认折叠抽屉，同时刷新中英文 README 预览截图。
+
 ## [v0.1.10] - 2026-12-23
 
 ### 全端排版精修、监控总览卡片/列表双视图切换与文档预览全面更新
