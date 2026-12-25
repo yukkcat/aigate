@@ -419,6 +419,8 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         rule: "gemini-dual".into(),
         primary_origin: orig.into(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: if is_self && !rev_fb { String::new() } else if rev_fb { pri_origin.clone() } else { fb_origin.clone() },
@@ -481,6 +483,8 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             rule: "openai-codex".into(),
             primary_origin: codex_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -525,6 +529,8 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             rule: "openai-json-url".into(),
             primary_origin: sd_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: sd_oss_base.clone(),
             fallback_origin: String::new(),
@@ -569,6 +575,8 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             rule: "openai-json-url".into(),
             primary_origin: gk_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: gk_oss_base.clone(),
             fallback_origin: String::new(),
@@ -3285,6 +3293,8 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             rule: "openai-ext".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -3329,6 +3339,8 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             rule: "openai-ext".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: fb_origin.clone(),
@@ -3373,6 +3385,8 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             rule: "gemini-dual".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -3758,6 +3772,8 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             rule: "openai-strict".into(),
             primary_origin: up_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -3802,6 +3818,8 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             rule: "openai-ext".into(),
             primary_origin: up_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -4217,6 +4235,8 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             primary_origin: primary_origin.clone(),
             fallback_origin: self_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
@@ -4261,6 +4281,8 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             primary_origin: primary_origin.clone(),
             fallback_origin: self_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
@@ -4638,6 +4660,8 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         primary_origin: primary_origin.clone(),
         fallback_origin: backup_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
@@ -5211,6 +5235,8 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         primary_origin: primary_origin.clone(),
         fallback_origin: backup_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
@@ -5519,6 +5545,8 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         rule: "gemini-dual".into(),
         primary_origin: up_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: String::new(),
@@ -5872,6 +5900,8 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             rule: "openai-strict".into(),
             primary_origin: up_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -5916,6 +5946,8 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             rule: "gemini-dual".into(),
             primary_origin: up_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -6316,6 +6348,8 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             primary_origin: pri_origin.clone(),
             fallback_origin: bk1_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
@@ -6360,6 +6394,8 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             primary_origin: bk1_origin.clone(),
             fallback_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
@@ -6775,6 +6811,8 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             rule: "openai-ext".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -6819,6 +6857,8 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             rule: "gemini-dual".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -10935,6 +10975,8 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         rule: "gemini-dual".into(),
         primary_origin: pri_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: String::new(),
@@ -11212,6 +11254,8 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             rule: "gemini-dual".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -11263,6 +11307,8 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             rule: "gemini-dual".into(),
             primary_origin: s1_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -11591,6 +11637,8 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         rule: "openai-standard".into(),
         primary_origin: up_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: String::new(),
@@ -12097,6 +12145,8 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             rule: "gemini-dual".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -12141,6 +12191,8 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             rule: "openai-standard".into(),
             primary_origin: pri_origin.clone(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -12517,6 +12569,8 @@ delivery_mode = "r2_url"
         rule: "gemini-dual-url".into(),
         primary_origin: up_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
@@ -12736,6 +12790,8 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         rule: "gemini-dual".into(),
         primary_origin: up_origin.clone(),
         primary_pools: Vec::new(),
+        primary_lb_mode: String::new(),
+        primary_pool_weights: BTreeMap::new(),
         model_map: BTreeMap::new(),
         oss_origin: String::new(),
         fallback_origin: String::new(),
@@ -12923,6 +12979,227 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
     assert_eq!(up_sent["generationConfig"]["imageConfig"]["task"], "UPSCALE");
     assert_eq!(up_sent["generationConfig"]["imageConfig"]["imageSize"], "2K");
     assert!(up_sent["generationConfig"]["imageConfig"].get("aspectRatio").is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
+    let hits_a = Arc::new(AtomicUsize::new(0));
+    let hits_b = Arc::new(AtomicUsize::new(0));
+    let ha = hits_a.clone();
+    let hb = hits_b.clone();
+    let png_b64 = B64.encode(make_fake_png(1024, 1024));
+    let png_a = png_b64.clone();
+    let png_b = png_b64.clone();
+
+    let app_a = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({ "data": [{ "id": "gemini-3-pro-image-preview" }] })) }))
+        .fallback(move || {
+            let h = ha.clone();
+            let p = png_a.clone();
+            async move {
+                h.fetch_add(1, Ordering::Relaxed);
+                Json(json!({
+                    "candidates": [{ "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": p } }] }, "finishReason": "STOP" }]
+                }))
+            }
+        });
+    let app_b = Router::new()
+        .route("/v1/models", get(|| async { Json(json!({ "data": [{ "id": "gemini-3-pro-image-preview" }] })) }))
+        .fallback(move || {
+            let h = hb.clone();
+            let p = png_b.clone();
+            async move {
+                h.fetch_add(1, Ordering::Relaxed);
+                Json(json!({
+                    "candidates": [{ "content": { "parts": [{ "inlineData": { "mimeType": "image/png", "data": p } }] }, "finishReason": "STOP" }]
+                }))
+            }
+        });
+
+    let la = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_a = format!("http://{}", la.local_addr().unwrap());
+    tokio::spawn(async move { let _ = axum::serve(la, app_a).await; });
+
+    let lb = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_b = format!("http://{}", lb.local_addr().unwrap());
+    tokio::spawn(async move { let _ = axum::serve(lb, app_b).await; });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_lb_{}", uuid::Uuid::new_v4().simple()));
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_lb".into(),
+        ops_token: "lb_ops_tok".into(),
+        internal_ops_key: "lb_int_tok".into(),
+        tasks_dir: data_dir.join("tasks"),
+        data_dir: data_dir.clone(),
+        local_storage_dir: data_dir.join("storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: orig_a.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes: Vec::new(),
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([orig_a.clone(), orig_b.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls::default()),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    let http = Client::builder().no_proxy().build().unwrap();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move { let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await; });
+
+    // Pool A has LOWER legacy priority (200) than Pool B (10) so we prove route-level LB overrides global pool priority!
+    let add_a: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "lb_ops_tok")
+        .json(&json!({ "action": "add", "name": "Pool A", "site": "shared", "provider": "relay-only", "origin": orig_a, "authKey": "sk-a", "priority": 200 }))
+        .send().await.unwrap().json().await.unwrap();
+    let pid_a = add_a["pools"].as_array().unwrap().iter().find(|p| p["name"] == "Pool A").unwrap()["id"].as_str().unwrap().to_string();
+
+    let add_b: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "lb_ops_tok")
+        .json(&json!({ "action": "add", "name": "Pool B", "site": "shared", "provider": "relay-only", "origin": orig_b, "authKey": "sk-b", "priority": 10 }))
+        .send().await.unwrap().json().await.unwrap();
+    let pid_b = add_b["pools"].as_array().unwrap().iter().find(|p| p["name"] == "Pool B").unwrap()["id"].as_str().unwrap().to_string();
+
+    // 1. Save a route with weighted LB: Pool A = 3, Pool B = 1 (and step with round_robin)
+    let save_w: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "lb_ops_tok")
+        .json(&json!({
+            "section": "routes",
+            "routes": [{
+                "id": "lb_weighted",
+                "label": "Weighted LB",
+                "prefix": "/lb-w",
+                "kind": "gemini_dual",
+                "rule": "gemini-dual",
+                "dual_protocol": true,
+                "primary_pools": [pid_a, pid_b],
+                "primary_lb_mode": "weighted",
+                "primary_pool_weights": { &pid_a: 3, &pid_b: 1 },
+                "fallback_chain": [{
+                    "pools": [pid_a, pid_b],
+                    "lb_mode": "round_robin",
+                    "pool_weights": { &pid_a: 5, &pid_b: 2 },
+                    "enabled": true
+                }]
+            }]
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(save_w["ok"], true);
+    let saved_rt = &save_w["routes"][0];
+    assert_eq!(saved_rt["primary_lb_mode"], "weighted");
+    assert_eq!(saved_rt["primary_pool_weights"][&pid_a], 3);
+    assert_eq!(saved_rt["primary_pool_weights"][&pid_b], 1);
+    assert_eq!(saved_rt["fallback_chain"][0]["lb_mode"], "round_robin");
+
+    for _ in 0..8 {
+        let r = http
+            .post(format!("{}/lb-w/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+            .header("x-goog-api-key", "sk-caller")
+            .json(&json!({ "contents": [{ "role": "user", "parts": [{ "text": "cat" }] }] }))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    assert_eq!(hits_a.load(Ordering::Relaxed), 6, "3:1 weighted LB over 8 requests must send 6 to Pool A");
+    assert_eq!(hits_b.load(Ordering::Relaxed), 2, "3:1 weighted LB over 8 requests must send 2 to Pool B");
+
+    // 2. Switch same route to `round_robin`: 6 requests must split 3:3 despite priority 200 vs 10
+    hits_a.store(0, Ordering::Relaxed);
+    hits_b.store(0, Ordering::Relaxed);
+    let save_rr: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "lb_ops_tok")
+        .json(&json!({
+            "section": "routes",
+            "routes": [{
+                "id": "lb_weighted",
+                "label": "RR LB",
+                "prefix": "/lb-w",
+                "kind": "gemini_dual",
+                "rule": "gemini-dual",
+                "dual_protocol": true,
+                "primary_pools": [pid_a, pid_b],
+                "primary_lb_mode": "round_robin"
+            }]
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(save_rr["ok"], true);
+    for _ in 0..6 {
+        let r = http
+            .post(format!("{}/lb-w/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+            .header("x-goog-api-key", "sk-caller")
+            .json(&json!({ "contents": [{ "role": "user", "parts": [{ "text": "dog" }] }] }))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    assert_eq!(hits_a.load(Ordering::Relaxed), 3, "round_robin over 6 requests must send 3 to Pool A");
+    assert_eq!(hits_b.load(Ordering::Relaxed), 3, "round_robin over 6 requests must send 3 to Pool B");
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

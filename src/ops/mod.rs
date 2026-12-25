@@ -1495,12 +1495,14 @@ impl OpsState {
         }
         if !step.pools.is_empty() {
             let extra_mm = if step.model_map.is_empty() { None } else { Some(&step.model_map) };
-            let (pid, orig, key) = self.select_best_pool_for_model_with_map(
+            let (pid, orig, key) = self.select_best_pool_with_policy(
                 &step.pools,
                 exclude_origins,
                 model_name,
                 is_gemini_dual,
                 extra_mm,
+                &step.lb_mode,
+                &step.pool_weights,
             )?;
             let (pool_lbl, mut merged_map, pool_is_commercial_relay) = {
                 let entries = self.pools_cfg.read();
@@ -2784,6 +2786,14 @@ impl OpsState {
                             .replace(['/', '-'], "_");
                     }
                     rc.primary_pools.retain(|p| !p.trim().is_empty());
+                    rc.primary_lb_mode = crate::config::normalize_lb_mode(&rc.primary_lb_mode);
+                    rc.primary_pool_weights.retain(|k, v| {
+                        let keep = rc.primary_pools.iter().any(|p| p.trim() == k.trim());
+                        if keep {
+                            *v = (*v).clamp(1, 100);
+                        }
+                        keep
+                    });
                     if !rc.primary_origin.trim().is_empty() {
                         rc.primary_origin = validate_pool_origin_url(&rc.primary_origin).map_err(|e| format!("路由 `{}` 主上游地址无效: {}", rc.prefix, e))?;
                     } else if rc.primary_pools.is_empty() {
@@ -2821,6 +2831,14 @@ impl OpsState {
                     let prev_rc = existing_all.iter().find(|old| old.id == rc.id || old.prefix == rc.prefix);
                     for st in &mut rc.fallback_chain {
                         st.pools.retain(|p| !p.trim().is_empty());
+                        st.lb_mode = crate::config::normalize_lb_mode(&st.lb_mode);
+                        st.pool_weights.retain(|k, v| {
+                            let keep = st.pools.iter().any(|p| p.trim() == k.trim());
+                            if keep {
+                                *v = (*v).clamp(1, 100);
+                            }
+                            keep
+                        });
                         st.models.retain(|m| !m.trim().is_empty());
                         st.origin = st.origin.trim().to_string();
                         if !st.origin.is_empty() {
@@ -2868,6 +2886,8 @@ impl OpsState {
                         if let Some(sib) = sibling {
                             kept.primary_origin = sib.primary_origin.clone();
                             kept.primary_pools = sib.primary_pools.clone();
+                            kept.primary_lb_mode = sib.primary_lb_mode.clone();
+                            kept.primary_pool_weights = sib.primary_pool_weights.clone();
                             kept.fallback_chain = sib.fallback_chain.clone();
                             kept.enable_fallback = sib.enable_fallback;
                             kept.timeout_sec = sib.timeout_sec;
@@ -5132,10 +5152,24 @@ impl OpsState {
         self.select_best_pool_for_model(pool_ids, exclude_origins, "", false)
     }
 
-    /// Selects the healthiest primary upstream channel from `pool_ids` and returns its resolved
-    /// origin, effective inference API key, channel-level `model_map`, and commercial relay semantics.
+    /// Selects the healthiest primary upstream channel from `pool_ids` using default slot/priority policy.
     pub fn select_best_primary_pool(&self, pool_ids: &[String]) -> Option<ResolvedPrimaryPool> {
-        let (pid, orig, key) = self.select_best_pool(pool_ids, &[])?;
+        self.select_best_primary_pool_with_policy(pool_ids, "", &std::collections::BTreeMap::new())
+    }
+
+    /// Selects the primary upstream channel for `rc`, honoring `rc.primary_lb_mode` (`slot` / `weighted` / `round_robin`)
+    /// and `rc.primary_pool_weights`.
+    pub fn select_best_primary_pool_for_route(&self, rc: &crate::config::RouteConfig) -> Option<ResolvedPrimaryPool> {
+        self.select_best_primary_pool_with_policy(&rc.primary_pools, &rc.primary_lb_mode, &rc.primary_pool_weights)
+    }
+
+    fn select_best_primary_pool_with_policy(
+        &self,
+        pool_ids: &[String],
+        lb_mode: &str,
+        pool_weights: &std::collections::BTreeMap<String, u32>,
+    ) -> Option<ResolvedPrimaryPool> {
+        let (pid, orig, key) = self.select_best_pool_with_policy(pool_ids, &[], "", false, None, lb_mode, pool_weights)?;
         let (model_map, is_commercial_relay) = {
             let entries = self.pools_cfg.read();
             entries
@@ -5183,6 +5217,28 @@ impl OpsState {
         model_name: &str,
         is_gemini_dual: bool,
         extra_model_map: Option<&HashMap<String, String>>,
+    ) -> Option<(String, String, String)> {
+        self.select_best_pool_with_policy(
+            pool_ids,
+            exclude_origins,
+            model_name,
+            is_gemini_dual,
+            extra_model_map,
+            "",
+            &std::collections::BTreeMap::new(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn select_best_pool_with_policy(
+        &self,
+        pool_ids: &[String],
+        exclude_origins: &[String],
+        model_name: &str,
+        is_gemini_dual: bool,
+        extra_model_map: Option<&HashMap<String, String>>,
+        lb_mode: &str,
+        pool_weights: &std::collections::BTreeMap<String, u32>,
     ) -> Option<(String, String, String)> {
         if pool_ids.is_empty() {
             return None;
@@ -5235,7 +5291,39 @@ impl OpsState {
             return None;
         }
 
+        let norm_mode = crate::config::normalize_lb_mode(lb_mode);
         let rr = self.pool_rr_cursor.fetch_add(1, Ordering::Relaxed);
+        let pick_idx_by_policy = |tier: &[&PoolConfigEntry]| -> usize {
+            if norm_mode == "weighted" {
+                let mut total_w: u64 = 0;
+                for c in tier {
+                    total_w += pool_weights.get(&c.id).copied().unwrap_or(1).clamp(1, 100) as u64;
+                }
+                if total_w > 0 {
+                    let mut slot = (rr as u64) % total_w;
+                    for (i, c) in tier.iter().enumerate() {
+                        let w = pool_weights.get(&c.id).copied().unwrap_or(1).clamp(1, 100) as u64;
+                        if slot < w {
+                            return i;
+                        }
+                        slot -= w;
+                    }
+                }
+                return rr % tier.len();
+            }
+            if norm_mode == "round_robin" {
+                return rr % tier.len();
+            }
+            let best_pri = tier.iter().map(|e| e.priority).min().unwrap_or(100);
+            let top_indices: Vec<usize> = tier
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| if e.priority == best_pri { Some(i) } else { None })
+                .collect();
+            top_indices[rr % top_indices.len()]
+        };
+
+        let mut healthy_online: Vec<&PoolConfigEntry> = Vec::new();
         let mut best_online: Option<((std::cmp::Reverse<i32>, u64, u64, usize), &PoolConfigEntry)> = None;
         let mut unpolled: Vec<&PoolConfigEntry> = Vec::new();
         let mut degraded_relays: Vec<&PoolConfigEntry> = Vec::new();
@@ -5254,6 +5342,7 @@ impl OpsState {
                 if sn.accounts.total > 0 && sn.accounts.active == 0 {
                     continue;
                 }
+                healthy_online.push(entry);
                 let avail = if sn.concurrency.slot_limit > 0 {
                     sn.concurrency.available_slots
                 } else {
@@ -5269,22 +5358,20 @@ impl OpsState {
             }
         }
 
-        if let Some((_, chosen)) = best_online {
+        if !healthy_online.is_empty() {
+            let chosen = if norm_mode == "weighted" || norm_mode == "round_robin" {
+                healthy_online[pick_idx_by_policy(&healthy_online)]
+            } else {
+                best_online.map(|(_, e)| e).unwrap_or(healthy_online[0])
+            };
             return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
         }
         if !unpolled.is_empty() {
-            unpolled.sort_by_key(|e| e.priority);
-            let best_pri = unpolled[0].priority;
-            let top_tier: Vec<&PoolConfigEntry> = unpolled.into_iter().filter(|e| e.priority == best_pri).collect();
-            let chosen = top_tier[rr % top_tier.len()];
+            let chosen = unpolled[pick_idx_by_policy(&unpolled)];
             return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
         }
         if !degraded_relays.is_empty() {
-            degraded_relays.sort_by_key(|e| e.priority);
-            let best_pri = degraded_relays[0].priority;
-            let top_tier: Vec<&PoolConfigEntry> =
-                degraded_relays.into_iter().filter(|e| e.priority == best_pri).collect();
-            let chosen = top_tier[rr % top_tier.len()];
+            let chosen = degraded_relays[pick_idx_by_policy(&degraded_relays)];
             return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
         }
         None

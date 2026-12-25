@@ -703,62 +703,127 @@ impl Default for VideoAsyncRule {
     }
 }
 
+fn resolve_async_submit_path(primary_ep: &str, alt_ep: &str, has_refs: bool, model: &str) -> String {
+    let raw = if has_refs && !alt_ep.trim().is_empty() {
+        alt_ep.trim()
+    } else {
+        primary_ep.trim()
+    };
+    let replaced = raw.replace("{model}", model.trim());
+    if replaced.starts_with('/') {
+        replaced
+    } else {
+        format!("/{}", replaced)
+    }
+}
+
+fn resolve_async_poll_path(submit_ep: &str, poll_ep: &str, upstream_id: &str, model: &str) -> String {
+    let base = if !poll_ep.trim().is_empty() {
+        poll_ep.trim().to_string()
+    } else {
+        format!("{}/{{id}}", submit_ep.trim().trim_end_matches('/'))
+    };
+    let with_id = if base.contains("{id}") {
+        base.replace("{id}", upstream_id.trim())
+    } else {
+        format!("{}/{}", base.trim_end_matches('/'), upstream_id.trim())
+    };
+    let replaced = with_id.replace("{model}", model.trim());
+    if replaced.starts_with('/') {
+        replaced
+    } else {
+        format!("/{}", replaced)
+    }
+}
+
+fn extract_first_json_by_paths(parsed: &Value, paths: &[String]) -> Option<String> {
+    let mut hits = Vec::new();
+    for p in paths {
+        let trimmed = p.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let segs: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
+        if segs.is_empty() {
+            continue;
+        }
+        hits.clear();
+        walk_json_segments(parsed, &segs, &mut hits, 0);
+        if let Some(first) = hits.iter().find(|s| !s.trim().is_empty()) {
+            return Some(first.trim().to_string());
+        }
+    }
+    None
+}
+
+fn normalize_async_status_with_map(
+    status_map: &BTreeMap<String, String>,
+    raw_status: &str,
+    extra_failed_tokens: &[&str],
+) -> &'static str {
+    let trimmed = raw_status.trim();
+    if trimmed.is_empty() {
+        return "in_progress";
+    }
+    for (k, v) in status_map {
+        if k.trim().eq_ignore_ascii_case(trimmed) {
+            return match v.trim().to_ascii_lowercase().as_str() {
+                "queued" => "queued",
+                "in_progress" | "processing" | "running" => "in_progress",
+                "completed" | "succeeded" | "success" => "completed",
+                "failed" | "error" => "failed",
+                _ => "in_progress",
+            };
+        }
+    }
+    let low = trimmed.to_ascii_lowercase();
+    if extra_failed_tokens.iter().any(|t| *t == low) {
+        return "failed";
+    }
+    match low.as_str() {
+        "queued" | "pending" | "submitted" | "created" | "waiting" | "init" | "in_queue" | "not_start" => "queued",
+        "in_progress" | "processing" | "running" | "generating" | "working" | "rendering" | "started" => "in_progress",
+        "completed" | "complete" | "succeeded" | "succeed" | "success" | "done" | "finished" | "ready" => "completed",
+        "failed" | "fail" | "error" | "errored" | "cancelled" | "canceled" | "expired" | "timeout" | "rejected" => {
+            "failed"
+        }
+        _ => "in_progress",
+    }
+}
+
+fn extract_async_progress(parsed: &Value, paths: &[String], normalized_status: &str, failed_pct: u64) -> u64 {
+    if let Some(raw) = extract_first_json_by_paths(parsed, paths) {
+        let cleaned = raw.trim().trim_end_matches('%').trim();
+        if let Ok(n) = cleaned.parse::<f64>() {
+            if n.is_finite() {
+                let pct = if n > 0.0 && n <= 1.0 && raw.contains('.') {
+                    (n * 100.0).round() as u64
+                } else {
+                    n.round().clamp(0.0, 100.0) as u64
+                };
+                return pct.min(100);
+            }
+        }
+    }
+    match normalized_status {
+        "completed" => 100,
+        "queued" => 0,
+        "failed" => failed_pct,
+        _ => 35,
+    }
+}
+
 impl VideoAsyncRule {
     pub fn is_active(&self) -> bool {
         self.enabled && !self.submit_endpoint.trim().is_empty()
     }
 
     pub fn resolve_submit_path(&self, has_refs: bool, model: &str) -> String {
-        let raw = if has_refs && !self.i2v_submit_endpoint.trim().is_empty() {
-            self.i2v_submit_endpoint.trim()
-        } else {
-            self.submit_endpoint.trim()
-        };
-        let replaced = raw.replace("{model}", model.trim());
-        if replaced.starts_with('/') {
-            replaced
-        } else {
-            format!("/{}", replaced)
-        }
+        resolve_async_submit_path(&self.submit_endpoint, &self.i2v_submit_endpoint, has_refs, model)
     }
 
     pub fn resolve_poll_path(&self, upstream_id: &str, model: &str) -> String {
-        let base = if !self.poll_endpoint.trim().is_empty() {
-            self.poll_endpoint.trim().to_string()
-        } else {
-            format!("{}/{{id}}", self.submit_endpoint.trim().trim_end_matches('/'))
-        };
-        let with_id = if base.contains("{id}") {
-            base.replace("{id}", upstream_id.trim())
-        } else {
-            format!("{}/{}", base.trim_end_matches('/'), upstream_id.trim())
-        };
-        let replaced = with_id.replace("{model}", model.trim());
-        if replaced.starts_with('/') {
-            replaced
-        } else {
-            format!("/{}", replaced)
-        }
-    }
-
-    fn extract_first_by_paths(parsed: &Value, paths: &[String]) -> Option<String> {
-        let mut hits = Vec::new();
-        for p in paths {
-            let trimmed = p.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let segs: Vec<&str> = trimmed.split('.').filter(|s| !s.is_empty()).collect();
-            if segs.is_empty() {
-                continue;
-            }
-            hits.clear();
-            walk_json_segments(parsed, &segs, &mut hits, 0);
-            if let Some(first) = hits.iter().find(|s| !s.trim().is_empty()) {
-                return Some(first.trim().to_string());
-            }
-        }
-        None
+        resolve_async_poll_path(&self.submit_endpoint, &self.poll_endpoint, upstream_id, model)
     }
 
     pub fn extract_task_id(&self, parsed: &Value) -> Option<String> {
@@ -767,7 +832,7 @@ impl VideoAsyncRule {
         } else {
             self.task_id_paths.clone()
         };
-        Self::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 
     pub fn extract_raw_status(&self, parsed: &Value) -> Option<String> {
@@ -776,41 +841,11 @@ impl VideoAsyncRule {
         } else {
             self.status_paths.clone()
         };
-        Self::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 
     pub fn normalize_status(&self, raw_status: &str) -> &'static str {
-        let trimmed = raw_status.trim();
-        if trimmed.is_empty() {
-            return "in_progress";
-        }
-        // User-configured status_map takes precedence (case-insensitive)
-        for (k, v) in &self.status_map {
-            if k.trim().eq_ignore_ascii_case(trimmed) {
-                return match v.trim().to_ascii_lowercase().as_str() {
-                    "queued" => "queued",
-                    "in_progress" | "processing" | "running" => "in_progress",
-                    "completed" | "succeeded" | "success" => "completed",
-                    "failed" | "error" => "failed",
-                    _ => "in_progress",
-                };
-            }
-        }
-        match trimmed.to_ascii_lowercase().as_str() {
-            "queued" | "pending" | "submitted" | "created" | "waiting" | "init" | "in_queue" | "not_start" => {
-                "queued"
-            }
-            "in_progress" | "processing" | "running" | "generating" | "working" | "rendering" | "started" => {
-                "in_progress"
-            }
-            "completed" | "complete" | "succeeded" | "succeed" | "success" | "done" | "finished" | "ready" => {
-                "completed"
-            }
-            "failed" | "fail" | "error" | "errored" | "cancelled" | "canceled" | "expired" | "timeout" | "rejected" => {
-                "failed"
-            }
-            _ => "in_progress",
-        }
+        normalize_async_status_with_map(&self.status_map, raw_status, &[])
     }
 
     pub fn extract_progress(&self, parsed: &Value, normalized_status: &str) -> u64 {
@@ -819,25 +854,7 @@ impl VideoAsyncRule {
         } else {
             self.progress_paths.clone()
         };
-        if let Some(raw) = Self::extract_first_by_paths(parsed, &paths) {
-            let cleaned = raw.trim().trim_end_matches('%').trim();
-            if let Ok(n) = cleaned.parse::<f64>() {
-                if n.is_finite() {
-                    let pct = if n > 0.0 && n <= 1.0 && raw.contains('.') {
-                        (n * 100.0).round() as u64
-                    } else {
-                        n.round().clamp(0.0, 100.0) as u64
-                    };
-                    return pct.min(100);
-                }
-            }
-        }
-        match normalized_status {
-            "completed" => 100,
-            "queued" => 0,
-            "failed" => 0,
-            _ => 35,
-        }
+        extract_async_progress(parsed, &paths, normalized_status, 0)
     }
 
     pub fn extract_video_url(&self, parsed: &Value, extra_compat_paths: &[String]) -> Option<String> {
@@ -876,7 +893,7 @@ impl VideoAsyncRule {
         } else {
             self.error_paths.clone()
         };
-        Self::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 
     pub fn inject_materialized_media(&self, payload: &mut Value, urls: &[String]) {
@@ -1074,36 +1091,11 @@ impl ImageAsyncRule {
     }
 
     pub fn resolve_submit_path(&self, has_refs: bool, model: &str) -> String {
-        let raw = if has_refs && !self.i2i_submit_endpoint.trim().is_empty() {
-            self.i2i_submit_endpoint.trim()
-        } else {
-            self.submit_endpoint.trim()
-        };
-        let replaced = raw.replace("{model}", model.trim());
-        if replaced.starts_with('/') {
-            replaced
-        } else {
-            format!("/{}", replaced)
-        }
+        resolve_async_submit_path(&self.submit_endpoint, &self.i2i_submit_endpoint, has_refs, model)
     }
 
     pub fn resolve_poll_path(&self, upstream_id: &str, model: &str) -> String {
-        let base = if !self.poll_endpoint.trim().is_empty() {
-            self.poll_endpoint.trim().to_string()
-        } else {
-            format!("{}/{{id}}", self.submit_endpoint.trim().trim_end_matches('/'))
-        };
-        let with_id = if base.contains("{id}") {
-            base.replace("{id}", upstream_id.trim())
-        } else {
-            format!("{}/{}", base.trim_end_matches('/'), upstream_id.trim())
-        };
-        let replaced = with_id.replace("{model}", model.trim());
-        if replaced.starts_with('/') {
-            replaced
-        } else {
-            format!("/{}", replaced)
-        }
+        resolve_async_poll_path(&self.submit_endpoint, &self.poll_endpoint, upstream_id, model)
     }
 
     pub fn extract_task_id(&self, parsed: &Value) -> Option<String> {
@@ -1112,7 +1104,7 @@ impl ImageAsyncRule {
         } else {
             self.task_id_paths.clone()
         };
-        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 
     pub fn extract_raw_status(&self, parsed: &Value) -> Option<String> {
@@ -1121,39 +1113,11 @@ impl ImageAsyncRule {
         } else {
             self.status_paths.clone()
         };
-        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 
     pub fn normalize_status(&self, raw_status: &str) -> &'static str {
-        let trimmed = raw_status.trim();
-        if trimmed.is_empty() {
-            return "in_progress";
-        }
-        for (k, v) in &self.status_map {
-            if k.trim().eq_ignore_ascii_case(trimmed) {
-                return match v.trim().to_ascii_lowercase().as_str() {
-                    "queued" => "queued",
-                    "in_progress" | "processing" | "running" => "in_progress",
-                    "completed" | "succeeded" | "success" => "completed",
-                    "failed" | "error" => "failed",
-                    _ => "in_progress",
-                };
-            }
-        }
-        match trimmed.to_ascii_lowercase().as_str() {
-            "queued" | "pending" | "submitted" | "created" | "waiting" | "init" | "in_queue" | "not_start" => {
-                "queued"
-            }
-            "in_progress" | "processing" | "running" | "generating" | "working" | "rendering" | "started" => {
-                "in_progress"
-            }
-            "completed" | "complete" | "succeeded" | "succeed" | "success" | "done" | "finished" | "ready" => {
-                "completed"
-            }
-            "failed" | "fail" | "failure" | "error" | "errored" | "cancelled" | "canceled" | "expired"
-            | "timeout" | "rejected" | "modal" => "failed",
-            _ => "in_progress",
-        }
+        normalize_async_status_with_map(&self.status_map, raw_status, &["failure", "modal"])
     }
 
     pub fn extract_progress(&self, parsed: &Value, normalized_status: &str) -> u64 {
@@ -1162,25 +1126,7 @@ impl ImageAsyncRule {
         } else {
             self.progress_paths.clone()
         };
-        if let Some(raw) = VideoAsyncRule::extract_first_by_paths(parsed, &paths) {
-            let cleaned = raw.trim().trim_end_matches('%').trim();
-            if let Ok(n) = cleaned.parse::<f64>() {
-                if n.is_finite() {
-                    let pct = if n > 0.0 && n <= 1.0 && raw.contains('.') {
-                        (n * 100.0).round() as u64
-                    } else {
-                        n.round().clamp(0.0, 100.0) as u64
-                    };
-                    return pct.min(100);
-                }
-            }
-        }
-        match normalized_status {
-            "completed" => 100,
-            "queued" => 0,
-            "failed" => 100,
-            _ => 35,
-        }
+        extract_async_progress(parsed, &paths, normalized_status, 100)
     }
 
     pub fn extract_image_urls(&self, parsed: &Value, extra_compat_paths: &[String]) -> Vec<String> {
@@ -1257,7 +1203,7 @@ impl ImageAsyncRule {
         } else {
             self.error_paths.clone()
         };
-        VideoAsyncRule::extract_first_by_paths(parsed, &paths)
+        extract_first_json_by_paths(parsed, &paths)
     }
 }
 

@@ -521,6 +521,8 @@ mod tests {
             rule: "gemini-dual".into(),
             primary_origin: "http://primary".into(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: "http://backup".into(),

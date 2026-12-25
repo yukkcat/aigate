@@ -1288,7 +1288,7 @@ pub async fn handle_oai_relay(
     let mut primary_pool_id = String::new();
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some(resolved) = state.ops.select_best_primary_pool(&route_cfg.primary_pools) {
+        if let Some(resolved) = state.ops.select_best_primary_pool_for_route(route_cfg) {
             primary_pool_id = resolved.pool_id;
             default_primary_origin = resolved.origin;
             if !resolved.api_key.is_empty() {

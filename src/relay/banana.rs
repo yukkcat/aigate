@@ -52,6 +52,67 @@ fn is_upstream_schema_compat_error(status: u16, err_txt: &str) -> bool {
         || low.contains("requested parameter combination is not supported")
 }
 
+#[allow(clippy::too_many_arguments)]
+fn finish_primary_circuit_guard(
+    ops: &crate::ops::OpsState,
+    guard: &mut Option<crate::ops::circuit::PrimaryLeaseGuard>,
+    route_cfg: &RouteConfig,
+    failover_rule: &crate::rules::FailoverRule,
+    is_success: bool,
+    force_failure: bool,
+    shrank: bool,
+    status: u16,
+    trip_text: &str,
+    summary_text: &str,
+    model_hint: &str,
+) {
+    if let Some(pg) = guard.take() {
+        let ev_opt = if is_success {
+            pg.record_success()
+        } else if !shrank
+            && (force_failure || route_cfg.should_trip_circuit(failover_rule, status, trip_text, model_hint))
+        {
+            pg.record_failure(
+                route_cfg.effective_cb_threshold(),
+                route_cfg.effective_cb_cooldown_sec(),
+                status,
+                summary_text,
+            )
+        } else {
+            pg.record_neutral()
+        };
+        if let Some(ev) = ev_opt {
+            ops.push_event(ev.kind, &ev.summary);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn should_failover_after_error(
+    ops: &crate::ops::OpsState,
+    route_cfg: &RouteConfig,
+    failover_rule: &crate::rules::FailoverRule,
+    shrank: bool,
+    ops_fault: bool,
+    status: u16,
+    error_detail: &str,
+    step_match_reason: &str,
+    model_hint: &str,
+) -> bool {
+    if shrank || ops_fault || is_upstream_schema_compat_error(status, error_detail) {
+        return true;
+    }
+    if failover_rule.should_retry_on_error(status, error_detail, model_hint) {
+        return true;
+    }
+    status != 451
+        && !failover_rule.matches_abort_keyword(error_detail)
+        && ops
+            .effective_fallback_chain(route_cfg)
+            .iter()
+            .any(|s| s.explicitly_matches_trigger(Some(status), step_match_reason))
+}
+
 #[allow(dead_code)]
 fn cap_tail_vec<T>(items: &mut Vec<T>, max_len: usize) {
     let cap = max_len.max(1);
@@ -1455,7 +1516,7 @@ async fn handle_banana_relay_inner(
     let mut primary_pool_key_override: Option<String> = None;
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
     if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some(resolved) = state.ops.select_best_primary_pool(&route_cfg.primary_pools) {
+        if let Some(resolved) = state.ops.select_best_primary_pool_for_route(&route_cfg) {
             active_pool_id = resolved.pool_id;
             route_cfg.primary_origin = resolved.origin;
             if !resolved.api_key.is_empty() {
@@ -2488,49 +2549,35 @@ async fn handle_banana_relay_inner(
                             relay_start_ms,
                         )
                         .await;
-                        if let Some(pg) = pri_guard_img.take() {
-                            let ev_opt = if bridge_out.ok {
-                                pg.record_success()
-                            } else if !bridge_out.shrank
-                                && route_cfg.should_trip_circuit(
-                                    &route_rule.failover,
-                                    bridge_out.status,
-                                    &bridge_out.error_detail,
-                                    &model_hint,
-                                )
-                            {
-                                pg.record_failure(
-                                    route_cfg.effective_cb_threshold(),
-                                    route_cfg.effective_cb_cooldown_sec(),
-                                    bridge_out.status,
-                                    &bridge_out.error_detail,
-                                )
-                            } else {
-                                pg.record_neutral()
-                            };
-                            if let Some(ev) = ev_opt {
-                                state.ops.push_event(ev.kind, &ev.summary);
-                            }
-                        }
+                        finish_primary_circuit_guard(
+                            &state.ops,
+                            &mut pri_guard_img,
+                            &route_cfg,
+                            &route_rule.failover,
+                            bridge_out.ok,
+                            false,
+                            bridge_out.shrank,
+                            bridge_out.status,
+                            &bridge_out.error_detail,
+                            &bridge_out.error_detail,
+                            &model_hint,
+                        );
                         if bridge_out.ok {
                             if let Some(resp) = bridge_out.response {
                                 return resp;
                             }
                         }
-                        let step_explicit = !bridge_out.shrank
-                            && bridge_out.status != 451
-                            && !route_rule.failover.matches_abort_keyword(&bridge_out.error_detail)
-                            && state
-                                .ops
-                                .effective_fallback_chain(&route_cfg)
-                                .iter()
-                                .any(|s| s.explicitly_matches_trigger(Some(bridge_out.status), &bridge_out.error_detail));
-                        let can_retry_err = bridge_out.shrank
-                            || is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail)
-                            || route_rule
-                                .failover
-                                .should_retry_on_error(bridge_out.status, &bridge_out.error_detail, &model_hint)
-                            || step_explicit;
+                        let can_retry_err = should_failover_after_error(
+                            &state.ops,
+                            &route_cfg,
+                            &route_rule.failover,
+                            bridge_out.shrank,
+                            false,
+                            bridge_out.status,
+                            &bridge_out.error_detail,
+                            &bridge_out.error_detail,
+                            &model_hint,
+                        );
                         if can_retry_err && !is_internal_fallback {
                             let allow_try_fb = route_cfg.has_failover_target();
                             if allow_try_fb {
@@ -2911,30 +2958,19 @@ async fn handle_banana_relay_inner(
                         relay_start_ms,
                     )
                     .await;
-                    if let Some(pg) = pri_guard_chat.take() {
-                        let ev_opt = if bridge_out.ok {
-                            pg.record_success()
-                        } else if !bridge_out.shrank
-                            && route_cfg.should_trip_circuit(
-                                &route_rule.failover,
-                                bridge_out.status,
-                                &bridge_out.error_detail,
-                                &model_hint,
-                            )
-                        {
-                            pg.record_failure(
-                                route_cfg.effective_cb_threshold(),
-                                route_cfg.effective_cb_cooldown_sec(),
-                                bridge_out.status,
-                                &bridge_out.error_detail,
-                            )
-                        } else {
-                            pg.record_neutral()
-                        };
-                        if let Some(ev) = ev_opt {
-                            state.ops.push_event(ev.kind, &ev.summary);
-                        }
-                    }
+                    finish_primary_circuit_guard(
+                        &state.ops,
+                        &mut pri_guard_chat,
+                        &route_cfg,
+                        &route_rule.failover,
+                        bridge_out.ok,
+                        false,
+                        bridge_out.shrank,
+                        bridge_out.status,
+                        &bridge_out.error_detail,
+                        &bridge_out.error_detail,
+                        &model_hint,
+                    );
                     if bridge_out.ok {
                         if let Some(out_json) = bridge_out.out_json {
                             let resp_model = if model_hint.is_empty() {
@@ -2951,20 +2987,17 @@ async fn handle_banana_relay_inner(
                             return resp;
                         }
                     }
-                    let step_explicit = !bridge_out.shrank
-                        && bridge_out.status != 451
-                        && !route_rule.failover.matches_abort_keyword(&bridge_out.error_detail)
-                        && state
-                            .ops
-                            .effective_fallback_chain(&route_cfg)
-                            .iter()
-                            .any(|s| s.explicitly_matches_trigger(Some(bridge_out.status), &bridge_out.error_detail));
-                    let can_retry_err = bridge_out.shrank
-                        || is_upstream_schema_compat_error(bridge_out.status, &bridge_out.error_detail)
-                        || route_rule
-                            .failover
-                            .should_retry_on_error(bridge_out.status, &bridge_out.error_detail, &model_hint)
-                        || step_explicit;
+                    let can_retry_err = should_failover_after_error(
+                        &state.ops,
+                        &route_cfg,
+                        &route_rule.failover,
+                        bridge_out.shrank,
+                        false,
+                        bridge_out.status,
+                        &bridge_out.error_detail,
+                        &bridge_out.error_detail,
+                        &model_hint,
+                    );
                     if can_retry_err && !is_internal_fallback {
                         let allow_try_fb = route_cfg.has_failover_target();
                         if allow_try_fb {
@@ -3225,49 +3258,35 @@ async fn handle_banana_relay_inner(
                         relay_start_ms,
                     )
                     .await;
-                    if let Some(pg) = pri_guard_mp.take() {
-                        let ev_opt = if mp_out.ok {
-                            pg.record_success()
-                        } else if !mp_out.shrank
-                            && route_cfg.should_trip_circuit(
-                                &route_rule.failover,
-                                mp_out.status,
-                                &mp_out.error_detail,
-                                &model_hint,
-                            )
-                        {
-                            pg.record_failure(
-                                route_cfg.effective_cb_threshold(),
-                                route_cfg.effective_cb_cooldown_sec(),
-                                mp_out.status,
-                                &mp_out.error_detail,
-                            )
-                        } else {
-                            pg.record_neutral()
-                        };
-                        if let Some(ev) = ev_opt {
-                            state.ops.push_event(ev.kind, &ev.summary);
-                        }
-                    }
+                    finish_primary_circuit_guard(
+                        &state.ops,
+                        &mut pri_guard_mp,
+                        &route_cfg,
+                        &route_rule.failover,
+                        mp_out.ok,
+                        false,
+                        mp_out.shrank,
+                        mp_out.status,
+                        &mp_out.error_detail,
+                        &mp_out.error_detail,
+                        &model_hint,
+                    );
                     if mp_out.ok {
                         if let Some(resp) = mp_out.response {
                             return resp;
                         }
                     }
-                    let step_explicit = !mp_out.shrank
-                        && mp_out.status != 451
-                        && !route_rule.failover.matches_abort_keyword(&mp_out.error_detail)
-                        && state
-                            .ops
-                            .effective_fallback_chain(&route_cfg)
-                            .iter()
-                            .any(|s| s.explicitly_matches_trigger(Some(mp_out.status), &mp_out.error_detail));
-                    let can_retry_err = mp_out.shrank
-                        || is_upstream_schema_compat_error(mp_out.status, &mp_out.error_detail)
-                        || route_rule
-                            .failover
-                            .should_retry_on_error(mp_out.status, &mp_out.error_detail, &model_hint)
-                        || step_explicit;
+                    let can_retry_err = should_failover_after_error(
+                        &state.ops,
+                        &route_cfg,
+                        &route_rule.failover,
+                        mp_out.shrank,
+                        false,
+                        mp_out.status,
+                        &mp_out.error_detail,
+                        &mp_out.error_detail,
+                        &model_hint,
+                    );
                     if can_retry_err && !is_internal_fallback {
                         let allow_try_fb = route_cfg.has_failover_target();
                         if allow_try_fb {
@@ -3508,21 +3527,19 @@ async fn handle_banana_relay_inner(
                 Some(&upstream_origin),
             );
             up_guard.finish(out_st.as_u16(), is_to, &net_reason);
-            if let Some(pg) = pri_guard_direct.take() {
-                let ev_opt = if route_cfg.should_trip_circuit(&route_rule.failover, out_st.as_u16(), &net_reason, &model_hint) {
-                    pg.record_failure(
-                        route_cfg.effective_cb_threshold(),
-                        route_cfg.effective_cb_cooldown_sec(),
-                        out_st.as_u16(),
-                        &net_reason,
-                    )
-                } else {
-                    pg.record_neutral()
-                };
-                if let Some(ev) = ev_opt {
-                    state.ops.push_event(ev.kind, &ev.summary);
-                }
-            }
+            finish_primary_circuit_guard(
+                &state.ops,
+                &mut pri_guard_direct,
+                &route_cfg,
+                &route_rule.failover,
+                false,
+                false,
+                false,
+                out_st.as_u16(),
+                &net_reason,
+                &net_reason,
+                &model_hint,
+            );
             if can_attempt_fallback {
                 if let Some(fb_resp) = attempt_self_pool_fallback(
                     &net_reason,
@@ -3598,23 +3615,19 @@ async fn handle_banana_relay_inner(
         );
         up_guard.finish(up_status_u16, up_status_u16 == 504, &up_err_summary);
         let ops_fault = crate::config::detect_upstream_ops_fault(up_status_u16, &err_body_txt);
-        if let Some(pg) = pri_guard_direct.take() {
-            let ev_opt = if ops_fault.is_some()
-                || route_cfg.should_trip_circuit(&route_rule.failover, up_status_u16, &err_body_txt, &model_hint)
-            {
-                pg.record_failure(
-                    route_cfg.effective_cb_threshold(),
-                    route_cfg.effective_cb_cooldown_sec(),
-                    up_status_u16,
-                    &up_err_summary,
-                )
-            } else {
-                pg.record_neutral()
-            };
-            if let Some(ev) = ev_opt {
-                state.ops.push_event(ev.kind, &ev.summary);
-            }
-        }
+        finish_primary_circuit_guard(
+            &state.ops,
+            &mut pri_guard_direct,
+            &route_cfg,
+            &route_rule.failover,
+            false,
+            ops_fault.is_some(),
+            false,
+            up_status_u16,
+            &err_body_txt,
+            &up_err_summary,
+            &model_hint,
+        );
         if let Some(fault) = ops_fault {
             state.ops.spawn_upstream_ops_fault_alert(
                 site,
@@ -3625,20 +3638,18 @@ async fn handle_banana_relay_inner(
                 &err_body_txt,
             );
         }
-        let step_explicit = up_status_u16 != 451
-            && !route_rule.failover.matches_abort_keyword(&err_body_txt)
-            && state
-                .ops
-                .effective_fallback_chain(&route_cfg)
-                .iter()
-                .any(|s| s.explicitly_matches_trigger(Some(up_status_u16), &up_err_summary));
         if can_attempt_fallback
-            && (ops_fault.is_some()
-                || is_upstream_schema_compat_error(up_status_u16, &err_body_txt)
-                || route_rule
-                    .failover
-                    .should_retry_on_error(up_status_u16, &err_body_txt, &model_hint)
-                || step_explicit)
+            && should_failover_after_error(
+                &state.ops,
+                &route_cfg,
+                &route_rule.failover,
+                false,
+                ops_fault.is_some(),
+                up_status_u16,
+                &err_body_txt,
+                &up_err_summary,
+                &model_hint,
+            )
         {
             if let Some(fb_resp) = attempt_self_pool_fallback(
                 &up_err_summary,
@@ -3759,21 +3770,19 @@ async fn handle_banana_relay_inner(
                     &state.cfg.scrubber,
                     Some(&upstream_origin),
                 );
-                if let Some(pg) = pri_guard_direct.take() {
-                    let ev_opt = if route_cfg.should_trip_circuit(&route_rule.failover, 502, &read_reason, &model_hint) {
-                        pg.record_failure(
-                            route_cfg.effective_cb_threshold(),
-                            route_cfg.effective_cb_cooldown_sec(),
-                            502,
-                            &read_reason,
-                        )
-                    } else {
-                        pg.record_neutral()
-                    };
-                    if let Some(ev) = ev_opt {
-                        state.ops.push_event(ev.kind, &ev.summary);
-                    }
-                }
+                finish_primary_circuit_guard(
+                    &state.ops,
+                    &mut pri_guard_direct,
+                    &route_cfg,
+                    &route_rule.failover,
+                    false,
+                    false,
+                    false,
+                    502,
+                    &read_reason,
+                    &read_reason,
+                    &model_hint,
+                );
                 if can_attempt_fallback {
                     if let Some(fb_resp) = attempt_self_pool_fallback(
                         &read_reason,
@@ -3810,23 +3819,19 @@ async fn handle_banana_relay_inner(
                         return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
                     }
                     let ops_fault = crate::config::detect_upstream_ops_fault(emb_st, &emb_msg);
-                    if let Some(pg) = pri_guard_direct.take() {
-                        let ev_opt = if ops_fault.is_some()
-                            || route_cfg.should_trip_circuit(&route_rule.failover, emb_st, &emb_msg, &model_hint)
-                        {
-                            pg.record_failure(
-                                route_cfg.effective_cb_threshold(),
-                                route_cfg.effective_cb_cooldown_sec(),
-                                emb_st,
-                                &emb_msg,
-                            )
-                        } else {
-                            pg.record_neutral()
-                        };
-                        if let Some(ev) = ev_opt {
-                            state.ops.push_event(ev.kind, &ev.summary);
-                        }
-                    }
+                    finish_primary_circuit_guard(
+                        &state.ops,
+                        &mut pri_guard_direct,
+                        &route_cfg,
+                        &route_rule.failover,
+                        false,
+                        ops_fault.is_some(),
+                        false,
+                        emb_st,
+                        &emb_msg,
+                        &emb_msg,
+                        &model_hint,
+                    );
                     if let Some(fault) = ops_fault {
                         state.ops.spawn_upstream_ops_fault_alert(
                             site,

@@ -74,13 +74,25 @@ fn default_true_bool() -> bool {
     true
 }
 
+pub fn normalize_lb_mode(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "weighted" | "weight" => "weighted".into(),
+        "round_robin" | "round-robin" | "rr" => "round_robin".into(),
+        _ => String::new(),
+    }
+}
+
 /// One ordered tier in a channel's multi-tier failover chain (`#1 -> #2 -> #3 ...`).
-/// Within a single step, multiple `pools` load-balance by free slots / health;
+/// Within a single step, multiple `pools` load-balance by `lb_mode` (`slot` / `weighted` / `round_robin`);
 /// across consecutive steps, the gateway cascades strictly in declared order.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct FallbackChainStep {
     #[serde(default)]
     pub pools: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lb_mode: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub pool_weights: BTreeMap<String, u32>,
     #[serde(default)]
     pub origin: String,
     #[serde(default)]
@@ -111,6 +123,8 @@ impl Default for FallbackChainStep {
     fn default() -> Self {
         Self {
             pools: Vec::new(),
+            lb_mode: String::new(),
+            pool_weights: BTreeMap::new(),
             origin: String::new(),
             api_key: String::new(),
             has_api_key: false,
@@ -271,6 +285,10 @@ pub struct RouteConfig {
     pub primary_origin: String,
     #[serde(default)]
     pub primary_pools: Vec<String>,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub primary_lb_mode: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub primary_pool_weights: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_map: BTreeMap<String, String>,
     #[serde(default)]
@@ -3873,6 +3891,8 @@ pub fn build_default_routes(
             rule: "openai-image".into(),
             primary_origin: oai_orig.into(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: String::new(),
@@ -3917,6 +3937,8 @@ pub fn build_default_routes(
             rule: "gemini-dual".into(),
             primary_origin: gem_orig.into(),
             primary_pools: Vec::new(),
+            primary_lb_mode: String::new(),
+            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
             fallback_origin: fb_orig.into(),
