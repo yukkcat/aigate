@@ -12663,3 +12663,266 @@ delivery_mode = "r2_url"
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_bridge() {
+    let last_up_body = Arc::new(Mutex::new(Value::Null));
+    let last_up_c = last_up_body.clone();
+    let svg_b64 = B64.encode(b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 64 64\"><circle cx=\"32\" cy=\"32\" r=\"24\"/></svg>");
+    let png_b64 = B64.encode(make_fake_png(2048, 2048));
+    let svg_c = svg_b64.clone();
+    let png_c = png_b64.clone();
+
+    let up_app = Router::new()
+        .route(
+            "/v1/models",
+            get(|| async { Json(json!({ "data": [{ "id": "gemini-nano-banana-3" }] })) }),
+        )
+        .fallback(move |req: Request| {
+            let last_up = last_up_c.clone();
+            let svg = svg_c.clone();
+            let png = png_c.clone();
+            async move {
+                let bytes = to_bytes(req.into_body(), 2 * 1024 * 1024).await.unwrap();
+                let body: Value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({}));
+                *last_up.lock() = body.clone();
+                let task = body
+                    .pointer("/generationConfig/imageConfig/task")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if task.eq_ignore_ascii_case("SVG_LAYERING") {
+                    Json(json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [
+                                    { "inlineData": { "mimeType": "image/svg+xml", "data": svg } },
+                                    { "inlineData": { "mimeType": "image/png", "data": png } }
+                                ]
+                            },
+                            "finishReason": "STOP"
+                        }]
+                    }))
+                } else {
+                    Json(json!({
+                        "candidates": [{
+                            "content": {
+                                "parts": [{ "inlineData": { "mimeType": "image/png", "data": png } }]
+                            },
+                            "finishReason": "STOP"
+                        }]
+                    }))
+                }
+            }
+        });
+
+    let up_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_origin = format!("http://{}", up_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(up_l, up_app).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_relay_ext_{}", uuid::Uuid::new_v4().simple()));
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let routes = vec![RouteConfig {
+        id: "banana_as_api".into(),
+        label: "Banana Self Pool".into(),
+        prefix: "/banana-as-api".into(),
+        kind: RouteKind::GeminiDual,
+        rule: "gemini-dual".into(),
+        primary_origin: up_origin.clone(),
+        primary_pools: Vec::new(),
+        model_map: BTreeMap::new(),
+        oss_origin: String::new(),
+        fallback_origin: String::new(),
+        fallback_pools: Vec::new(),
+        fallback_chain: Vec::new(),
+        fallback_group: String::new(),
+        oai_fallback_group: String::new(),
+        direct_fallback_models: Vec::new(),
+        direct_fallback_sites: Vec::new(),
+        asset_proxy_prefix: String::new(),
+        async_model_prefixes: Vec::new(),
+        folder: "self".into(),
+        is_self_pool: true,
+        dual_protocol: true,
+        force_base64: false,
+        force_url: false,
+        allow_text_modality_url: true,
+        keep_external_url: false,
+        inject_ratio_prompt: false,
+        keep_ext_fields: false,
+        enable_fallback: false,
+        size_intercept_enabled: false,
+        enable_reverse_fallback: false,
+        fallback_retries: None,
+        timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 300,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
+        metric_route_id: "banana_as_api".into(),
+        family: "banana".into(),
+        in_draw_group: false,
+        internal_alias: false,
+    }];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_relay_ext".into(),
+        ops_token: "relay_ext_tok".into(),
+        internal_ops_key: "relay_ext_int".into(),
+        tasks_dir: data_dir.join("tasks"),
+        data_dir: data_dir.clone(),
+        local_storage_dir: data_dir.join("storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: up_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([up_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls::default()),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    let http = Client::builder().no_proxy().build().unwrap();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // Register the self-hosted upstream as a `relay-only` pool (just like AS2API :2048 in production)
+    let add_res: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "relay_ext_tok")
+        .json(&json!({
+            "action": "add",
+            "name": "Local AS2API Pool",
+            "site": "shared",
+            "provider": "relay-only",
+            "origin": up_origin,
+            "authKey": "sk-self-pool"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(add_res["ok"], true);
+    assert!(
+        !ops.is_commercial_relay_origin(&up_origin),
+        "relay-only local self-pool must NOT be classified as a commercial new-api/sub2api relay"
+    );
+
+    // 1. OpenAI `/v1/images/generations` with `output_format: "svg"` must forward `task: "SVG_LAYERING"` and store `.svg`
+    let svg_res: Value = http
+        .post(format!("{}/banana-as-api/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&json!({
+            "model": "gemini-nano-banana-3",
+            "prompt": "minimalist vector cat logo",
+            "output_format": "svg",
+            "task": "svg_layering"
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        last_up_body.lock()["generationConfig"]["imageConfig"]["task"],
+        "SVG_LAYERING",
+        "relay-only self-pool must forward imageConfig.task = SVG_LAYERING on OpenAI bridge"
+    );
+    let svg_url = svg_res["data"][0]["url"].as_str().expect("expected hosted SVG URL");
+    assert!(svg_url.ends_with(".svg"), "expected .svg output URL, got {}", svg_url);
+
+    // 2. OpenAI `/v1/images/edits` with `task: "upscale"` must forward `task: "UPSCALE"` and strip aspectRatio/text
+    let ref_png = format!("data:image/png;base64,{}", B64.encode(make_fake_png(512, 512)));
+    let up_res: Value = http
+        .post(format!("{}/banana-as-api/v1/images/edits", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&json!({
+            "model": "gemini-nano-banana-3",
+            "task": "upscale",
+            "image_size": "2K",
+            "image": ref_png
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(up_res["data"][0]["url"].as_str().is_some());
+    let up_sent = last_up_body.lock().clone();
+    assert_eq!(up_sent["generationConfig"]["imageConfig"]["task"], "UPSCALE");
+    assert_eq!(up_sent["generationConfig"]["imageConfig"]["imageSize"], "2K");
+    assert!(up_sent["generationConfig"]["imageConfig"].get("aspectRatio").is_none());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

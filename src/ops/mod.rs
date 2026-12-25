@@ -1476,7 +1476,7 @@ impl OpsState {
         self.pools_cfg
             .read()
             .iter()
-            .any(|p| p.enabled && p.is_relay_upstream() && p.effective_relay_origin().eq_ignore_ascii_case(clean))
+            .any(|p| p.enabled && p.is_commercial_api_relay() && p.effective_relay_origin().eq_ignore_ascii_case(clean))
     }
 
     pub fn resolve_step_candidate(
