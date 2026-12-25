@@ -771,6 +771,12 @@ function rateFillCls(pct) {
 
 function fmtCbRemaining(sec) {
   const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s >= 3600) {
+    const totalMin = Math.ceil(s / 60);
+    const h = Math.floor(totalMin / 60);
+    const m = totalMin % 60;
+    return m > 0 ? `${h}h ${m}m` : `${h}h`;
+  }
   if (s >= 60) return `${Math.ceil(s / 60)}m`;
   return `${s}s`;
 }

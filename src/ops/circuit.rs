@@ -598,7 +598,9 @@ impl RouteBreakerManager {
             be.open_until_ms = now_ms + (eff_cooldown as i64) * 1000;
             be.opened_at_ms = now_ms;
             be.trip_count = be.trip_count.saturating_add(1);
-            let mins_disp = if eff_cooldown >= 60 && eff_cooldown % 60 == 0 {
+            let mins_disp = if eff_cooldown >= 3600 && eff_cooldown % 3600 == 0 {
+                format!("{} 小时", eff_cooldown / 3600)
+            } else if eff_cooldown >= 60 && eff_cooldown % 60 == 0 {
                 format!("{} 分钟", eff_cooldown / 60)
             } else {
                 format!("{} 秒", eff_cooldown)

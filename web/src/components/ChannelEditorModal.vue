@@ -1164,7 +1164,7 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                   </div>
                   <div class="fb-cap-presets">
                     <button
-                      v-for="cd in [{ val: 180, lbl: '3m' }, { val: 300, lbl: '5m' }, { val: 900, lbl: '15m' }, { val: 1800, lbl: '30m' }, { val: 3600, lbl: '1h' }]"
+                      v-for="cd in [{ val: 300, lbl: '5m' }, { val: 900, lbl: '15m' }, { val: 1800, lbl: '30m' }, { val: 3600, lbl: '1h' }, { val: 7200, lbl: '2h' }, { val: 21600, lbl: '6h' }, { val: 43200, lbl: '12h' }]"
                       :key="cd.val"
                       type="button"
                       class="fb-cap-pill mono"
