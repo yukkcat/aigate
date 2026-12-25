@@ -155,6 +155,8 @@ export function eventBadgeMeta(kind) {
     case "feishu_recovery": return { cls: "ok", text: t("events.kindRecovery") };
     case "ops_control": return { cls: "info", text: t("events.kindControl") };
     case "content_blocked": return { cls: "warn", text: t("events.kindContentBlocked") };
+    case "circuit_open": return { cls: "warn", text: t("events.kindCircuitOpen") };
+    case "circuit_recovered": return { cls: "ok", text: t("events.kindCircuitRecovered") };
     default: return { cls: "", text: kind || t("events.kindSystem") };
   }
 }

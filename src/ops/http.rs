@@ -78,6 +78,7 @@ pub fn build_ops_router(ops: Arc<OpsState>) -> Router {
         .route("/ops/storage/test", post(handle_ops_storage_test))
         .route("/ops/guard/test", post(handle_ops_guard_test))
         .route("/ops/config", post(handle_ops_config_post))
+        .route("/ops/circuit-breaker/reset", post(handle_ops_circuit_breaker_reset))
         .route("/ops/reload", post(handle_ops_reload_post))
         .route("/ops/notify", get(handle_ops_notify).post(handle_ops_notify))
         .route("/ops/internal/bridge-config", get(handle_internal_bridge_config))
@@ -1243,6 +1244,35 @@ async fn handle_ops_rules_post(
         )
             .into_response(),
     }
+}
+
+async fn handle_ops_circuit_breaker_reset(
+    State(ops): State<Arc<OpsState>>,
+    headers: HeaderMap,
+    Query(q): Query<OpsQueryParams>,
+    body: Option<Json<Value>>,
+) -> Response {
+    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
+        )
+            .into_response();
+    }
+    let val = body.map(|Json(v)| v).unwrap_or(Value::Null);
+    let prefix = val.get("prefix").and_then(|v| v.as_str());
+    let model = val.get("model").and_then(|v| v.as_str());
+    let cleared = ops.reset_circuit_breakers(prefix, model);
+    (
+        StatusCode::OK,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "ok": true,
+            "cleared": cleared,
+            "openBreakers": ops.breakers.all_open_breakers(),
+        })),
+    )
+        .into_response()
 }
 
 async fn handle_ops_reload_post(

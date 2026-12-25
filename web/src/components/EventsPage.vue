@@ -18,7 +18,7 @@ const filterOptions = computed(() => [
 const filteredEvents = computed(() => {
   return rawEvents.value.filter((ev) => {
     if (store.eventFilter === "alert") {
-      return ["route_error", "feishu_recovery", "fallback_rescued", "fallback_safety", "fallback_failed", "fallback_cap", "fallback_cap_skipped", "content_blocked"].includes(ev.kind);
+      return ["route_error", "feishu_recovery", "fallback_rescued", "fallback_safety", "fallback_failed", "fallback_cap", "fallback_cap_skipped", "content_blocked", "circuit_open", "circuit_recovered"].includes(ev.kind);
     }
     if (store.eventFilter === "policy") return ev.kind === "ops_control";
     return true;

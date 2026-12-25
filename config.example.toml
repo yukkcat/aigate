@@ -108,6 +108,15 @@ kind = "gemini_dual"
 rule = "gemini-dual"
 primary_origin = "https://generativelanguage.googleapis.com"
 enable_fallback = true
+# Optional primary concurrency spillover & per-model 3-state circuit breaker:
+# primary_max_inflight = 40          # 0 = unlimited; excess requests spill smoothly to fallback_chain
+# circuit_breaker_enabled = true     # trip per-(route, model) after consecutive primary failures
+# circuit_breaker_threshold = 5      # consecutive failures before opening (1-50)
+# circuit_breaker_cooldown_sec = 1800 # open duration before single-probe half-open recovery (15-86400s)
+# circuit_breaker_status = []        # empty = inherit route rule's failover trigger status codes
+# model_resilience = [               # optional per-model overrides (* wildcard; omitted fields inherit route defaults)
+#   { model = "*lite*", primary_max_inflight = 10, circuit_breaker_threshold = 3, circuit_breaker_cooldown_sec = 600 },
+# ]
 size_intercept_enabled = true
 dual_protocol = true
 folder = "gem"

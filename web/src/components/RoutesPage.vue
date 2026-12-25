@@ -7,6 +7,7 @@ import {
   toast,
   loadSettingsCenter,
   toggleRouteSwitch,
+  resetCircuitBreaker,
   postRuleAction,
   openRuleEditorModal,
   resolveSiteLabel,
@@ -733,6 +734,12 @@ function rateFillCls(pct) {
   return "danger";
 }
 
+function fmtCbRemaining(sec) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  if (s >= 60) return `${Math.ceil(s / 60)}m`;
+  return `${s}s`;
+}
+
 function hasAnyErr(row) {
   return ((row?.s429 || 0) + (row?.s5xx || 0)) > 0;
 }
@@ -866,6 +873,21 @@ function hasAnyErr(row) {
                     @click="jumpToRuleInWorkspace(item.rc.rule)"
                   >{{ item.rc.rule }}</button>
                   <span v-if="routeCustomTimeoutSec(item) > 0" class="ka-badge mono" style="height:18px;padding:0 6px;font-size:10px">{{ routeCustomTimeoutSec(item) }}s</span>
+                  <span
+                    v-if="item.ch?.circuitBreakerEnabled || item.rc?.circuit_breaker_enabled"
+                    class="ka-badge up-tag"
+                    :class="(item.ch?.openBreakers?.length || 0) > 0 ? 'warn' : 'info'"
+                    :title="t('routes.cbArmedTip')"
+                  >
+                    {{ t("routes.cbShortTag") }}
+                  </span>
+                  <span
+                    v-if="(item.ch?.primaryMaxInflight || 0) > 0"
+                    class="ka-badge up-tag mono"
+                    :title="t('routes.primaryOverflowTip', { cur: item.ch.primaryInflight || 0, max: item.ch.primaryMaxInflight, ov: fmtNum(item.ch.primaryOverflowCount || 0) })"
+                  >
+                    {{ t("routes.primaryInflightBadge", { cur: item.ch.primaryInflight || 0, max: item.ch.primaryMaxInflight }) }}
+                  </span>
                 </div>
               </div>
               <span class="ka-badge up-tag" :class="routeStatusBadge(item).cls">
@@ -956,28 +978,45 @@ function hasAnyErr(row) {
               </template>
             </div>
 
+            <!-- Active Circuit Breaker Strip (Hidden when zero open breakers) -->
+            <div v-if="item.ch?.openBreakers?.length" class="cb-live-strip mono">
+              <div v-for="ob in item.ch.openBreakers" :key="ob.model" class="cb-live-row">
+                <span class="cb-live-text" :title="ob.lastReason || ''">
+                  <span class="ka-status-dot warn" style="width:6px;height:6px;flex-shrink:0"></span>
+                  {{ ob.mode === "half_open"
+                    ? t("routes.cbHalfOpenBadge", { model: ob.model })
+                    : t("routes.cbOpenBadge", { model: ob.model, rem: fmtCbRemaining(ob.remainingSec) }) }}
+                </span>
+                <button type="button" class="cb-reset-btn" @click="resetCircuitBreaker(item.rc.prefix, ob.model)">
+                  {{ t("routes.cbResetBtn") }}
+                </button>
+              </div>
+            </div>
+
             <!-- Zone 4: Unified Pinned Footer -->
             <div class="up-card-foot">
               <div class="up-card-foot-left">
                 <template v-if="routeHasConfiguredChain(item)">
                   <button
                     type="button"
-                    class="pol-pill is-compact"
+                    class="choice-chip is-compact"
                     :class="{ 'is-on': routeEnableFallback(item) }"
                     :title="t('settings.modePrimaryDesc')"
                     @click="onToggleRouteFallback(item)"
                   >
-                    <span class="pol-dot"></span>{{ t("settings.modePrimary") }}
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.modePrimary") }}</span>
                   </button>
                   <button
                     v-if="routeCanShrinkRedraw(item)"
                     type="button"
-                    class="pol-pill is-compact"
+                    class="choice-chip is-compact"
                     :class="{ 'is-on': routeShrinkEnabled(item) }"
                     :title="t('settings.shrinkRedraw')"
                     @click="onToggleRouteShrink(item)"
                   >
-                    <span class="pol-dot"></span>{{ t("settings.shrinkRedraw") }}
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.shrinkRedraw") }}</span>
                   </button>
                 </template>
                 <template v-else>
@@ -1048,6 +1087,14 @@ function hasAnyErr(row) {
                       </button>
                       <button v-if="item.rc.rule" type="button" class="up-rule-link mono" @click="jumpToRuleInWorkspace(item.rc.rule)">{{ item.rc.rule }}</button>
                       <span v-else class="up-cell-sub up-cell-clip">{{ categoryBadgeInfo(resolveRouteCategory(item.rc)).short }}</span>
+                      <span
+                        v-if="item.ch?.circuitBreakerEnabled || item.rc?.circuit_breaker_enabled"
+                        class="ka-badge up-tag"
+                        :class="(item.ch?.openBreakers?.length || 0) > 0 ? 'warn' : 'info'"
+                        :title="t('routes.cbArmedTip')"
+                      >
+                        {{ t("routes.cbShortTag") }}
+                      </span>
                     </div>
                   </div>
                 </td>
@@ -1065,6 +1112,18 @@ function hasAnyErr(row) {
                       </span>
                     </template>
                   </div>
+                  <div v-if="item.ch?.openBreakers?.length" class="cb-live-strip is-inline mono">
+                    <div v-for="ob in item.ch.openBreakers" :key="ob.model" class="cb-live-row">
+                      <span class="cb-live-text" :title="ob.lastReason || ''">
+                        {{ ob.mode === "half_open"
+                          ? t("routes.cbHalfOpenBadge", { model: ob.model })
+                          : t("routes.cbOpenBadge", { model: ob.model, rem: fmtCbRemaining(ob.remainingSec) }) }}
+                      </span>
+                      <button type="button" class="cb-reset-btn" @click="resetCircuitBreaker(item.rc.prefix, ob.model)">
+                        {{ t("routes.cbResetBtn") }}
+                      </button>
+                    </div>
+                  </div>
                 </td>
                 <td class="mono">
                   <div class="up-cell-stack">
@@ -1072,6 +1131,13 @@ function hasAnyErr(row) {
                       <strong :class="{ 'up-muted': !(item.ch?.total || 0) }">{{ fmtNum(item.ch?.total || 0) }}</strong>
                       <span v-if="(item.ch?.inflight || 0) > 0" class="ka-badge ok up-tag">
                         <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(item.ch.inflight) }) }}
+                      </span>
+                      <span
+                        v-if="(item.ch?.primaryMaxInflight || 0) > 0"
+                        class="ka-badge up-tag"
+                        :title="t('routes.primaryOverflowTip', { cur: item.ch.primaryInflight || 0, max: item.ch.primaryMaxInflight, ov: fmtNum(item.ch.primaryOverflowCount || 0) })"
+                      >
+                        {{ t("routes.primaryInflightBadge", { cur: item.ch.primaryInflight || 0, max: item.ch.primaryMaxInflight }) }}
                       </span>
                     </div>
                     <span v-if="(item.ch?.avgSec || 0) > 0" class="up-cell-sub">{{ item.ch.avgSec }}s</span>
@@ -1128,22 +1194,24 @@ function hasAnyErr(row) {
                     <template v-if="routeHasConfiguredChain(item)">
                       <button
                         type="button"
-                        class="pol-pill is-compact"
+                        class="choice-chip is-compact"
                         :class="{ 'is-on': routeEnableFallback(item) }"
                         :title="t('settings.modePrimaryDesc')"
                         @click="onToggleRouteFallback(item)"
                       >
-                        <span class="pol-dot"></span>{{ t("pools.modeShortFailover") }}
+                        <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                        <span>{{ t("pools.modeShortFailover") }}</span>
                       </button>
                       <button
                         v-if="routeCanShrinkRedraw(item)"
                         type="button"
-                        class="pol-pill is-compact"
+                        class="choice-chip is-compact"
                         :class="{ 'is-on': routeShrinkEnabled(item) }"
                         :title="t('settings.shrinkRedraw')"
                         @click="onToggleRouteShrink(item)"
                       >
-                        <span class="pol-dot"></span>{{ t("pools.shrinkShortLbl") }}
+                        <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                        <span>{{ t("pools.shrinkShortLbl") }}</span>
                       </button>
                     </template>
                     <button type="button" class="ka-btn xs" @click="openEditChannelDirect(item.rc, item.idx)">

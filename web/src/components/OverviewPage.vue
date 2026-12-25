@@ -273,6 +273,23 @@ const kpis = computed(() => {
   };
 });
 
+const healthExcludeCodes = computed(() => {
+  const raw = store.data?.controls?.healthExcludeCodes;
+  if (!Array.isArray(raw)) return ["400", "451"];
+  return raw.map((c) => String(c || "").trim()).filter((c) => c === "400" || c === "451" || c === "429");
+});
+const dynamicValidRateTitle = computed(() => {
+  const list = healthExcludeCodes.value;
+  if (!list.length) return t("overview.validRateTitleAll");
+  return t("overview.validRateTitleExcl", { codes: list.join("/") });
+});
+const barTipErrLabel = computed(() => {
+  const list = healthExcludeCodes.value;
+  if (list.length === 2 && list.includes("400") && list.includes("451")) return "429 / 5xx";
+  if (list.length === 3 && list.includes("400") && list.includes("451") && list.includes("429")) return "5xx";
+  return t("overview.barTipErrLabel");
+});
+
 function fmtPctDisplay(v, adminDecimals = 1) {
   const num = Number(v);
   if (!Number.isFinite(num)) return "0";
@@ -594,6 +611,8 @@ watch(
 
 function onDrawerKeydown(ev) {
   if (ev.key === "Escape" && drawerGroupId.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
     drawerGroupId.value = null;
   }
 }
@@ -649,14 +668,14 @@ onMounted(() => {
     syncFilterMask();
   });
   window.addEventListener("resize", onWinResize);
-  window.addEventListener("keydown", onDrawerKeydown);
+  document.addEventListener("keydown", onDrawerKeydown, true);
   window.addEventListener("scroll", onScrollHideBarTip, { passive: true, capture: true });
 });
 
 onBeforeUnmount(() => {
   hideBarTip(true);
   window.removeEventListener("resize", onWinResize);
-  window.removeEventListener("keydown", onDrawerKeydown);
+  document.removeEventListener("keydown", onDrawerKeydown, true);
   window.removeEventListener("scroll", onScrollHideBarTip, { capture: true });
   disconnectCharts("ov-sync");
   if (resizeObs) {
@@ -782,7 +801,7 @@ onBeforeUnmount(() => {
 
       <div class="ov-card">
         <div class="ov-head">
-          <span class="ov-label" :title="t('overview.rateFormulaTip')">{{ t("overview.validRateTitle") }}</span>
+          <span class="ov-label" :title="t('overview.rateFormulaTip')">{{ dynamicValidRateTitle }}</span>
           <span class="ka-badge mono" :class="kpis.rateCls">{{ kpis.use5mRate ? t("zoom.m5") : t("zoom.h24Full") }}</span>
         </div>
         <div class="ov-val-row">
@@ -1258,7 +1277,7 @@ onBeforeUnmount(() => {
               <th v-if="store.isGuest" style="width:22%">{{ t("overview.colUptime24h") }}</th>
               <th v-if="!store.isGuest" style="width:8%">{{ t("overview.colConc") }}</th>
               <th v-if="!store.isGuest" style="width:10%">{{ t("overview.colReqs") }}</th>
-              <th :style="{ width: store.isGuest ? '19%' : '15%' }">{{ store.isGuest ? t("overview.colRateGuest") : t("overview.colRateAdmin") }}</th>
+              <th :style="{ width: store.isGuest ? '19%' : '15%' }">{{ store.isGuest ? t("overview.colRateGuest") : dynamicValidRateTitle }}</th>
               <th :style="{ width: store.isGuest ? '18%' : '9%', textAlign: store.isGuest ? 'right' : 'left' }">{{ store.isGuest ? t("overview.colLatencyGuest") : t("overview.colLatency") }}</th>
               <th v-if="!store.isGuest" style="width:31%;text-align:right">{{ t("overview.colCodes") }}</th>
             </tr>
@@ -1617,7 +1636,7 @@ onBeforeUnmount(() => {
               <strong class="uptime-float-num">{{ fmtNum(barTip.ok) }}</strong>
             </div>
             <div class="uptime-float-row">
-              <span class="uptime-float-lbl"><i class="uptime-float-bullet" :class="barTip.err > 0 ? 'is-err' : 'is-zero'"></i>429 / 5xx</span>
+              <span class="uptime-float-lbl"><i class="uptime-float-bullet" :class="barTip.err > 0 ? 'is-err' : 'is-zero'"></i>{{ barTipErrLabel }}</span>
               <strong class="uptime-float-num" :class="{ 'is-err': barTip.err > 0, 'is-zero': barTip.err === 0 }">{{ fmtNum(barTip.err) }}</strong>
             </div>
           </template>

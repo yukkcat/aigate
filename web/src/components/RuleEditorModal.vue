@@ -8,8 +8,11 @@ import { t } from "../i18n";
 
 const saving = ref(false);
 const isEditExisting = ref(false);
+const isBuiltinRule = ref(false);
+const activeTab = ref("general"); // "general" | "mapping" | "failover"
 const activeTplKey = ref("");
-const showMappingPanel = ref(false);
+const ruleBaseline = ref("");
+const confirmDeleteArmed = ref(false);
 
 const protocolOptions = computed(() => [
   { value: "openai", label: t("channelModal.protoOaiImage") },
@@ -67,6 +70,19 @@ const builtinTemplates = computed(() => {
   const list = Array.isArray(store.settings.data?.availableRules) ? store.settings.data.availableRules : [];
   return list.filter((r) => r && r.builtin);
 });
+
+const templateSelectOptions = computed(() =>
+  builtinTemplates.value.map((rl) => ({
+    value: rl.id,
+    label: formatRuleName(rl),
+    badges: [{ text: rl.id, tone: "muted" }],
+  }))
+);
+
+function onPickTemplateId(rid) {
+  const found = builtinTemplates.value.find((rl) => rl.id === rid);
+  if (found) applyBuiltinTemplate(found);
+}
 
 const form = ref({
   id: "",
@@ -278,17 +294,7 @@ function loadFromRuleObj(r, cloneAsNew) {
     exclude_models: Array.isArray(f.exclude_models) ? f.exclude_models.join(", ") : "",
     max_retries: Number.isInteger(f.max_retries) && f.max_retries >= 1 ? Math.min(f.max_retries, 5) : 2,
   };
-  showMappingPanel.value = Boolean(
-    (c.custom_endpoint && c.custom_endpoint.trim())
-    || (Array.isArray(c.strip_fields) && c.strip_fields.length)
-    || (c.model_map && Object.keys(c.model_map).length)
-    || (c.size_map && Object.keys(c.size_map).length)
-    || (c.rename_fields && Object.keys(c.rename_fields).length)
-    || (c.inject_fields && Object.keys(c.inject_fields).length)
-    || (c.extra_headers && Object.keys(c.extra_headers).length)
-    || (Array.isArray(c.response_image_paths) && c.response_image_paths.length)
-    || (Array.isArray(c.response_video_paths) && c.response_video_paths.length)
-  );
+  isBuiltinRule.value = Boolean(!cloneMode && ruleObj.builtin);
 }
 
 function applyBuiltinTemplate(ruleObj) {
@@ -313,17 +319,76 @@ watch(
   ([open, r, cloneMode]) => {
     if (!open) return;
     saving.value = false;
+    confirmDeleteArmed.value = false;
+    activeTab.value = "general";
     if (r) {
       loadFromRuleObj(r, Boolean(cloneMode));
     } else {
       isEditExisting.value = false;
+      isBuiltinRule.value = false;
       const initial = pickInitialBuiltinRule(store.settings.preferredRuleCategory);
       if (initial) {
         applyBuiltinTemplate(initial);
       }
     }
+    ruleBaseline.value = JSON.stringify(form.value);
   }
 );
+
+const isDirty = computed(() => Boolean(ruleBaseline.value) && JSON.stringify(form.value) !== ruleBaseline.value);
+
+watch(
+  () => [store.modals.ruleEditor, isDirty.value],
+  ([open, dirty]) => {
+    store.modalDirty.ruleEditor = Boolean(open && dirty);
+  },
+  { immediate: true }
+);
+
+const ruleTabOptions = computed(() => {
+  const mapCnt = [
+    form.value.custom_endpoint,
+    form.value.strip_fields,
+    form.value.model_map_text,
+    form.value.size_map_text,
+    form.value.rename_fields_text,
+    form.value.inject_fields_text,
+    form.value.extra_headers_text,
+    form.value.response_image_paths,
+    form.value.response_video_paths,
+  ].filter((v) => String(v || "").trim()).length;
+  return [
+    { value: "general", label: t("ruleModal.tabGeneral") },
+    { value: "mapping", label: t("ruleModal.tabMapping"), count: mapCnt || "" },
+    { value: "failover", label: t("ruleModal.tabFailover") },
+  ];
+});
+
+function onRuleBackdropClick() {
+  if (isDirty.value) {
+    toast(t("common.unsavedBackdropHint"), "warn");
+    return;
+  }
+  store.modals.ruleEditor = false;
+}
+
+async function clickDeleteRule() {
+  if (!isEditExisting.value || isBuiltinRule.value) return;
+  const id = form.value.id.trim();
+  if (!id) return;
+  if (!confirmDeleteArmed.value) {
+    confirmDeleteArmed.value = true;
+    setTimeout(() => { confirmDeleteArmed.value = false; }, 3500);
+    return;
+  }
+  confirmDeleteArmed.value = false;
+  saving.value = true;
+  const ok = await postRuleAction({ action: "delete", id }, t("routes.ruleDeletedToast"));
+  saving.value = false;
+  if (ok) {
+    store.modals.ruleEditor = false;
+  }
+}
 
 watch(builtinTemplates, (list) => {
   if (store.modals.ruleEditor && !isEditExisting.value && !form.value.id && list.length) {
@@ -335,6 +400,7 @@ watch(builtinTemplates, (list) => {
 async function submit() {
   const id = form.value.id.trim();
   if (!id || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,47}$/.test(id)) {
+    activeTab.value = "general";
     toast(t("ruleModal.errInvalidId"), "warn");
     return;
   }
@@ -425,333 +491,368 @@ async function submit() {
 </script>
 
 <template>
-  <div class="ka-backdrop modal-top-2" :class="{ open: store.modals.ruleEditor }" @click.self="store.modals.ruleEditor = false">
+  <div class="ka-backdrop modal-top-2" :class="{ open: store.modals.ruleEditor }" @click.self="onRuleBackdropClick">
     <section class="ka-modal editor-wide" role="dialog" aria-modal="true" :aria-label="t('ruleModal.ariaLabel')">
       <header class="ka-modal-head">
-        <strong style="font-size:15px;letter-spacing:-0.015em">{{ isEditExisting ? t("ruleModal.titleEdit") : t("ruleModal.titleAdd") }}</strong>
+        <div class="ka-modal-head-left">
+          <strong class="ka-modal-title">{{ isEditExisting ? t("ruleModal.titleEdit") : t("ruleModal.titleAdd") }}</strong>
+          <span v-if="form.id" class="ka-badge mono" style="height:20px;padding:0 7px;font-size:10.5px">{{ form.id }}</span>
+          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
+          </span>
+        </div>
         <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="store.modals.ruleEditor = false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </header>
 
-      <div v-if="store.modals.ruleEditor" class="ka-modal-body-scroll">
-        <div v-if="!isEditExisting && builtinTemplates.length" style="display:flex;flex-direction:column;gap:6px">
-          <span style="font-size:11.5px;color:var(--st-text-3)">{{ t("ruleModal.cloneHint") }}</span>
-          <div style="display:flex;flex-wrap:wrap;gap:6px">
-            <button
-              v-for="rl in builtinTemplates"
-              :key="rl.id"
-              type="button"
-              class="pol-pill"
-              :class="{ 'is-on': activeTplKey === rl.id }"
-              @click="applyBuiltinTemplate(rl)"
-            >
-              <span class="pol-dot"></span>{{ formatRuleName(rl) }}
-            </button>
+      <template v-if="store.modals.ruleEditor">
+        <div class="ka-modal-subbar">
+          <div class="ka-subbar-tabs">
+            <SegmentedTabs v-model="activeTab" :options="ruleTabOptions" size="sm" />
           </div>
         </div>
 
-        <div class="ka-form-grid">
-          <div class="ka-field">
-            <label>{{ t("ruleModal.idLabel") }}</label>
-            <input v-model="form.id" class="ka-input mono" type="text" :disabled="isEditExisting" :placeholder="t('ruleModal.idPh')" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("ruleModal.nameLabel") }}</label>
-            <input v-model="form.name" class="ka-input" type="text" :placeholder="t('ruleModal.namePh')" />
-          </div>
-          <div class="ka-field" :class="{ full: !isImageProto && !isVideoProto }">
-            <label>{{ t("channelModal.protocolLabel") }}</label>
-            <CustomSelect v-model="form.protocol" :options="protocolOptions" />
-          </div>
-          <div v-if="isImageProto" class="ka-field">
-            <label>{{ t("ruleModal.imgDeliveryLabel") }}</label>
-            <CustomSelect v-model="form.delivery_mode" :options="deliveryOptions" mono />
-          </div>
-          <div v-if="isVideoProto" class="ka-field">
-            <label>{{ t("ruleModal.vidDeliveryLabel") }}</label>
-            <CustomSelect v-model="form.video_delivery_mode" :options="videoDeliveryOptions" mono />
-          </div>
-          <template v-if="isImageProto">
-            <div class="ka-field">
-              <label>{{ t("ruleModal.inputMediaLabel") }}</label>
-              <CustomSelect v-model="form.upstream_input_media" :options="inputMediaOptions" mono />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.sizeModeLabel") }}</label>
-              <CustomSelect v-model="form.size_mode" :options="sizeModeOptions" mono />
-            </div>
-            <template v-if="form.upstream_input_media === 'json_url'">
-              <div class="ka-field">
-                <label>{{ t("ruleModal.singleImgFieldLabel") }}</label>
-                <input v-model="form.single_image_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.singleImgFieldPh')" />
+        <div class="ka-modal-body-scroll">
+          <!-- TAB 1: PROTOCOL & BEHAVIOR SWITCHES -->
+          <div v-if="activeTab === 'general'" class="cfg-pane">
+            <div v-if="!isEditExisting && builtinTemplates.length" class="ka-switch-group">
+              <div class="cfg-compact-block">
+                <div class="cfg-inline-row" style="gap:12px">
+                  <span style="font-size:12px;color:var(--st-text-2);font-weight:580;white-space:nowrap">{{ t("ruleModal.templateLabel") }}</span>
+                  <div style="flex:1;min-width:220px;max-width:420px">
+                    <CustomSelect :modelValue="activeTplKey" :options="templateSelectOptions" @update:modelValue="onPickTemplateId" />
+                  </div>
+                </div>
               </div>
-              <div class="ka-field">
-                <label>{{ t("ruleModal.multiImgFieldLabel") }}</label>
-                <input v-model="form.multi_image_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.multiImgFieldPh')" />
+            </div>
+
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="ka-form-grid">
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.idLabel") }}</label>
+                    <input v-model="form.id" class="ka-input mono" type="text" :disabled="isEditExisting" :placeholder="t('ruleModal.idPh')" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.nameLabel") }}</label>
+                    <input v-model="form.name" class="ka-input" type="text" :placeholder="t('ruleModal.namePh')" />
+                  </div>
+                  <div class="ka-field" :class="{ full: !isImageProto && !isVideoProto }">
+                    <label>{{ t("channelModal.protocolLabel") }}</label>
+                    <CustomSelect v-model="form.protocol" :options="protocolOptions" />
+                  </div>
+                  <div v-if="isImageProto" class="ka-field">
+                    <label>{{ t("ruleModal.imgDeliveryLabel") }}</label>
+                    <CustomSelect v-model="form.delivery_mode" :options="deliveryOptions" mono />
+                  </div>
+                  <div v-if="isVideoProto" class="ka-field">
+                    <label>{{ t("ruleModal.vidDeliveryLabel") }}</label>
+                    <CustomSelect v-model="form.video_delivery_mode" :options="videoDeliveryOptions" mono />
+                  </div>
+                  <template v-if="isImageProto">
+                    <div class="ka-field">
+                      <label>{{ t("ruleModal.inputMediaLabel") }}</label>
+                      <CustomSelect v-model="form.upstream_input_media" :options="inputMediaOptions" mono />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("ruleModal.sizeModeLabel") }}</label>
+                      <CustomSelect v-model="form.size_mode" :options="sizeModeOptions" mono />
+                    </div>
+                    <template v-if="form.upstream_input_media === 'json_url'">
+                      <div class="ka-field">
+                        <label>{{ t("ruleModal.singleImgFieldLabel") }}</label>
+                        <input v-model="form.single_image_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.singleImgFieldPh')" />
+                      </div>
+                      <div class="ka-field">
+                        <label>{{ t("ruleModal.multiImgFieldLabel") }}</label>
+                        <input v-model="form.multi_image_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.multiImgFieldPh')" />
+                      </div>
+                      <div class="ka-field full">
+                        <label>{{ t("ruleModal.imgObjKeyLabel") }}</label>
+                        <input v-model="form.image_object_key" class="ka-input mono" type="text" :placeholder="t('ruleModal.imgObjKeyPh')" />
+                      </div>
+                    </template>
+                    <div v-if="form.size_mode === 'prompt_inject'" class="ka-field full">
+                      <label>{{ t("ruleModal.promptTplLabel") }}</label>
+                      <input v-model="form.prompt_template" class="ka-input" type="text" :placeholder="t('ruleModal.promptTplPh')" />
+                    </div>
+                  </template>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.descLabel") }}</label>
+                    <input v-model="form.description" class="ka-input" type="text" :placeholder="t('ruleModal.descPh')" />
+                  </div>
+                </div>
               </div>
-              <div class="ka-field full">
-                <label>{{ t("ruleModal.imgObjKeyLabel") }}</label>
-                <input v-model="form.image_object_key" class="ka-input mono" type="text" :placeholder="t('ruleModal.imgObjKeyPh')" />
+            </div>
+
+            <div v-if="isImageProto || isGeminiProto" class="ka-switch-group">
+              <template v-if="isImageProto">
+                <label class="ka-switch-card">
+                  <div class="ka-switch-info">
+                    <strong>{{ t("ruleModal.fanoutTitle") }}</strong>
+                    <small>{{ t("ruleModal.fanoutDesc") }}</small>
+                  </div>
+                  <input v-model="form.fanout_multi_n" type="checkbox" class="ka-toggle" />
+                </label>
+
+                <label class="ka-switch-card cfg-divider">
+                  <div class="ka-switch-info">
+                    <strong>{{ t("ruleModal.bridgeTitle", { target: form.protocol === "gemini_dual" ? "Gemini :generateContent" : "/v1/images/*" }) }}</strong>
+                    <small>{{ t("ruleModal.bridgeDesc") }}</small>
+                  </div>
+                  <input v-model="form.bridge_chat_to_images" type="checkbox" class="ka-toggle" />
+                </label>
+
+                <label class="ka-switch-card cfg-divider">
+                  <div class="ka-switch-info">
+                    <strong>{{ t("ruleModal.oaiAliasTitle") }}</strong>
+                    <small>{{ t("ruleModal.oaiAliasDesc") }}</small>
+                  </div>
+                  <input v-model="form.accept_oai_image_aliases" type="checkbox" class="ka-toggle" />
+                </label>
+              </template>
+
+              <label v-if="isGeminiProto" class="ka-switch-card" :class="{ 'cfg-divider': isImageProto }">
+                <div class="ka-switch-info">
+                  <strong>{{ t("ruleModal.geminiExtTitle") }}</strong>
+                  <small>{{ t("ruleModal.geminiExtDesc") }}</small>
+                </div>
+                <input v-model="form.gemini_extended_config" type="checkbox" class="ka-toggle" />
+              </label>
+            </div>
+
+            <div v-if="form.protocol === 'openai'" class="ka-switch-group">
+              <label class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("ruleModal.imgAsyncTitle") }}</strong>
+                  <small>{{ t("ruleModal.imgAsyncDesc") }}</small>
+                </div>
+                <input v-model="form.image_async_enabled" type="checkbox" class="ka-toggle" />
+              </label>
+
+              <div v-if="form.image_async_enabled" class="cfg-card-body cfg-divider">
+                <div class="ka-form-grid">
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaSubmitLabel") }}</label>
+                    <input v-model="form.ia_submit_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/generations" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.iaI2iLabel") }}</label>
+                    <input v-model="form.ia_i2i_submit_endpoint" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaI2vPh')" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaPollLabel") }}</label>
+                    <input v-model="form.ia_poll_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/{id}" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaPollMethodLabel") }}</label>
+                    <CustomSelect v-model="form.ia_poll_method" :options="videoPollMethodOptions" mono />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaTaskIdLabel") }}</label>
+                    <input v-model="form.ia_task_id_paths" class="ka-input mono" type="text" placeholder="task_id, id, data.task_id" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaStatusLabel") }}</label>
+                    <input v-model="form.ia_status_paths" class="ka-input mono" type="text" placeholder="status, state, data.status" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaProgressLabel") }}</label>
+                    <input v-model="form.ia_progress_paths" class="ka-input mono" type="text" placeholder="progress, data.progress" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.iaGridUrlLabel") }}</label>
+                    <input v-model="form.ia_grid_url_paths" class="ka-input mono" type="text" placeholder="grid_image_url, data.grid_image_url" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.respImgPathsLabel") }}</label>
+                    <input v-model="form.ia_image_url_paths" class="ka-input mono" type="text" placeholder="image_urls.*, data.image_urls.*, result.images.*.url" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.vaErrorLabel") }}</label>
+                    <input v-model="form.ia_error_paths" class="ka-input mono" type="text" placeholder="fail_reason, error.message, message" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.vaStatusMapLabel") }}</label>
+                    <textarea v-model="form.ia_status_map_text" class="ka-input mono" rows="2" placeholder="SUCCESS = completed&#10;IN_PROGRESS = in_progress"></textarea>
+                  </div>
+                </div>
               </div>
-            </template>
-            <div v-if="form.size_mode === 'prompt_inject'" class="ka-field full">
-              <label>{{ t("ruleModal.promptTplLabel") }}</label>
-              <input v-model="form.prompt_template" class="ka-input" type="text" :placeholder="t('ruleModal.promptTplPh')" />
             </div>
-          </template>
-          <div class="ka-field full">
-            <label>{{ t("ruleModal.descLabel") }}</label>
-            <input v-model="form.description" class="ka-input" type="text" :placeholder="t('ruleModal.descPh')" />
-          </div>
-        </div>
 
-        <template v-if="isImageProto">
-          <label class="ka-switch-card" style="padding:9px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("ruleModal.fanoutTitle") }}</strong>
-              <small>{{ t("ruleModal.fanoutDesc") }}</small>
-            </div>
-            <input v-model="form.fanout_multi_n" type="checkbox" class="ka-toggle" />
-          </label>
+            <div v-if="form.protocol === 'openai_video'" class="ka-switch-group">
+              <label class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("ruleModal.vidAsyncTitle") }}</strong>
+                  <small>{{ t("ruleModal.vidAsyncDesc") }}</small>
+                </div>
+                <input v-model="form.video_async_enabled" type="checkbox" class="ka-toggle" />
+              </label>
 
-          <label class="ka-switch-card" style="padding:9px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("ruleModal.bridgeTitle", { target: form.protocol === "gemini_dual" ? "Gemini :generateContent" : "/v1/images/*" }) }}</strong>
-              <small>{{ t("ruleModal.bridgeDesc") }}</small>
-            </div>
-            <input v-model="form.bridge_chat_to_images" type="checkbox" class="ka-toggle" />
-          </label>
-
-          <label class="ka-switch-card" style="padding:9px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("ruleModal.oaiAliasTitle") }}</strong>
-              <small>{{ t("ruleModal.oaiAliasDesc") }}</small>
-            </div>
-            <input v-model="form.accept_oai_image_aliases" type="checkbox" class="ka-toggle" />
-          </label>
-        </template>
-
-        <label v-if="isGeminiProto" class="ka-switch-card" style="padding:9px 12px">
-          <div class="ka-switch-info">
-            <strong>{{ t("ruleModal.geminiExtTitle") }}</strong>
-            <small>{{ t("ruleModal.geminiExtDesc") }}</small>
-          </div>
-          <input v-model="form.gemini_extended_config" type="checkbox" class="ka-toggle" />
-        </label>
-
-        <div v-if="form.protocol === 'openai'" class="ka-switch-group">
-          <label class="ka-switch-card" style="padding:9px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("ruleModal.imgAsyncTitle") }}</strong>
-              <small>{{ t("ruleModal.imgAsyncDesc") }}</small>
-            </div>
-            <input v-model="form.image_async_enabled" type="checkbox" class="ka-toggle" />
-          </label>
-
-          <div v-if="form.image_async_enabled" class="ka-form-grid ka-subpanel">
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaSubmitLabel") }}</label>
-              <input v-model="form.ia_submit_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/generations" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.iaI2iLabel") }}</label>
-              <input v-model="form.ia_i2i_submit_endpoint" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaI2vPh')" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaPollLabel") }}</label>
-              <input v-model="form.ia_poll_endpoint" class="ka-input mono" type="text" placeholder="/v1/images/async/{id}" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaPollMethodLabel") }}</label>
-              <CustomSelect v-model="form.ia_poll_method" :options="videoPollMethodOptions" mono />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaTaskIdLabel") }}</label>
-              <input v-model="form.ia_task_id_paths" class="ka-input mono" type="text" placeholder="task_id, id, data.task_id" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaStatusLabel") }}</label>
-              <input v-model="form.ia_status_paths" class="ka-input mono" type="text" placeholder="status, state, data.status" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaProgressLabel") }}</label>
-              <input v-model="form.ia_progress_paths" class="ka-input mono" type="text" placeholder="progress, data.progress" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.iaGridUrlLabel") }}</label>
-              <input v-model="form.ia_grid_url_paths" class="ka-input mono" type="text" placeholder="grid_image_url, data.grid_image_url" />
-            </div>
-            <div class="ka-field full">
-              <label>{{ t("ruleModal.respImgPathsLabel") }}</label>
-              <input v-model="form.ia_image_url_paths" class="ka-input mono" type="text" placeholder="image_urls.*, data.image_urls.*, result.images.*.url" />
-            </div>
-            <div class="ka-field full">
-              <label>{{ t("ruleModal.vaErrorLabel") }}</label>
-              <input v-model="form.ia_error_paths" class="ka-input mono" type="text" placeholder="fail_reason, error.message, message" />
-            </div>
-            <div class="ka-field full">
-              <label>{{ t("ruleModal.vaStatusMapLabel") }}</label>
-              <textarea v-model="form.ia_status_map_text" class="ka-input mono" rows="2" placeholder="SUCCESS = completed&#10;IN_PROGRESS = in_progress"></textarea>
+              <div v-if="form.video_async_enabled" class="cfg-card-body cfg-divider">
+                <div class="ka-form-grid">
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaSubmitLabel") }}</label>
+                    <input v-model="form.va_submit_endpoint" class="ka-input mono" type="text" placeholder="/v1/video/generations" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaI2vLabel") }}</label>
+                    <input v-model="form.va_i2v_submit_endpoint" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaI2vPh')" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaPollLabel") }}</label>
+                    <input v-model="form.va_poll_endpoint" class="ka-input mono" type="text" placeholder="/v1/video/generations/{id}" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaPollMethodLabel") }}</label>
+                    <CustomSelect v-model="form.va_poll_method" :options="videoPollMethodOptions" mono />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaMediaModeLabel") }}</label>
+                    <CustomSelect v-model="form.va_input_media_mode" :options="videoInputMediaOptions" mono />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaMediaFieldLabel") }}</label>
+                    <input v-model="form.va_media_target_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaMediaFieldPh')" />
+                  </div>
+                  <div v-if="form.va_input_media_mode === 'object_array'" class="ka-field full">
+                    <label>{{ t("ruleModal.vaObjKeyLabel") }}</label>
+                    <input v-model="form.va_media_object_key" class="ka-input mono" type="text" placeholder="url" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaTaskIdLabel") }}</label>
+                    <input v-model="form.va_task_id_paths" class="ka-input mono" type="text" placeholder="id, task_id, data.task_id" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaStatusLabel") }}</label>
+                    <input v-model="form.va_status_paths" class="ka-input mono" type="text" placeholder="status, task_status, data.status" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaProgressLabel") }}</label>
+                    <input v-model="form.va_progress_paths" class="ka-input mono" type="text" placeholder="progress, data.progress" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.vaErrorLabel") }}</label>
+                    <input v-model="form.va_error_paths" class="ka-input mono" type="text" placeholder="error.message, fail_reason" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.vaVideoUrlLabel") }}</label>
+                    <input v-model="form.va_video_url_paths" class="ka-input mono" type="text" placeholder="video_url, data.videos.*.url, output.video_url" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.vaStatusMapLabel") }}</label>
+                    <textarea v-model="form.va_status_map_text" class="ka-input mono" rows="2" placeholder="SUCCEED = completed&#10;GENERATING = in_progress"></textarea>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        </div>
 
-        <div v-if="form.protocol === 'openai_video'" class="ka-switch-group">
-          <label class="ka-switch-card" style="padding:9px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("ruleModal.vidAsyncTitle") }}</strong>
-              <small>{{ t("ruleModal.vidAsyncDesc") }}</small>
+          <!-- TAB 2: FIELD MAPPING & PATH TRANSFORMS -->
+          <div v-else-if="activeTab === 'mapping'" class="cfg-pane">
+            <div class="cfg-endpoint-banner">
+              <span>{{ t("ruleModal.modelMapOwnerHint") }}</span>
             </div>
-            <input v-model="form.video_async_enabled" type="checkbox" class="ka-toggle" />
-          </label>
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="ka-form-grid">
+                  <div v-if="isImageProto" class="ka-field">
+                    <label>{{ t("ruleModal.customEndpointLabel") }}</label>
+                    <input v-model="form.custom_endpoint" class="ka-input mono" type="text" placeholder="/api/v1/images/synthesis" />
+                  </div>
+                  <div class="ka-field" :class="{ full: !isImageProto }">
+                    <label>{{ t("ruleModal.stripFieldsLabel") }}</label>
+                    <input v-model="form.strip_fields" class="ka-input mono" type="text" placeholder="quality, style, aspect_ratio" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.modelMapLabel") }}</label>
+                    <textarea v-model="form.model_map_text" class="ka-input mono" rows="2" placeholder="image-fast = gpt-image-1-mini&#10;image-hd = gemini-3-pro-image-preview"></textarea>
+                  </div>
+                  <div v-if="isImageProto" class="ka-field">
+                    <label>{{ t("ruleModal.sizeMapLabel") }}</label>
+                    <textarea v-model="form.size_map_text" class="ka-input mono" rows="2" placeholder="2K = 2048*2048&#10;16:9 = landscape_16_9"></textarea>
+                  </div>
+                  <div class="ka-field" :class="{ full: !isImageProto }">
+                    <label>{{ t("ruleModal.renameFieldsLabel") }}</label>
+                    <textarea v-model="form.rename_fields_text" class="ka-input mono" rows="2" placeholder="prompt = input.prompt&#10;aspect_ratio = parameters.ratio"></textarea>
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.injectFieldsLabel") }}</label>
+                    <textarea v-model="form.inject_fields_text" class="ka-input mono" rows="2" placeholder="watermark = false&#10;parameters.n = 1"></textarea>
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.extraHeadersLabel") }}</label>
+                    <textarea v-model="form.extra_headers_text" class="ka-input mono" rows="2" placeholder="X-Api-Version = 2026-01"></textarea>
+                  </div>
+                  <div v-if="isImageProto" class="ka-field full">
+                    <label>{{ t("ruleModal.respImgPathsLabel") }}</label>
+                    <input v-model="form.response_image_paths" class="ka-input mono" type="text" placeholder="output.results.*.url, images.*.url" />
+                  </div>
+                  <div v-if="isVideoProto && !form.video_async_enabled" class="ka-field full">
+                    <label>{{ t("ruleModal.respVidPathsLabel") }}</label>
+                    <input v-model="form.response_video_paths" class="ka-input mono" type="text" placeholder="output.video_url, data.results.*.mp4_url" />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
 
-          <div v-if="form.video_async_enabled" class="ka-form-grid ka-subpanel">
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaSubmitLabel") }}</label>
-              <input v-model="form.va_submit_endpoint" class="ka-input mono" type="text" placeholder="/v1/video/generations" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaI2vLabel") }}</label>
-              <input v-model="form.va_i2v_submit_endpoint" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaI2vPh')" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaPollLabel") }}</label>
-              <input v-model="form.va_poll_endpoint" class="ka-input mono" type="text" placeholder="/v1/video/generations/{id}" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaPollMethodLabel") }}</label>
-              <CustomSelect v-model="form.va_poll_method" :options="videoPollMethodOptions" mono />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaMediaModeLabel") }}</label>
-              <CustomSelect v-model="form.va_input_media_mode" :options="videoInputMediaOptions" mono />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaMediaFieldLabel") }}</label>
-              <input v-model="form.va_media_target_field" class="ka-input mono" type="text" :placeholder="t('ruleModal.vaMediaFieldPh')" />
-            </div>
-            <div v-if="form.va_input_media_mode === 'object_array'" class="ka-field full">
-              <label>{{ t("ruleModal.vaObjKeyLabel") }}</label>
-              <input v-model="form.va_media_object_key" class="ka-input mono" type="text" placeholder="url" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaTaskIdLabel") }}</label>
-              <input v-model="form.va_task_id_paths" class="ka-input mono" type="text" placeholder="id, task_id, data.task_id" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaStatusLabel") }}</label>
-              <input v-model="form.va_status_paths" class="ka-input mono" type="text" placeholder="status, task_status, data.status" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaProgressLabel") }}</label>
-              <input v-model="form.va_progress_paths" class="ka-input mono" type="text" placeholder="progress, data.progress" />
-            </div>
-            <div class="ka-field">
-              <label>{{ t("ruleModal.vaErrorLabel") }}</label>
-              <input v-model="form.va_error_paths" class="ka-input mono" type="text" placeholder="error.message, fail_reason" />
-            </div>
-            <div class="ka-field full">
-              <label>{{ t("ruleModal.vaVideoUrlLabel") }}</label>
-              <input v-model="form.va_video_url_paths" class="ka-input mono" type="text" placeholder="video_url, data.videos.*.url, output.video_url" />
-            </div>
-            <div class="ka-field full">
-              <label>{{ t("ruleModal.vaStatusMapLabel") }}</label>
-              <textarea v-model="form.va_status_map_text" class="ka-input mono" rows="2" placeholder="SUCCEED = completed&#10;GENERATING = in_progress"></textarea>
+          <!-- TAB 3: FAILOVER & EXCLUSION PREDICATES -->
+          <div v-else class="cfg-pane">
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="ka-form-grid">
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.retryStatusLabel") }}</label>
+                    <input v-model="form.retry_status" class="ka-input mono" type="text" placeholder="429, 500, 502, 503, 504" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("ruleModal.abortStatusLabel") }}</label>
+                    <input v-model="form.abort_status" class="ka-input mono" type="text" placeholder="400, 401, 403, 413, 422, 451" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.retryKeywordsLabel") }}</label>
+                    <input v-model="form.retry_keywords" class="ka-input" type="text" :placeholder="t('ruleModal.retryKeywordsPh')" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.abortKeywordsLabel") }}</label>
+                    <input v-model="form.abort_keywords" class="ka-input" type="text" placeholder="unsafe, safety, policy, nudity, prohibited" />
+                  </div>
+                  <div v-if="isImageProto" class="ka-field full">
+                    <label>{{ t("ruleModal.shrinkExcludeModelsLabel") }}</label>
+                    <input v-model="form.shrink_exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.shrinkExcludeModelsPh')" />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("ruleModal.excludeModelsLabel") }}</label>
+                    <input v-model="form.exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.excludeModelsPh')" />
+                  </div>
+                </div>
+                <div class="cfg-inline-row" style="padding-top:6px;border-top:1px solid var(--st-border)">
+                  <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("ruleModal.maxRetriesLabel") }}</span>
+                  <SegmentedTabs v-model="form.max_retries" :options="ruleRetryOptions" size="xs" />
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <div>
-          <button type="button" class="ka-btn xs" @click="showMappingPanel = !showMappingPanel">
-            {{ showMappingPanel ? t("ruleModal.hideMappingBtn") : t("ruleModal.showMappingBtn") }}
+        <footer class="ka-modal-foot-bar">
+          <button
+            v-if="isEditExisting && !isBuiltinRule"
+            type="button"
+            class="ka-btn danger"
+            :disabled="saving"
+            @click="clickDeleteRule"
+          >
+            {{ confirmDeleteArmed ? t("channelModal.confirmDeleteBtn") : t("ruleModal.deleteRuleBtn") }}
           </button>
-        </div>
-
-        <div v-if="showMappingPanel" class="ka-form-grid ka-subpanel">
-          <div class="ka-field full" style="font-size:11.5px;color:var(--st-text-2);font-weight:580">
-            {{ t("ruleModal.mappingSectionTitle") }}
+          <div class="ka-modal-foot-actions">
+            <button type="button" class="ka-btn" @click="store.modals.ruleEditor = false">{{ t("common.cancel") }}</button>
+            <button type="button" class="ka-btn primary" :disabled="saving" @click="submit">{{ saving ? t("common.saving") : t("ruleModal.saveRuleBtn") }}</button>
           </div>
-          <div class="ka-field full" style="font-size:11px;color:var(--st-text-3);line-height:1.45">
-            {{ t("ruleModal.modelMapOwnerHint") }}
-          </div>
-          <div v-if="isImageProto" class="ka-field">
-            <label>{{ t("ruleModal.customEndpointLabel") }}</label>
-            <input v-model="form.custom_endpoint" class="ka-input mono" type="text" placeholder="/api/v1/images/synthesis" />
-          </div>
-          <div class="ka-field" :class="{ full: !isImageProto }">
-            <label>{{ t("ruleModal.stripFieldsLabel") }}</label>
-            <input v-model="form.strip_fields" class="ka-input mono" type="text" placeholder="quality, style, aspect_ratio" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("ruleModal.modelMapLabel") }}</label>
-            <textarea v-model="form.model_map_text" class="ka-input mono" rows="2" placeholder="image-fast = gpt-image-1-mini&#10;image-hd = gemini-3-pro-image-preview"></textarea>
-          </div>
-          <div v-if="isImageProto" class="ka-field">
-            <label>{{ t("ruleModal.sizeMapLabel") }}</label>
-            <textarea v-model="form.size_map_text" class="ka-input mono" rows="2" placeholder="2K = 2048*2048&#10;16:9 = landscape_16_9"></textarea>
-          </div>
-          <div class="ka-field" :class="{ full: !isImageProto }">
-            <label>{{ t("ruleModal.renameFieldsLabel") }}</label>
-            <textarea v-model="form.rename_fields_text" class="ka-input mono" rows="2" placeholder="prompt = input.prompt&#10;aspect_ratio = parameters.ratio"></textarea>
-          </div>
-          <div class="ka-field">
-            <label>{{ t("ruleModal.injectFieldsLabel") }}</label>
-            <textarea v-model="form.inject_fields_text" class="ka-input mono" rows="2" placeholder="watermark = false&#10;parameters.n = 1"></textarea>
-          </div>
-          <div class="ka-field">
-            <label>{{ t("ruleModal.extraHeadersLabel") }}</label>
-            <textarea v-model="form.extra_headers_text" class="ka-input mono" rows="2" placeholder="X-Api-Version = 2026-01"></textarea>
-          </div>
-          <div v-if="isImageProto" class="ka-field full">
-            <label>{{ t("ruleModal.respImgPathsLabel") }}</label>
-            <input v-model="form.response_image_paths" class="ka-input mono" type="text" placeholder="output.results.*.url, images.*.url" />
-          </div>
-          <div v-if="isVideoProto && !form.video_async_enabled" class="ka-field full">
-            <label>{{ t("ruleModal.respVidPathsLabel") }}</label>
-            <input v-model="form.response_video_paths" class="ka-input mono" type="text" placeholder="output.video_url, data.results.*.mp4_url" />
-          </div>
-        </div>
-
-        <div class="ka-form-grid">
-          <div class="ka-field">
-            <label>{{ t("ruleModal.retryStatusLabel") }}</label>
-            <input v-model="form.retry_status" class="ka-input mono" type="text" placeholder="429, 500, 502, 503, 504" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("ruleModal.abortStatusLabel") }}</label>
-            <input v-model="form.abort_status" class="ka-input mono" type="text" placeholder="400, 401, 403, 413, 422, 451" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("ruleModal.retryKeywordsLabel") }}</label>
-            <input v-model="form.retry_keywords" class="ka-input" type="text" :placeholder="t('ruleModal.retryKeywordsPh')" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("ruleModal.abortKeywordsLabel") }}</label>
-            <input v-model="form.abort_keywords" class="ka-input" type="text" placeholder="unsafe, safety, policy, nudity, prohibited" />
-          </div>
-          <div v-if="isImageProto" class="ka-field full">
-            <label>{{ t("ruleModal.shrinkExcludeModelsLabel") }}</label>
-            <input v-model="form.shrink_exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.shrinkExcludeModelsPh')" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("ruleModal.excludeModelsLabel") }}</label>
-            <input v-model="form.exclude_models" class="ka-input mono" type="text" :placeholder="t('ruleModal.excludeModelsPh')" />
-          </div>
-          <div class="ka-field full" style="display:flex;flex-direction:row;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-            <label style="margin:0">{{ t("ruleModal.maxRetriesLabel") }}</label>
-            <SegmentedTabs v-model="form.max_retries" :options="ruleRetryOptions" size="xs" />
-          </div>
-        </div>
-
-      </div>
-
-      <footer class="ka-modal-foot-bar">
-        <div class="ka-modal-foot-actions">
-          <button type="button" class="ka-btn" @click="store.modals.ruleEditor = false">{{ t("common.cancel") }}</button>
-          <button type="button" class="ka-btn primary" :disabled="saving" @click="submit">{{ t("ruleModal.saveRuleBtn") }}</button>
-        </div>
-      </footer>
+        </footer>
+      </template>
     </section>
   </div>
 </template>

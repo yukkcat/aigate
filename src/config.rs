@@ -322,6 +322,18 @@ pub struct RouteConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_sec: Option<u64>,
     #[serde(default)]
+    pub primary_max_inflight: usize,
+    #[serde(default)]
+    pub circuit_breaker_enabled: bool,
+    #[serde(default = "default_circuit_breaker_threshold")]
+    pub circuit_breaker_threshold: u32,
+    #[serde(default = "default_circuit_breaker_cooldown_sec")]
+    pub circuit_breaker_cooldown_sec: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circuit_breaker_status: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_resilience: Vec<RouteModelResilienceRule>,
+    #[serde(default)]
     pub metric_route_id: String,
     #[serde(default)]
     pub family: String,
@@ -331,7 +343,110 @@ pub struct RouteConfig {
     pub internal_alias: bool,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouteModelResilienceRule {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub primary_max_inflight: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_threshold: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_cooldown_sec: Option<u64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EffectiveModelResilience {
+    /// Optional per-model inflight cap (`Some(0)` = explicitly unlimited / exempt from route cap;
+    /// `Some(n)` with `n > 0` = per-model cap; `None` = inherit route-wide cap only).
+    pub model_max_inflight: Option<usize>,
+    pub route_max_inflight: usize,
+    pub circuit_breaker_enabled: bool,
+    pub threshold: u32,
+    pub cooldown_sec: u64,
+}
+
 impl RouteConfig {
+    pub fn effective_cb_threshold(&self) -> u32 {
+        if self.circuit_breaker_threshold == 0 {
+            5
+        } else {
+            self.circuit_breaker_threshold.clamp(1, 50)
+        }
+    }
+
+    pub fn effective_cb_cooldown_sec(&self) -> u64 {
+        if self.circuit_breaker_cooldown_sec == 0 {
+            1800
+        } else {
+            self.circuit_breaker_cooldown_sec.clamp(15, 86400)
+        }
+    }
+
+    /// Resolves effective concurrency spillover and circuit-breaker parameters for `model`.
+    /// First matching rule in `model_resilience` (exact or `*` wildcard, case-insensitive) wins;
+    /// omitted fields inherit the route-level defaults.
+    pub fn resolve_model_resilience(&self, model: &str) -> EffectiveModelResilience {
+        let mut out = EffectiveModelResilience {
+            model_max_inflight: None,
+            route_max_inflight: self.primary_max_inflight.min(2000),
+            circuit_breaker_enabled: self.circuit_breaker_enabled,
+            threshold: self.effective_cb_threshold(),
+            cooldown_sec: self.effective_cb_cooldown_sec(),
+        };
+        let clean = model.trim();
+        if clean.is_empty() || self.model_resilience.is_empty() {
+            return out;
+        }
+        if let Some(rule) = self
+            .model_resilience
+            .iter()
+            .find(|r| !r.model.trim().is_empty() && crate::rules::wildcard_match_ci(&r.model, clean))
+        {
+            if let Some(cap) = rule.primary_max_inflight {
+                out.model_max_inflight = Some(cap.min(2000));
+            }
+            if let Some(en) = rule.circuit_breaker_enabled {
+                out.circuit_breaker_enabled = en;
+            }
+            if let Some(th) = rule.circuit_breaker_threshold.filter(|&v| v >= 1) {
+                out.threshold = th.clamp(1, 50);
+            }
+            if let Some(cd) = rule.circuit_breaker_cooldown_sec.filter(|&v| v >= 15) {
+                out.cooldown_sec = cd.clamp(15, 86400);
+            }
+        }
+        out
+    }
+
+    /// Evaluates whether a primary upstream failure should count toward tripping this route's
+    /// circuit breaker. When `circuit_breaker_status` is empty (default), inherits the route's
+    /// bound `FailoverRule` (`retry_status` / `abort_status` / keywords) as a single source of truth.
+    pub fn should_trip_circuit(
+        &self,
+        failover: &crate::rules::FailoverRule,
+        status: u16,
+        body: &str,
+        model: &str,
+    ) -> bool {
+        if !self.resolve_model_resilience(model).circuit_breaker_enabled {
+            return false;
+        }
+        if !self.circuit_breaker_status.is_empty() {
+            if status == 0 {
+                return self.circuit_breaker_status.contains(&504) || self.circuit_breaker_status.contains(&502);
+            }
+            return self.circuit_breaker_status.contains(&status);
+        }
+        if status == 0 {
+            return failover.should_retry_on_error(504, body, model)
+                || failover.should_retry_on_error(502, body, model);
+        }
+        failover.should_retry_on_error(status, body, model)
+    }
+
     pub fn matches_direct_fallback_model(&self, model_name: &str, site: &str) -> bool {
         if self.direct_fallback_models.is_empty() || model_name.trim().is_empty() {
             return false;
@@ -516,6 +631,123 @@ impl AlertPolicy {
     }
 }
 
+fn default_circuit_breaker_threshold() -> u32 {
+    5
+}
+
+fn default_circuit_breaker_cooldown_sec() -> u64 {
+    1800
+}
+
+pub fn default_health_exclude_codes() -> Vec<String> {
+    vec!["400".to_string(), "451".to_string()]
+}
+
+pub fn normalize_health_exclude_codes(codes: &[String]) -> Vec<String> {
+    let mut has_400 = false;
+    let mut has_451 = false;
+    let mut has_429 = false;
+    for raw in codes {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "400" | "4xx" | "client" => has_400 = true,
+            "451" | "safety" => has_451 = true,
+            "429" | "ratelimit" | "rate_limit" => has_429 = true,
+            _ => {}
+        }
+    }
+    let mut out = Vec::with_capacity(3);
+    if has_400 {
+        out.push("400".to_string());
+    }
+    if has_451 {
+        out.push("451".to_string());
+    }
+    if has_429 {
+        out.push("429".to_string());
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HealthExcludeMask {
+    pub exclude_400: bool,
+    pub exclude_451: bool,
+    pub exclude_429: bool,
+}
+
+impl Default for HealthExcludeMask {
+    fn default() -> Self {
+        Self {
+            exclude_400: true,
+            exclude_451: true,
+            exclude_429: false,
+        }
+    }
+}
+
+impl HealthExcludeMask {
+    pub fn from_codes(codes: &[String]) -> Self {
+        let mut mask = Self {
+            exclude_400: false,
+            exclude_451: false,
+            exclude_429: false,
+        };
+        for raw in codes {
+            match raw.trim().to_ascii_lowercase().as_str() {
+                "400" | "4xx" | "client" => mask.exclude_400 = true,
+                "451" | "safety" => mask.exclude_451 = true,
+                "429" | "ratelimit" | "rate_limit" => mask.exclude_429 = true,
+                _ => {}
+            }
+        }
+        mask
+    }
+
+    pub fn count_errors(&self, s400: u64, s451: u64, s429: u64, s5xx: u64) -> u64 {
+        let mut errs = s5xx;
+        if !self.exclude_400 {
+            errs = errs.saturating_add(s400);
+        }
+        if !self.exclude_451 {
+            errs = errs.saturating_add(s451);
+        }
+        if !self.exclude_429 {
+            errs = errs.saturating_add(s429);
+        }
+        errs
+    }
+
+    pub fn valid_total(&self, ok2xx: u64, s400: u64, s451: u64, s429: u64, s5xx: u64) -> u64 {
+        ok2xx.saturating_add(self.count_errors(s400, s451, s429, s5xx))
+    }
+
+    pub fn is_excluded_status(&self, status: u16) -> bool {
+        if status == 451 {
+            self.exclude_451
+        } else if status == 429 {
+            self.exclude_429
+        } else if (400..500).contains(&status) {
+            self.exclude_400
+        } else {
+            false
+        }
+    }
+
+    pub fn label_codes(&self) -> String {
+        let mut parts = Vec::with_capacity(3);
+        if self.exclude_400 {
+            parts.push("400");
+        }
+        if self.exclude_451 {
+            parts.push("451");
+        }
+        if self.exclude_429 {
+            parts.push("429");
+        }
+        parts.join("/")
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeControls {
@@ -556,6 +788,8 @@ pub struct RuntimeControls {
     pub alerts_muted_until_ms: i64,
     #[serde(default)]
     pub alert_policy: AlertPolicy,
+    #[serde(default = "default_health_exclude_codes")]
+    pub health_exclude_codes: Vec<String>,
     #[serde(default)]
     pub trusted_cdn_domains: Vec<String>,
 }
@@ -584,6 +818,7 @@ impl Default for RuntimeControls {
             alerts_enabled: false,
             alerts_muted_until_ms: 0,
             alert_policy: AlertPolicy::default(),
+            health_exclude_codes: default_health_exclude_codes(),
             trusted_cdn_domains: Vec::new(),
         }
     }
@@ -1897,6 +2132,7 @@ impl AppConfig {
             alerts_enabled: env_bool(&["ALERTS_ENABLED"], true),
             alerts_muted_until_ms: 0,
             alert_policy: AlertPolicy::default(),
+            health_exclude_codes: default_health_exclude_codes(),
             trusted_cdn_domains: env_str(&["TRUSTED_CDN_DOMAINS"], "")
                 .split(',')
                 .filter_map(normalize_trusted_cdn_domain)
@@ -3404,6 +3640,13 @@ pub fn apply_controls_patch(ctrl: &mut RuntimeControls, patch: &serde_json::Valu
             ctrl.size_detect_enabled = true;
         }
     }
+    if let Some(arr) = patch.get("healthExcludeCodes").and_then(|v| v.as_array()) {
+        let raw: Vec<String> = arr
+            .iter()
+            .filter_map(|v| v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string())))
+            .collect();
+        ctrl.health_exclude_codes = normalize_health_exclude_codes(&raw);
+    }
     if let Some(v) = patch.get("alertsEnabled").and_then(|v| v.as_bool()) {
         ctrl.alerts_enabled = v;
         if v {
@@ -3655,6 +3898,12 @@ pub fn build_default_routes(
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: default_circuit_breaker_threshold(),
+            circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
+            circuit_breaker_status: Vec::new(),
+            model_resilience: Vec::new(),
             metric_route_id: "openai_main".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -3693,6 +3942,12 @@ pub fn build_default_routes(
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: default_circuit_breaker_threshold(),
+            circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
+            circuit_breaker_status: Vec::new(),
+            model_resilience: Vec::new(),
             metric_route_id: "gemini_main".into(),
             family: "banana".into(),
             in_draw_group: false,

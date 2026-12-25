@@ -108,6 +108,15 @@ kind = "gemini_dual"
 rule = "gemini-dual"
 primary_origin = "https://generativelanguage.googleapis.com"
 enable_fallback = true
+# 可选：主上游并发溢出转备与按模型三态熔断器
+# primary_max_inflight = 40          # 0 = 不限；主上游达到并发上限后超出请求平滑溢出至备用链
+# circuit_breaker_enabled = true     # 按 (路由, 模型) 隔离熔断，主上游连续失败达阈值后直跳过主上游
+# circuit_breaker_threshold = 5      # 连续失败次数阈值（1-50）
+# circuit_breaker_cooldown_sec = 1800 # 熔断冷却时长，到期自动放行单请求探活恢复（15-86400s）
+# circuit_breaker_status = []        # 留空默认沿用所绑定协议规则的故障转移状态码与关键词判定
+# model_resilience = [               # 选填：按模型通配符独立覆写并发与熔断参数（留空字段自动沿用上方路由默认）
+#   { model = "*lite*", primary_max_inflight = 10, circuit_breaker_threshold = 3, circuit_breaker_cooldown_sec = 600 },
+# ]
 size_intercept_enabled = true
 dual_protocol = true
 folder = "gem"

@@ -2213,6 +2213,8 @@ pub(super) fn build_native_site_state_from_acc(
             entry.1.ok += rc.ok2xx;
             entry.1.s400 += rc.s400;
             entry.1.s451 += rc.s451;
+            entry.1.s429 += rc.s429;
+            entry.1.s5xx += rc.s5xx;
             entry.1.err += rc.s429 + rc.s5xx;
             entry.1.lat_sum_ms += rc.ok_dur_sum_ms;
             entry.1.lat_cnt += rc.ok_dur_count;
@@ -2246,7 +2248,7 @@ pub(super) fn build_native_site_state_from_acc(
     let h1_start = cur_min - 59;
     let hourly_start_min = cur_min.div_euclid(60) * 60 - 23 * 60;
     let mut grp_win_acc: HashMap<String, [RawCounter; 4]> = HashMap::new();
-    let mut grp_hourly_acc: HashMap<String, [(u64, u64); 24]> = HashMap::new();
+    let mut grp_hourly_acc: HashMap<String, [(u64, u64, u64, u64, u64); 24]> = HashMap::new();
     for (&m_id, gmap) in acc.group_minutes.iter().chain(acc.task_group_minutes.iter()) {
         if m_id > cur_min {
             continue;
@@ -2281,15 +2283,18 @@ pub(super) fn build_native_site_state_from_acc(
                 wins[3].merge(rc);
             }
             if let Some(hi) = h_idx {
-                let hb = grp_hourly_acc.entry(g_name.clone()).or_insert([(0u64, 0u64); 24]);
+                let hb = grp_hourly_acc.entry(g_name.clone()).or_insert([(0, 0, 0, 0, 0); 24]);
                 hb[hi].0 += rc.ok2xx;
-                hb[hi].1 += rc.s429 + rc.s5xx;
+                hb[hi].1 += rc.s400;
+                hb[hi].2 += rc.s451;
+                hb[hi].3 += rc.s429;
+                hb[hi].4 += rc.s5xx;
             }
         }
     }
 
     let mut mod_win_acc: HashMap<String, HashMap<String, [RawCounter; 4]>> = HashMap::new();
-    let mut mod_hourly_acc: HashMap<String, HashMap<String, [(u64, u64); 24]>> = HashMap::new();
+    let mut mod_hourly_acc: HashMap<String, HashMap<String, [(u64, u64, u64, u64, u64); 24]>> = HashMap::new();
     for (&m_id, gmap) in acc.model_minutes.iter().chain(acc.task_model_minutes.iter()) {
         if m_id > cur_min {
             continue;
@@ -2327,16 +2332,23 @@ pub(super) fn build_native_site_state_from_acc(
                     wins[3].merge(rc);
                 }
                 if let Some(hi) = h_idx {
-                    let hb = g_mh.entry(m_name.clone()).or_insert([(0u64, 0u64); 24]);
+                    let hb = g_mh.entry(m_name.clone()).or_insert([(0, 0, 0, 0, 0); 24]);
                     hb[hi].0 += rc.ok2xx;
-                    hb[hi].1 += rc.s429 + rc.s5xx;
+                    hb[hi].1 += rc.s400;
+                    hb[hi].2 += rc.s451;
+                    hb[hi].3 += rc.s429;
+                    hb[hi].4 += rc.s5xx;
                 }
             }
         }
     }
 
-    let hourly_to_json = |arr: &[(u64, u64); 24]| -> Value {
-        Value::Array(arr.iter().map(|(ok, err)| json!([ok, err])).collect())
+    let hourly_to_json = |arr: &[(u64, u64, u64, u64, u64); 24]| -> Value {
+        Value::Array(
+            arr.iter()
+                .map(|(ok, s400, s451, s429, s5xx)| json!([ok, s429 + s5xx, s400, s451, s429, s5xx]))
+                .collect(),
+        )
     };
     let win_keys = ["5m", "1h", "24h", "today"];
     let _ = win_defs;
@@ -2376,7 +2388,7 @@ pub(super) fn build_native_site_state_from_acc(
             let m_hb = g_mh_opt
                 .and_then(|mm| mm.get(&m_name))
                 .copied()
-                .unwrap_or([(0u64, 0u64); 24]);
+                .unwrap_or([(0u64, 0u64, 0u64, 0u64, 0u64); 24]);
             models_arr.push(json!({
                 "model": m_name,
                 "active": 0,
@@ -2385,7 +2397,10 @@ pub(super) fn build_native_site_state_from_acc(
             }));
         }
 
-        let g_hb = grp_hourly_acc.get(g_name).copied().unwrap_or([(0u64, 0u64); 24]);
+        let g_hb = grp_hourly_acc
+            .get(g_name)
+            .copied()
+            .unwrap_or([(0u64, 0u64, 0u64, 0u64, 0u64); 24]);
         let live_task_act = *acc.live_task_active_by_group.get(g_name).unwrap_or(&0);
         groups_json.push(json!({
             "group": g_name,

@@ -13,7 +13,7 @@ import SiteEditorModal from "./components/SiteEditorModal.vue";
 import PoolEditorModal from "./components/PoolEditorModal.vue";
 import PoolSpecModal from "./components/PoolSpecModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
-import { store, IS_GUEST_PAGE, getActiveSeriesSlice, refreshStats, switchSite, openSettingsForSiteToken, dismissToast } from "./state/store";
+import { store, toast, IS_GUEST_PAGE, getActiveSeriesSlice, refreshStats, switchSite, openSettingsForSiteToken, dismissToast } from "./state/store";
 import { t } from "./i18n";
 
 const zoomOptions = computed(() => {
@@ -88,35 +88,33 @@ const disconnectedNotice = computed(() => {
   };
 });
 
+let escArmedKey = "";
+let escArmTimer = null;
+
+function tryCloseModalByEsc(key) {
+  if (store.modalDirty[key]) {
+    if (escArmedKey !== key) {
+      escArmedKey = key;
+      toast(t("common.escDirtyHint"), "warn");
+      if (escArmTimer) clearTimeout(escArmTimer);
+      escArmTimer = setTimeout(() => { escArmedKey = ""; }, 2600);
+      return;
+    }
+    escArmedKey = "";
+    if (escArmTimer) clearTimeout(escArmTimer);
+  }
+  store.modals[key] = false;
+}
+
 function onKeydown(e) {
-  if (e.key === "Escape") {
-    if (store.modals.updater) {
-      store.modals.updater = false;
-      return;
-    }
-    if (store.modals.ruleEditor) {
-      store.modals.ruleEditor = false;
-      return;
-    }
-    if (store.modals.channelEditor) {
-      store.modals.channelEditor = false;
-      return;
-    }
-    if (store.modals.siteEditor) {
-      store.modals.siteEditor = false;
-      return;
-    }
-    if (store.modals.poolSpec) {
-      store.modals.poolSpec = false;
-      return;
-    }
-    if (store.modals.poolEditor) {
-      store.modals.poolEditor = false;
-      return;
-    }
-    if (store.modals.settings) {
-      store.modals.settings = false;
-      return;
+  if (e.key === "Escape" && !e.defaultPrevented) {
+    // Follow exact visual z-index stack: modal-top-3 -> modal-top-2 -> modal-top -> base
+    const order = ["poolSpec", "ruleEditor", "poolEditor", "channelEditor", "siteEditor", "updater", "settings"];
+    for (const key of order) {
+      if (store.modals[key]) {
+        tryCloseModalByEsc(key);
+        return;
+      }
     }
   }
 }

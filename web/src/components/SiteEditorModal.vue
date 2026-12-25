@@ -12,6 +12,17 @@ const siteOrigin = ref("");
 const siteToken = ref("");
 const hasExistingToken = ref(false);
 const saving = ref(false);
+const siteBaseline = ref("");
+
+function snapshotSiteForm() {
+  return JSON.stringify({
+    siteProvider: siteProvider.value,
+    siteName: siteName.value,
+    siteUid: siteUid.value,
+    siteOrigin: siteOrigin.value,
+    siteToken: siteToken.value,
+  });
+}
 
 const providerOptions = [
   { value: "new-api", label: "New-API" },
@@ -39,7 +50,26 @@ watch(() => [store.modals.siteEditor, store.settings.editingSite], ([isOpen, s])
     siteToken.value = "";
     hasExistingToken.value = false;
   }
+  siteBaseline.value = snapshotSiteForm();
 }, { immediate: true });
+
+const isDirty = computed(() => Boolean(siteBaseline.value) && snapshotSiteForm() !== siteBaseline.value);
+
+watch(
+  () => [store.modals.siteEditor, isDirty.value],
+  ([open, dirty]) => {
+    store.modalDirty.siteEditor = Boolean(open && dirty);
+  },
+  { immediate: true }
+);
+
+function onSiteBackdropClick() {
+  if (isDirty.value) {
+    toast(t("common.unsavedBackdropHint"), "warn");
+    return;
+  }
+  store.modals.siteEditor = false;
+}
 
 async function submit() {
   const name = siteName.value.trim();
@@ -68,10 +98,15 @@ async function submit() {
 </script>
 
 <template>
-  <div class="ka-backdrop modal-top" :class="{ open: store.modals.siteEditor }" @click.self="store.modals.siteEditor = false">
+  <div class="ka-backdrop modal-top" :class="{ open: store.modals.siteEditor }" @click.self="onSiteBackdropClick">
     <section class="ka-modal" role="dialog" aria-modal="true" :aria-label="t('siteModal.ariaLabel')">
       <header class="ka-modal-head">
-        <strong style="font-size:15px;letter-spacing:-0.015em">{{ editId ? t("siteModal.titleEdit") : t("siteModal.titleAdd") }}</strong>
+        <div class="ka-modal-head-left">
+          <strong class="ka-modal-title">{{ editId ? t("siteModal.titleEdit") : t("siteModal.titleAdd") }}</strong>
+          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
+          </span>
+        </div>
         <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="store.modals.siteEditor = false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
@@ -81,34 +116,40 @@ async function submit() {
           <label>{{ t("siteModal.providerLabel") }}</label>
           <SegmentedTabs v-model="siteProvider" :options="providerOptions" size="sm" block />
         </div>
-        <div v-if="isSub2Api" style="font-size:12px;color:var(--st-text-3);line-height:1.5">
-          {{ t("siteModal.sub2IntroPrefix") }} <code class="mono">usage.read</code>, <code class="mono">groups.read</code>, <code class="mono">ops.read</code> &amp; <code class="mono">ops.errors.read</code>{{ t("siteModal.sub2IntroSuffix") }}
+        <div class="cfg-endpoint-banner">
+          <template v-if="isSub2Api">
+            {{ t("siteModal.sub2IntroPrefix") }} <code class="mono">usage.read</code>, <code class="mono">groups.read</code>, <code class="mono">ops.read</code> &amp; <code class="mono">ops.errors.read</code>{{ t("siteModal.sub2IntroSuffix") }}
+          </template>
+          <template v-else>
+            {{ t("siteModal.introPrefix") }} <code class="mono">log:read</code> &amp; <code class="mono">group:read</code>{{ t("siteModal.introSuffix") }}
+          </template>
         </div>
-        <div v-else style="font-size:12px;color:var(--st-text-3);line-height:1.5">
-          {{ t("siteModal.introPrefix") }} <code class="mono">log:read</code> &amp; <code class="mono">group:read</code>{{ t("siteModal.introSuffix") }}
-        </div>
-        <div class="ka-form-grid">
-          <div class="ka-field" :class="{ full: isSub2Api }">
-            <label>{{ t("siteModal.nameLabel") }}</label>
-            <input v-model="siteName" class="ka-input" type="text" :placeholder="t('siteModal.namePh')" />
-          </div>
-          <div v-if="!isSub2Api" class="ka-field">
-            <label>{{ t("siteModal.uidLabel") }}</label>
-            <input v-model="siteUid" class="ka-input mono" type="text" placeholder="1" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ t("siteModal.originLabel") }}</label>
-            <input v-model="siteOrigin" class="ka-input mono" type="text" :placeholder="isSub2Api ? t('siteModal.sub2OriginPh') : t('siteModal.originPh')" />
-          </div>
-          <div class="ka-field full">
-            <label>{{ isSub2Api ? t("siteModal.sub2TokenLabel") : t("siteModal.tokenLabel") }}</label>
-            <input
-              v-model="siteToken"
-              class="ka-input mono"
-              type="password"
-              autocomplete="new-password"
-              :placeholder="hasExistingToken ? t('settings.feishuWebhookConfigured') : (isSub2Api ? t('siteModal.sub2TokenPh') : t('siteModal.tokenPh'))"
-            />
+        <div class="ka-switch-group">
+          <div class="cfg-card-body">
+            <div class="ka-form-grid">
+              <div class="ka-field" :class="{ full: isSub2Api }">
+                <label>{{ t("siteModal.nameLabel") }}</label>
+                <input v-model="siteName" class="ka-input" type="text" :placeholder="t('siteModal.namePh')" />
+              </div>
+              <div v-if="!isSub2Api" class="ka-field">
+                <label>{{ t("siteModal.uidLabel") }}</label>
+                <input v-model="siteUid" class="ka-input mono" type="text" placeholder="1" />
+              </div>
+              <div class="ka-field full">
+                <label>{{ t("siteModal.originLabel") }}</label>
+                <input v-model="siteOrigin" class="ka-input mono" type="text" :placeholder="isSub2Api ? t('siteModal.sub2OriginPh') : t('siteModal.originPh')" />
+              </div>
+              <div class="ka-field full">
+                <label>{{ isSub2Api ? t("siteModal.sub2TokenLabel") : t("siteModal.tokenLabel") }}</label>
+                <input
+                  v-model="siteToken"
+                  class="ka-input mono"
+                  type="password"
+                  autocomplete="new-password"
+                  :placeholder="hasExistingToken ? t('settings.feishuWebhookConfigured') : (isSub2Api ? t('siteModal.sub2TokenPh') : t('siteModal.tokenPh'))"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </div>

@@ -208,12 +208,12 @@ async fn main() -> Result<()> {
     let in_flight_bg = gw_state.tasks.active_background_jobs();
     if in_flight_bg > 0 {
         info!(
-            "[{}] Draining {} in-flight background async task(s) before exit (timeout 280s)...",
+            "[{}] Draining {} in-flight background async task(s) before exit (timeout 600s)...",
             SERVICE_NAME, in_flight_bg
         );
         let remaining = gw_state
             .tasks
-            .wait_for_drain(std::time::Duration::from_secs(280))
+            .wait_for_drain(std::time::Duration::from_secs(600))
             .await;
         if remaining == 0 {
             info!("[{}] All background async tasks drained cleanly.", SERVICE_NAME);

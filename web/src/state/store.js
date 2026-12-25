@@ -107,6 +107,13 @@ export const store = reactive({
     poolEditor: false,
     poolSpec: false,
   },
+  modalDirty: {
+    settings: false,
+    channelEditor: false,
+    ruleEditor: false,
+    siteEditor: false,
+    poolEditor: false,
+  },
   updater: {
     loading: false,
     info: null,
@@ -679,6 +686,29 @@ export async function toggleRouteSwitch(prefix, patch, okMsg) {
     toast(t("common.saveFailed", { err: err.message }), "danger");
     loadSettingsCenter(true);
     refreshStats(false, false);
+    return false;
+  }
+}
+
+export async function resetCircuitBreaker(prefix = "", model = "") {
+  if (store.isGuest) return false;
+  try {
+    const body = {};
+    if (prefix) body.prefix = String(prefix).trim();
+    if (model) body.model = String(model).trim();
+    const r = await fetch(buildUrl("/ops/circuit-breaker/reset"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
+    const cleared = Number(d.cleared || 0);
+    toast(t("routes.cbResetToast", { n: cleared }));
+    refreshStats(false, false);
+    return true;
+  } catch (err) {
+    toast(t("common.saveFailed", { err: err.message }), "danger");
     return false;
   }
 }

@@ -1,5 +1,6 @@
 <script setup>
-import { ref, computed, onMounted, onBeforeUnmount } from "vue";
+import { ref, computed, watch, nextTick, onMounted, onBeforeUnmount } from "vue";
+import { t } from "../i18n";
 
 const props = defineProps({
   modelValue: { type: [String, Number, Array], default: "" },
@@ -9,6 +10,7 @@ const props = defineProps({
   mono: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
   minWidth: { type: Number, default: 160 },
+  searchable: { type: Boolean, default: undefined },
 });
 
 const emit = defineEmits(["update:modelValue"]);
@@ -17,7 +19,25 @@ const instanceId = `sel_${Math.random().toString(36).slice(2, 9)}`;
 const open = ref(false);
 const triggerEl = ref(null);
 const popEl = ref(null);
+const searchInputEl = ref(null);
+const searchQuery = ref("");
+const openAnchorTop = ref(0);
 const popStyle = ref({});
+
+const showSearch = computed(() => {
+  if (typeof props.searchable === "boolean") return props.searchable;
+  return props.options.length >= 8;
+});
+
+const filteredOptions = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return props.options;
+  return props.options.filter((o) => {
+    const lbl = String(o.label || "").toLowerCase();
+    const val = String(o.value || "").toLowerCase();
+    return lbl.includes(q) || val.includes(q);
+  });
+});
 
 const selectedArray = computed(() => (Array.isArray(props.modelValue) ? props.modelValue : []));
 const selectedOptions = computed(() => {
@@ -75,15 +95,22 @@ function toggleOpen() {
   const w = Math.min(Math.max(rect.width, minW), maxW);
   let left = rect.left;
   if (left + w + 8 > window.innerWidth) left = window.innerWidth - w - 8;
-  const popH = Math.min(272, props.options.length * 34 + 12);
+  const popH = Math.min(312, props.options.length * 34 + (showSearch.value ? 48 : 14));
   const spaceBelow = window.innerHeight - rect.bottom - 12;
   const top = (spaceBelow < popH && rect.top > popH + 12) ? (rect.top - popH - 5) : (rect.bottom + 5);
+  openAnchorTop.value = rect.top;
+  searchQuery.value = "";
   popStyle.value = {
     width: Math.round(w) + "px",
     left: Math.max(8, Math.round(left)) + "px",
     top: Math.round(top) + "px",
   };
   open.value = true;
+  if (showSearch.value) {
+    nextTick(() => {
+      searchInputEl.value?.focus();
+    });
+  }
 }
 
 function choose(val) {
@@ -113,6 +140,8 @@ function onOtherSelectOpen(e) {
 
 function onKeydown(e) {
   if (open.value && e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
     open.value = false;
   }
 }
@@ -120,13 +149,18 @@ function onKeydown(e) {
 function closeOnScroll(e) {
   if (!open.value) return;
   if (e && e.target && popEl.value && popEl.value.contains(e.target)) return;
+  const el = triggerEl.value;
+  if (e?.type === "scroll" && el) {
+    const curTop = el.getBoundingClientRect().top;
+    if (Math.abs(curTop - openAnchorTop.value) < 28) return;
+  }
   open.value = false;
 }
 
 onMounted(() => {
   document.addEventListener("click", onGlobalClick);
   window.addEventListener("aigate-select-open", onOtherSelectOpen);
-  window.addEventListener("keydown", onKeydown);
+  document.addEventListener("keydown", onKeydown, true);
   window.addEventListener("resize", closeOnScroll);
   document.addEventListener("scroll", closeOnScroll, true);
 });
@@ -134,7 +168,7 @@ onMounted(() => {
 onBeforeUnmount(() => {
   document.removeEventListener("click", onGlobalClick);
   window.removeEventListener("aigate-select-open", onOtherSelectOpen);
-  window.removeEventListener("keydown", onKeydown);
+  document.removeEventListener("keydown", onKeydown, true);
   window.removeEventListener("resize", closeOnScroll);
   document.removeEventListener("scroll", closeOnScroll, true);
 });
@@ -170,30 +204,43 @@ onBeforeUnmount(() => {
     </button>
     <Teleport to="body">
       <div v-if="open" ref="popEl" class="ka-sel-popover" :class="{ mono }" :style="popStyle" @click.stop>
-        <button
-          v-for="opt in options"
-          :key="opt.value"
-          type="button"
-          class="ka-sel-opt"
-          :class="{ 'is-selected': isSelected(opt.value) }"
-          @click="choose(opt.value)"
-        >
-          <span class="ka-sel-opt-label">
-            <span v-if="opt.dot" class="ka-sel-dot" :style="{ background: opt.dot }"></span>
-            <span class="ka-sel-opt-text">{{ opt.label }}</span>
-          </span>
-          <span class="ka-sel-right">
-            <span v-if="Array.isArray(opt.badges) && opt.badges.length" class="ka-sel-badges">
-              <span
-                v-for="(b, idx) in opt.badges"
-                :key="idx"
-                class="ka-sel-pill"
-                :class="b.tone || 'muted'"
-              >{{ b.text }}</span>
+        <div v-if="showSearch" class="ka-sel-search-wrap">
+          <input
+            ref="searchInputEl"
+            v-model="searchQuery"
+            type="text"
+            class="ka-sel-search"
+            :placeholder="t('common.searchPh')"
+            @click.stop
+          />
+        </div>
+        <div class="ka-sel-list">
+          <div v-if="!filteredOptions.length" class="ka-sel-empty">{{ t("common.noMatch") }}</div>
+          <button
+            v-for="opt in filteredOptions"
+            :key="opt.value"
+            type="button"
+            class="ka-sel-opt"
+            :class="{ 'is-selected': isSelected(opt.value) }"
+            @click="choose(opt.value)"
+          >
+            <span class="ka-sel-opt-label">
+              <span v-if="opt.dot" class="ka-sel-dot" :style="{ background: opt.dot }"></span>
+              <span class="ka-sel-opt-text">{{ opt.label }}</span>
             </span>
-            <svg v-if="isSelected(opt.value)" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
-          </span>
-        </button>
+            <span class="ka-sel-right">
+              <span v-if="Array.isArray(opt.badges) && opt.badges.length" class="ka-sel-badges">
+                <span
+                  v-for="(b, idx) in opt.badges"
+                  :key="idx"
+                  class="ka-sel-pill"
+                  :class="b.tone || 'muted'"
+                >{{ b.text }}</span>
+              </span>
+              <svg v-if="isSelected(opt.value)" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            </span>
+          </button>
+        </div>
       </div>
     </Teleport>
   </div>

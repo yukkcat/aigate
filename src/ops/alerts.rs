@@ -333,6 +333,15 @@ impl OpsState {
                         if !top_errs.is_empty() {
                             sections.push(("近 5 分钟主要上游报错原因（Top 3）", top_errs));
                         }
+                        let excl_codes = crate::config::HealthExcludeMask::from_codes(
+                            &self.cfg.controls.read().health_exclude_codes,
+                        )
+                        .label_codes();
+                        let excl_note = if excl_codes.is_empty() {
+                            "全量状态码计入失败".to_string()
+                        } else {
+                            format!("{} 不计入失败", excl_codes)
+                        };
                         let card = self.feishu.build_digest_card(
                             tpl,
                             &format!("分组告警 | {} / {}", site_label, label),
@@ -341,9 +350,10 @@ impl OpsState {
                             &kpis,
                             &sections,
                             &format!(
-                                "告警时间：{} CST | 同分组 {} 分钟内免重复推送（400/451 不计入失败）",
+                                "告警时间：{} CST | 同分组 {} 分钟内免重复推送（{}）",
                                 format_cst_time(now_ms),
-                                policy.group_cooldown_min
+                                policy.group_cooldown_min,
+                                excl_note
                             ),
                             &self.dashboard_url(),
                         );

@@ -8,8 +8,9 @@ import { t } from "../i18n";
 
 const isEdit = ref(false);
 const editIdx = ref(-1);
-const showAdvanced = ref(false);
+const activeTab = ref("basic"); // "basic" | "resilience" | "advanced"
 const saving = ref(false);
+const formBaseline = ref("");
 
 const INVALID_KEY_RE = /[^\x21-\x7e]/;
 function hasInvalidKeyChars(raw) {
@@ -37,6 +38,12 @@ const form = ref({
   size_intercept_enabled: false,
   fallback_retries: 0,
   timeout_sec: 0,
+  primary_max_inflight: 0,
+  circuit_breaker_enabled: false,
+  circuit_breaker_threshold: 5,
+  circuit_breaker_cooldown_sec: 1800,
+  circuit_breaker_status_str: "",
+  model_resilience: [],
   fallback_group: "",
   folder: "img",
   oss_origin: "",
@@ -44,10 +51,43 @@ const form = ref({
   model_map_str: "",
 });
 
-const stepModeOptions = computed(() => [
-  { value: "pools", label: t("channelModal.stepModePools") },
-  { value: "origin", label: t("channelModal.stepModeOrigin") },
+const primaryModeOptions = computed(() => [
+  { value: "pools", label: t("channelModal.modeBindPool") },
+  { value: "origin", label: t("channelModal.modeCustomPassthrough") },
 ]);
+
+const stepModeOptions = computed(() => [
+  { value: "pools", label: t("channelModal.modeBindPool") },
+  { value: "origin", label: t("channelModal.modeCustomKey") },
+]);
+
+const mrCbModeOptions = computed(() => [
+  { value: "inherit", label: t("channelModal.mrCbInherit") },
+  { value: "on", label: t("channelModal.mrCbOn") },
+  { value: "off", label: t("channelModal.mrCbOff") },
+]);
+
+function makeModelResilienceRow(r = {}) {
+  const cbMode = r.circuit_breaker_enabled === true
+    ? "on"
+    : (r.circuit_breaker_enabled === false ? "off" : "inherit");
+  return {
+    _k: "mr_" + Math.random().toString(36).slice(2, 9),
+    model: String(r.model || ""),
+    max_inflight: r.primary_max_inflight !== undefined && r.primary_max_inflight !== null ? String(r.primary_max_inflight) : "",
+    threshold: r.circuit_breaker_threshold !== undefined && r.circuit_breaker_threshold !== null ? String(r.circuit_breaker_threshold) : "",
+    cooldown_sec: r.circuit_breaker_cooldown_sec !== undefined && r.circuit_breaker_cooldown_sec !== null ? String(r.circuit_breaker_cooldown_sec) : "",
+    cb_mode: cbMode,
+  };
+}
+
+function addModelResilienceRow() {
+  form.value.model_resilience.push(makeModelResilienceRow());
+}
+
+function removeModelResilienceRow(idx) {
+  form.value.model_resilience.splice(idx, 1);
+}
 
 const routeTimeoutPresets = computed(() => [
   { val: 0, label: t("settings.hopTimeoutFollowGlobal") },
@@ -512,6 +552,10 @@ watch(
       const pOrigin = String(ch.primary_origin || "").trim();
       const primaryMode = pPools.length > 0 ? "pools" : "origin";
       const tSec = Number.isFinite(Number(ch.timeout_sec)) && Number(ch.timeout_sec) >= 30 ? Math.floor(Number(ch.timeout_sec)) : 0;
+      const pMaxInf = Number.isFinite(Number(ch.primary_max_inflight)) && Number(ch.primary_max_inflight) > 0 ? Math.min(2000, Math.floor(Number(ch.primary_max_inflight))) : 0;
+      const cbThresh = Number.isFinite(Number(ch.circuit_breaker_threshold)) && Number(ch.circuit_breaker_threshold) >= 1 ? Math.min(50, Math.floor(Number(ch.circuit_breaker_threshold))) : 5;
+      const cbCool = Number.isFinite(Number(ch.circuit_breaker_cooldown_sec)) && Number(ch.circuit_breaker_cooldown_sec) >= 15 ? Math.min(86400, Math.floor(Number(ch.circuit_breaker_cooldown_sec))) : 1800;
+      const cbStatusStr = Array.isArray(ch.circuit_breaker_status) ? ch.circuit_breaker_status.join(", ") : "";
       const rawChain = Array.isArray(ch.fallback_chain) && ch.fallback_chain.length > 0
         ? ch.fallback_chain.map((st) => makeChainStepUi(st))
         : hydrateLegacyChain(ch);
@@ -532,17 +576,21 @@ watch(
         size_intercept_enabled: Boolean(ch.size_intercept_enabled),
         fallback_retries: Number.isInteger(ch.fallback_retries) && ch.fallback_retries >= 1 ? ch.fallback_retries : 0,
         timeout_sec: tSec,
+        primary_max_inflight: pMaxInf,
+        circuit_breaker_enabled: Boolean(ch.circuit_breaker_enabled),
+        circuit_breaker_threshold: cbThresh,
+        circuit_breaker_cooldown_sec: cbCool,
+        circuit_breaker_status_str: cbStatusStr,
+        model_resilience: Array.isArray(ch.model_resilience) ? ch.model_resilience.map((mr) => makeModelResilienceRow(mr)) : [],
         fallback_group: ch.fallback_group || "",
         folder: ch.folder || defaultFolderForProtoMode(pMode),
         oss_origin: ch.oss_origin || "",
         direct_fallback_models_str: dfm,
         model_map_str: mms,
       };
-      showAdvanced.value = Boolean(ch.fallback_group || ch.oss_origin || dfm || mms || tSec > 0);
     } else {
       isEdit.value = false;
       editIdx.value = -1;
-      showAdvanced.value = false;
       form.value = {
         id: "ch_" + Date.now().toString(36),
         label: "",
@@ -560,6 +608,12 @@ watch(
         size_intercept_enabled: false,
         fallback_retries: 0,
         timeout_sec: 0,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status_str: "",
+        model_resilience: [],
         fallback_group: "",
         folder: "oai",
         oss_origin: "",
@@ -567,9 +621,46 @@ watch(
         model_map_str: "",
       };
     }
+    activeTab.value = "basic";
+    formBaseline.value = JSON.stringify(form.value);
   },
   { immediate: true }
 );
+
+const isDirty = computed(() => Boolean(formBaseline.value) && JSON.stringify(form.value) !== formBaseline.value);
+
+watch(
+  () => [store.modals.channelEditor, isDirty.value],
+  ([open, dirty]) => {
+    store.modalDirty.channelEditor = Boolean(open && dirty);
+  },
+  { immediate: true }
+);
+
+const editorTabOptions = computed(() => {
+  const activeChainCnt = (form.value.fallback_chain || []).filter((s) => s && s.enabled !== false).length;
+  const resCnt = (form.value.model_resilience || []).filter((r) => String(r?.model || "").trim()).length;
+  const advCnt = [
+    Number(form.value.timeout_sec || 0) > 0,
+    Boolean(form.value.model_map_str?.trim()),
+    Boolean(form.value.fallback_group?.trim()),
+    Boolean(form.value.oss_origin?.trim()),
+    Boolean(form.value.direct_fallback_models_str?.trim()),
+  ].filter(Boolean).length;
+  return [
+    { value: "basic", label: t("channelModal.tabRouting"), count: activeChainCnt ? `+${activeChainCnt}` : "" },
+    { value: "resilience", label: t("channelModal.tabResilience"), count: resCnt || (form.value.circuit_breaker_enabled ? "CB" : "") },
+    { value: "advanced", label: t("channelModal.tabAdvanced"), count: advCnt || "" },
+  ];
+});
+
+function onBackdropClick() {
+  if (isDirty.value) {
+    toast(t("common.unsavedBackdropHint"), "warn");
+    return;
+  }
+  store.modals.channelEditor = false;
+}
 
 async function submit() {
   const label = form.value.label.trim();
@@ -579,30 +670,36 @@ async function submit() {
   const primaryOrigin = isPrimaryPools ? "" : form.value.primary_origin.trim();
 
   if (!label) {
+    activeTab.value = "basic";
     toast(t("channelModal.errLabelRequired"), "warn");
     return;
   }
   if (!prefix) {
+    activeTab.value = "basic";
     toast(t("channelModal.errPrefixRequired"), "warn");
     return;
   }
   if (!prefix.startsWith("/")) prefix = "/" + prefix;
   prefix = prefix.replace(/\/+$/, "");
   if (prefix.length < 2) {
+    activeTab.value = "basic";
     toast(t("channelModal.errPrefixRoot"), "warn");
     return;
   }
   if (isPrimaryPools && primaryPools.length === 0) {
+    activeTab.value = "basic";
     toast(t("channelModal.errPrimaryPoolsRequired"), "warn");
     return;
   }
   if (!isPrimaryPools && !primaryOrigin) {
+    activeTab.value = "basic";
     toast(t("channelModal.errPrimaryRequired"), "warn");
     return;
   }
 
   for (const st of form.value.fallback_chain || []) {
     if (st.mode !== "pools" && hasInvalidKeyChars(st.api_key)) {
+      activeTab.value = "basic";
       toast(t("poolModal.errKeyInvalid"), "warn");
       return;
     }
@@ -664,6 +761,29 @@ async function submit() {
     })
     .filter((st) => st.pools.length > 0 || st.origin.length > 0);
 
+  const builtModelResilience = (form.value.model_resilience || [])
+    .map((mr) => {
+      const m = String(mr.model || "").trim();
+      if (!m) return null;
+      const out = { model: m };
+      const rawCap = String(mr.max_inflight ?? "").trim();
+      if (rawCap !== "" && Number.isFinite(Number(rawCap)) && Number(rawCap) >= 0) {
+        out.primary_max_inflight = Math.min(2000, Math.floor(Number(rawCap)));
+      }
+      if (mr.cb_mode === "on") out.circuit_breaker_enabled = true;
+      else if (mr.cb_mode === "off") out.circuit_breaker_enabled = false;
+      const rawTh = String(mr.threshold ?? "").trim();
+      if (rawTh !== "" && Number.isFinite(Number(rawTh)) && Number(rawTh) >= 1) {
+        out.circuit_breaker_threshold = Math.max(1, Math.min(50, Math.floor(Number(rawTh))));
+      }
+      const rawCd = String(mr.cooldown_sec ?? "").trim();
+      if (rawCd !== "" && Number.isFinite(Number(rawCd)) && Number(rawCd) >= 15) {
+        out.circuit_breaker_cooldown_sec = Math.max(15, Math.min(86400, Math.floor(Number(rawCd))));
+      }
+      return out;
+    })
+    .filter(Boolean);
+
   const resolvedKind = kindForProtoMode(form.value.protoMode);
   const nextChannel = Object.assign({}, baseObj, {
     id: form.value.id || prefix.slice(1).replace(/[/-]/g, "_"),
@@ -680,6 +800,12 @@ async function submit() {
     size_intercept_enabled: Boolean(form.value.protoMode === "gemini_dual" && form.value.size_intercept_enabled && builtChain.length > 0),
     fallback_retries: builtChain.length > 0 && form.value.fallback_retries >= 1 ? form.value.fallback_retries : null,
     timeout_sec: rawTimeout >= 30 ? Math.min(1800, rawTimeout) : null,
+    primary_max_inflight: builtChain.length > 0 ? Math.max(0, Math.min(2000, Math.floor(Number(form.value.primary_max_inflight) || 0))) : 0,
+    circuit_breaker_enabled: Boolean(builtChain.length > 0 && form.value.circuit_breaker_enabled),
+    circuit_breaker_threshold: Math.max(1, Math.min(50, Math.floor(Number(form.value.circuit_breaker_threshold) || 5))),
+    circuit_breaker_cooldown_sec: Math.max(15, Math.min(86400, Math.floor(Number(form.value.circuit_breaker_cooldown_sec) || 1800))),
+    circuit_breaker_status: parseStatusListStr(form.value.circuit_breaker_status_str),
+    model_resilience: builtChain.length > 0 ? builtModelResilience : [],
     dual_protocol: form.value.protoMode === "gemini_dual",
     fallback_group: form.value.fallback_group.trim(),
     folder: form.value.folder.trim() || "img",
@@ -739,343 +865,504 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
 </script>
 
 <template>
-  <div class="ka-backdrop modal-top" :class="{ open: store.modals.channelEditor }" @click.self="store.modals.channelEditor = false">
+  <div class="ka-backdrop modal-top" :class="{ open: store.modals.channelEditor }" @click.self="onBackdropClick">
     <section class="ka-modal editor-wide" role="dialog" aria-modal="true" :aria-label="t('channelModal.ariaLabel')">
       <header class="ka-modal-head">
-        <strong style="font-size:15px;letter-spacing:-0.015em">{{ isEdit ? t("channelModal.titleEdit") : t("channelModal.titleAdd") }}</strong>
+        <div class="ka-modal-head-left">
+          <strong class="ka-modal-title">{{ isEdit ? t("channelModal.titleEdit") : t("channelModal.titleAdd") }}</strong>
+          <span v-if="form.prefix" class="ka-badge mono" style="height:20px;padding:0 7px;font-size:10.5px">{{ form.prefix }}</span>
+          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
+          </span>
+        </div>
         <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="store.modals.channelEditor = false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>
       </header>
 
-      <div v-if="store.modals.channelEditor" class="ka-modal-body-scroll">
-        <div style="font-size:12px;color:var(--st-text-3);line-height:1.5">
-          {{ t("channelModal.introPrefix") }} <code class="mono">{{ gatewayOrigin }}{{ form.prefix || "/openai" }}</code> {{ t("channelModal.introMid") }} <code class="mono">http://127.0.0.1:18787{{ form.prefix || "/openai" }}</code> {{ t("channelModal.introSuffix") }}
-        </div>
-
-        <div class="ka-form-grid">
-          <div class="ka-field">
-            <label>{{ t("channelModal.nameLabel") }}</label>
-            <input v-model="form.label" class="ka-input" type="text" :placeholder="t('channelModal.namePh')" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.prefixLabel") }}</label>
-            <input v-model="form.prefix" class="ka-input mono" type="text" placeholder="/openai-main" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.protocolLabel") }}</label>
-            <CustomSelect :modelValue="form.protoMode" :options="protocolOptions" @update:modelValue="onProtocolChange" />
-          </div>
-          <div class="ka-field">
-            <div class="ka-field-head">
-              <label>{{ t("channelModal.ruleLabel") }}</label>
-              <div class="ka-field-acts">
-                <button v-if="selectedRuleObj" type="button" class="ka-btn xs" @click="editOrCloneSelectedRule">
-                  {{ selectedRuleObj.builtin ? t("common.clone") : t("common.edit") }}
-                </button>
-                <button type="button" class="ka-btn xs" @click="createNewRuleFromHere">{{ t("common.createNew") }}</button>
-              </div>
-            </div>
-            <CustomSelect v-model="form.rule" :options="filteredRuleOptions" mono />
-          </div>
-          <div class="ka-field full">
-            <div class="rule-desc-box">{{ selectedRuleDesc }}</div>
-          </div>
-
-          <!-- Primary Upstream: Select Upstream Channel(s) OR Temporary Manual URL -->
-          <div class="ka-field full">
-            <div class="ka-field-head" style="margin-bottom:4px">
-              <label>{{ t("channelModal.primaryUpstreamLabel") }}</label>
-              <SegmentedTabs v-model="form.primary_mode" :options="stepModeOptions" size="xs" />
-            </div>
-
-            <div v-if="form.primary_mode === 'pools'" style="display:flex;flex-direction:column;gap:6px">
-              <div v-if="!availablePools.length" style="font-size:11.5px;color:var(--st-text-3)">
-                {{ t("channelModal.noPoolsHint") }}
-              </div>
-              <template v-else>
-                <CustomSelect
-                  v-model="form.primary_pools"
-                  :options="poolSelectOptions"
-                  multiple
-                  :placeholder="t('channelModal.selectPrimaryPoolsPh')"
-                />
-                <div v-if="form.primary_pools && form.primary_pools.length" class="route-selected-chips">
-                  <span
-                    v-for="pid in form.primary_pools"
-                    :key="pid"
-                    class="route-sel-chip"
-                  >
-                    <span class="pol-dot" style="opacity:1"></span>
-                    <span>{{ resolvePoolById(pid).name }}</span>
-                    <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
-                    <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="togglePrimaryPool(pid)">×</button>
-                  </span>
-                </div>
-                <div v-if="primaryInheritance" class="inherit-pill">
-                  <span class="ka-badge" :class="primaryInheritance.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
-                    {{ primaryInheritance.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.passthroughKeyShort") }}
-                  </span>
-                  <span>
-                    {{ t("channelModal.inheritSummaryText", { name: primaryInheritance.label, count: primaryInheritance.mapCount }) }}
-                  </span>
-                </div>
-              </template>
-            </div>
-
-            <input
-              v-else
-              v-model="form.primary_origin"
-              class="ka-input mono"
-              type="text"
-              :placeholder="t('channelModal.primaryOriginPh')"
-            />
+      <template v-if="store.modals.channelEditor">
+        <div class="ka-modal-subbar">
+          <div class="ka-subbar-tabs">
+            <SegmentedTabs v-model="activeTab" :options="editorTabOptions" size="sm" />
           </div>
         </div>
 
-        <div class="ka-switch-group">
-          <label class="ka-switch-card" style="padding:10px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("channelModal.autoFailoverTitle") }}</strong>
-              <small>{{ t("channelModal.autoFailoverDesc") }}</small>
+        <div class="ka-modal-body-scroll">
+          <!-- TAB 1: ROUTE IDENTITY + PRIMARY & BACKUP TOPOLOGY TOGETHER -->
+          <div v-if="activeTab === 'basic'" class="cfg-pane">
+            <div class="cfg-endpoint-banner">
+              <span>{{ t("channelModal.introPrefix") }}</span>
+              <code class="mono">{{ gatewayOrigin }}{{ form.prefix || "/openai" }}</code>
+              <span>{{ t("channelModal.introMid") }}</span>
+              <code class="mono">http://127.0.0.1:18787{{ form.prefix || "/openai" }}</code>
+              <span>{{ t("channelModal.introSuffix") }}</span>
             </div>
-            <input v-model="form.enable_fallback" type="checkbox" class="ka-toggle" />
-          </label>
 
-          <label v-if="form.protoMode === 'gemini_dual'" class="ka-switch-card" style="padding:10px 12px">
-            <div class="ka-switch-info">
-              <strong>{{ t("channelModal.shrinkRedrawTitle") }}</strong>
-              <small>{{ t("channelModal.shrinkRedrawDesc") }}</small>
-            </div>
-            <input v-model="form.size_intercept_enabled" type="checkbox" class="ka-toggle" />
-          </label>
-
-          <div v-if="form.enable_fallback || form.size_intercept_enabled || form.fallback_chain.length" class="fb-models-drawer" style="gap:10px">
-            <div class="fb-chain-section">
-              <div class="fb-chain-topbar">
-                <div style="display:flex;flex-direction:column;gap:2px">
-                  <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("channelModal.chainTitle") }}</span>
-                  <span style="font-size:11px;color:var(--st-text-3)">{{ t("channelModal.chainSub") }}</span>
-                </div>
-                <button type="button" class="ka-btn xs primary" @click="addChainStep">{{ t("channelModal.addTierBtn") }}</button>
+            <div class="ka-form-grid">
+              <div class="ka-field">
+                <label>{{ t("channelModal.nameLabel") }}</label>
+                <input v-model="form.label" class="ka-input" type="text" :placeholder="t('channelModal.namePh')" />
               </div>
-
-              <div v-if="!form.fallback_chain.length" class="fb-chain-empty">
-                {{ t("channelModal.chainEmpty") }}
+              <div class="ka-field">
+                <label>{{ t("channelModal.prefixLabel") }}</label>
+                <input v-model="form.prefix" class="ka-input mono" type="text" placeholder="/openai-main" />
               </div>
-
-              <div v-else class="fb-chain-list">
-                <div
-                  v-for="(st, sIdx) in form.fallback_chain"
-                  :key="st._key"
-                  class="fb-chain-step"
-                  :class="{ 'is-off': !st.enabled }"
-                >
-                  <div class="fb-chain-head">
-                    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                      <span class="fb-chain-num mono">#{{ sIdx + 1 }}</span>
-                      <SegmentedTabs v-model="st.mode" :options="stepModeOptions" size="xs" />
-                    </div>
-                    <div class="fb-chain-acts">
-                      <button type="button" class="ka-btn xs" :disabled="sIdx === 0" :title="t('common.moveUp')" @click="moveChainStep(sIdx, -1)">↑</button>
-                      <button type="button" class="ka-btn xs" :disabled="sIdx === form.fallback_chain.length - 1" :title="t('common.moveDown')" @click="moveChainStep(sIdx, 1)">↓</button>
-                      <button type="button" class="ka-btn xs" @click="st.show_opts = !st.show_opts">
-                        {{ st.show_opts ? t("common.collapse") : (st.mode === 'pools' ? t("channelModal.overrideBtn") : t("common.advanced")) }}
-                      </button>
-                      <input v-model="st.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
-                      <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeChainStep(sIdx)">×</button>
-                    </div>
+              <div class="ka-field">
+                <label>{{ t("channelModal.protocolLabel") }}</label>
+                <CustomSelect :modelValue="form.protoMode" :options="protocolOptions" @update:modelValue="onProtocolChange" />
+              </div>
+              <div class="ka-field">
+                <div class="ka-field-head">
+                  <label>{{ t("channelModal.ruleLabel") }}</label>
+                  <div class="ka-field-acts">
+                    <button v-if="selectedRuleObj" type="button" class="ka-btn xs" @click="editOrCloneSelectedRule">
+                      {{ selectedRuleObj.builtin ? t("common.clone") : t("common.edit") }}
+                    </button>
+                    <button type="button" class="ka-btn xs" @click="createNewRuleFromHere">{{ t("common.createNew") }}</button>
                   </div>
+                </div>
+                <CustomSelect v-model="form.rule" :options="filteredRuleOptions" mono />
+              </div>
+              <div class="ka-field full">
+                <div class="rule-desc-box">{{ selectedRuleDesc }}</div>
+              </div>
+            </div>
 
-                  <div v-if="st.mode === 'pools'" style="display:flex;flex-direction:column;gap:6px">
-                    <div v-if="!availablePools.length" style="font-size:11px;color:var(--st-text-3)">
-                      {{ t("channelModal.noPoolsHint") }}
-                    </div>
-                    <template v-else>
-                      <CustomSelect
-                        v-model="st.pools"
-                        :options="poolSelectOptions"
-                        multiple
-                        :placeholder="t('channelModal.selectPoolsPh')"
-                      />
-                      <div v-if="st.pools && st.pools.length" class="route-selected-chips">
+            <!-- Primary Upstream -->
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="cfg-compact-head">
+                  <span style="font-size:12.5px;color:var(--st-text);font-weight:600">{{ t("channelModal.primaryUpstreamLabel") }}</span>
+                  <SegmentedTabs v-model="form.primary_mode" :options="primaryModeOptions" size="xs" />
+                </div>
+
+                <div v-if="form.primary_mode === 'pools'" style="display:flex;flex-direction:column;gap:8px">
+                  <div v-if="!availablePools.length" style="font-size:11.5px;color:var(--st-text-3)">
+                    {{ t("channelModal.noPoolsHint") }}
+                  </div>
+                  <template v-else>
+                    <CustomSelect
+                      v-model="form.primary_pools"
+                      :options="poolSelectOptions"
+                      multiple
+                      :placeholder="t('channelModal.selectPrimaryPoolsPh')"
+                    />
+                    <template v-if="form.primary_pools && form.primary_pools.length >= 2">
+                      <div class="route-selected-chips">
                         <span
-                          v-for="pid in st.pools"
+                          v-for="pid in form.primary_pools"
                           :key="pid"
                           class="route-sel-chip"
                         >
-                          <span class="pol-dot" style="opacity:1"></span>
                           <span>{{ resolvePoolById(pid).name }}</span>
                           <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
-                          <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="toggleStepPool(st, pid)">×</button>
+                          <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="togglePrimaryPool(pid)">×</button>
                         </span>
                       </div>
-                      <template v-for="inh in [describePoolInheritance(st.pools)]" :key="st._key + '_inh'">
-                        <div v-if="inh" class="inherit-pill">
-                          <span class="ka-badge" :class="inh.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
-                            {{ inh.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.globalKeyShort") }}
-                          </span>
-                          <span>{{ t("channelModal.inheritSummaryText", { name: inh.label, count: inh.mapCount }) }}</span>
-                        </div>
-                      </template>
+                      <div class="lb-hint-line">{{ t("channelModal.sameTierLbHint") }}</div>
                     </template>
+                    <div v-if="primaryInheritance" class="inherit-pill">
+                      <span class="ka-badge" :class="primaryInheritance.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
+                        {{ primaryInheritance.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.passthroughKeyShort") }}
+                      </span>
+                      <span>
+                        {{ t("channelModal.inheritSummaryText", { name: primaryInheritance.label, count: primaryInheritance.mapCount }) }}
+                      </span>
+                    </div>
+                  </template>
+                </div>
+
+                <input
+                  v-else
+                  v-model="form.primary_origin"
+                  class="ka-input mono"
+                  type="text"
+                  :placeholder="t('channelModal.primaryOriginPh')"
+                />
+              </div>
+            </div>
+
+            <!-- Ordered Backup Chain (Unified right below Primary on the same page!) -->
+            <div class="cfg-section">
+              <div class="cfg-section-head">
+                <div class="cfg-section-title">
+                  <span>{{ t("channelModal.chainTitle") }}</span>
+                </div>
+                <button type="button" class="ka-btn xs primary" @click="addChainStep">{{ t("channelModal.addTierBtn") }}</button>
+              </div>
+              <div class="ka-switch-group">
+                <div class="cfg-card-body">
+                  <div v-if="!form.fallback_chain.length" class="fb-chain-empty">
+                    {{ t("channelModal.chainEmpty") }}
                   </div>
 
-                  <div v-else class="ka-form-grid" style="gap:8px">
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepOriginLabel") }}</label>
-                      <input v-model="st.origin" class="ka-input mono" type="text" :placeholder="t('channelModal.stepOriginPh')" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepKeyLabel") }}</label>
-                      <input
-                        v-model="st.api_key"
-                        class="ka-input mono"
-                        type="password"
-                        autocomplete="new-password"
-                        :placeholder="st.has_api_key ? t('settings.feishuWebhookConfigured') : 'sk-...'"
-                      />
-                      <div v-if="hasInvalidKeyChars(st.api_key)" class="key-warn-bar">
-                        <span>{{ t("poolModal.keyInvalidWarn") }}</span>
-                        <button type="button" class="ka-btn xs" @click="st.api_key = sanitizeKeyValue(st.api_key)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                  <div v-else class="fb-chain-list">
+                    <div
+                      v-for="(st, sIdx) in form.fallback_chain"
+                      :key="st._key"
+                      class="fb-chain-step"
+                      :class="{ 'is-off': !st.enabled }"
+                    >
+                      <div class="fb-chain-head">
+                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                          <span class="fb-chain-num mono">#{{ sIdx + 1 }}</span>
+                          <SegmentedTabs v-model="st.mode" :options="stepModeOptions" size="xs" />
+                        </div>
+                        <div class="fb-chain-acts">
+                          <button type="button" class="ka-btn xs" :disabled="sIdx === 0" :title="t('common.moveUp')" @click="moveChainStep(sIdx, -1)">↑</button>
+                          <button type="button" class="ka-btn xs" :disabled="sIdx === form.fallback_chain.length - 1" :title="t('common.moveDown')" @click="moveChainStep(sIdx, 1)">↓</button>
+                          <button type="button" class="ka-btn xs" @click="st.show_opts = !st.show_opts">
+                            {{ st.show_opts ? t("common.collapse") : (st.mode === 'pools' ? t("channelModal.overrideBtn") : t("common.advanced")) }}
+                          </button>
+                          <input v-model="st.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
+                          <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeChainStep(sIdx)">×</button>
+                        </div>
                       </div>
-                    </div>
-                  </div>
 
-                  <div class="ka-form-grid" style="gap:8px">
-                    <div class="ka-field full">
-                      <label>{{ t("channelModal.stepModelsLabel") }}</label>
-                      <input v-model="st.models_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelsPh')" />
-                    </div>
-                  </div>
+                      <div v-if="st.mode === 'pools'" style="display:flex;flex-direction:column;gap:6px">
+                        <div v-if="!availablePools.length" style="font-size:11px;color:var(--st-text-3)">
+                          {{ t("channelModal.noPoolsHint") }}
+                        </div>
+                        <template v-else>
+                          <CustomSelect
+                            v-model="st.pools"
+                            :options="poolSelectOptions"
+                            multiple
+                            :placeholder="t('channelModal.selectPoolsPh')"
+                          />
+                          <template v-if="st.pools && st.pools.length >= 2">
+                            <div class="route-selected-chips">
+                              <span
+                                v-for="pid in st.pools"
+                                :key="pid"
+                                class="route-sel-chip"
+                              >
+                                <span>{{ resolvePoolById(pid).name }}</span>
+                                <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
+                                <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="toggleStepPool(st, pid)">×</button>
+                              </span>
+                            </div>
+                            <div class="lb-hint-line">{{ t("channelModal.sameTierLbHint") }}</div>
+                          </template>
+                          <template v-for="inh in [describePoolInheritance(st.pools)]" :key="st._key + '_inh'">
+                            <div v-if="inh" class="inherit-pill">
+                              <span class="ka-badge" :class="inh.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
+                                {{ inh.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.globalKeyShort") }}
+                              </span>
+                              <span>{{ t("channelModal.inheritSummaryText", { name: inh.label, count: inh.mapCount }) }}</span>
+                            </div>
+                          </template>
+                        </template>
+                      </div>
 
-                  <div v-if="st.show_opts" class="ka-form-grid" style="gap:8px;padding-top:4px;border-top:1px dashed var(--st-border)">
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepStatusLabel") }}</label>
-                      <input v-model="st.retry_status_str" class="ka-input mono" type="text" placeholder="429, 500, 502, 503" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepAbortStatusLabel") }}</label>
-                      <input v-model="st.abort_status_str" class="ka-input mono" type="text" placeholder="400, 429, 451" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepRetryKeywordsLabel") }}</label>
-                      <input v-model="st.retry_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepRetryKeywordsPh')" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("channelModal.stepAbortKeywordsLabel") }}</label>
-                      <input v-model="st.abort_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepAbortKeywordsPh')" />
-                    </div>
-                    <div class="ka-field full">
-                      <label>{{ t("channelModal.stepLabelName") }}</label>
-                      <input v-model="st.label" class="ka-input" type="text" :placeholder="t('channelModal.stepLabelPh')" />
-                    </div>
-                    <div class="ka-field full">
-                      <label>{{ t("channelModal.stepModelMapLabel") }}</label>
-                      <input v-model="st.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelMapPh')" />
-                    </div>
-                    <div v-if="form.kind === 'gemini_dual'" class="ka-field full">
-                      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;color:var(--st-text-2)">
-                        <input v-model="st.self_pool_semantics" type="checkbox" class="ka-toggle" />
-                        <span>{{ t("channelModal.stepGemExtToggle") }}</span>
-                      </label>
+                      <div v-else class="ka-form-grid" style="gap:8px">
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepOriginLabel") }}</label>
+                          <input v-model="st.origin" class="ka-input mono" type="text" :placeholder="t('channelModal.stepOriginPh')" />
+                        </div>
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepKeyLabel") }}</label>
+                          <input
+                            v-model="st.api_key"
+                            class="ka-input mono"
+                            type="password"
+                            autocomplete="new-password"
+                            :placeholder="st.has_api_key ? t('settings.feishuWebhookConfigured') : 'sk-...'"
+                          />
+                          <div v-if="hasInvalidKeyChars(st.api_key)" class="key-warn-bar">
+                            <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                            <button type="button" class="ka-btn xs" @click="st.api_key = sanitizeKeyValue(st.api_key)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div class="ka-form-grid" style="gap:8px">
+                        <div class="ka-field full">
+                          <label>{{ t("channelModal.stepModelsLabel") }}</label>
+                          <input v-model="st.models_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelsPh')" />
+                        </div>
+                      </div>
+
+                      <div v-if="st.show_opts" class="ka-form-grid" style="gap:8px;padding-top:6px;border-top:1px dashed var(--st-border)">
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepStatusLabel") }}</label>
+                          <input v-model="st.retry_status_str" class="ka-input mono" type="text" placeholder="429, 500, 502, 503" />
+                        </div>
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepAbortStatusLabel") }}</label>
+                          <input v-model="st.abort_status_str" class="ka-input mono" type="text" placeholder="400, 429, 451" />
+                        </div>
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepRetryKeywordsLabel") }}</label>
+                          <input v-model="st.retry_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepRetryKeywordsPh')" />
+                        </div>
+                        <div class="ka-field">
+                          <label>{{ t("channelModal.stepAbortKeywordsLabel") }}</label>
+                          <input v-model="st.abort_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepAbortKeywordsPh')" />
+                        </div>
+                        <div class="ka-field full">
+                          <label>{{ t("channelModal.stepLabelName") }}</label>
+                          <input v-model="st.label" class="ka-input" type="text" :placeholder="t('channelModal.stepLabelPh')" />
+                        </div>
+                        <div class="ka-field full">
+                          <label>{{ t("channelModal.stepModelMapLabel") }}</label>
+                          <input v-model="st.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelMapPh')" />
+                        </div>
+                        <div v-if="form.kind === 'gemini_dual'" class="ka-field full">
+                          <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;color:var(--st-text-2)">
+                            <input v-model="st.self_pool_semantics" type="checkbox" class="ka-toggle" />
+                            <span>{{ t("channelModal.stepGemExtToggle") }}</span>
+                          </label>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
               </div>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-              <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("channelModal.retryCountLabel") }}</span>
-              <SegmentedTabs v-model="form.fallback_retries" :options="retryCountOptions" size="xs" />
+
+            <!-- Effective Chain Summary Preview -->
+            <div v-if="effectiveChainSummary.length" class="chain-preview-box">
+              <div style="font-size:11px;color:var(--st-text-3);font-weight:580">{{ t("channelModal.effectiveChainTitle") }}</div>
+              <div class="chain-preview-list mono">
+                <div v-for="(hop, hIdx) in effectiveChainSummary" :key="hIdx" class="chain-preview-row">
+                  <span class="ka-badge" :class="hIdx === 0 ? 'info' : (hop.ok ? 'ok' : '')" style="height:18px;padding:0 6px;font-size:10px">{{ hop.tier }}</span>
+                  <strong style="font-size:11.5px;color:var(--st-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ hop.name }}</strong>
+                  <span style="font-size:11px;color:var(--st-text-3);margin-left:auto;white-space:nowrap">{{ hop.meta }}</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 2: FAILOVER, SPILLOVER, CIRCUIT BREAKER & PER-MODEL OVERRIDES -->
+          <div v-else-if="activeTab === 'resilience'" class="cfg-pane">
+            <div class="ka-switch-group">
+              <label class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("channelModal.autoFailoverTitle") }}</strong>
+                  <small>{{ t("channelModal.autoFailoverDesc") }}</small>
+                </div>
+                <input v-model="form.enable_fallback" type="checkbox" class="ka-toggle" />
+              </label>
+
+              <label v-if="form.protoMode === 'gemini_dual'" class="ka-switch-card cfg-divider">
+                <div class="ka-switch-info">
+                  <strong>{{ t("channelModal.shrinkRedrawTitle") }}</strong>
+                  <small>{{ t("channelModal.shrinkRedrawDesc") }}</small>
+                </div>
+                <input v-model="form.size_intercept_enabled" type="checkbox" class="ka-toggle" />
+              </label>
+
+              <div class="cfg-compact-block cfg-divider">
+                <div class="cfg-inline-row">
+                  <span style="font-size:12px;color:var(--st-text);font-weight:580">{{ t("channelModal.retryCountLabel") }}</span>
+                  <SegmentedTabs v-model="form.fallback_retries" :options="retryCountOptions" size="xs" />
+                </div>
+              </div>
+            </div>
+
+            <!-- Route-Default Spillover & Circuit Breaker -->
+            <div class="ka-switch-group">
+              <div class="cfg-compact-block">
+                <div class="cfg-compact-head">
+                  <div class="cfg-compact-title">
+                    <strong>{{ t("channelModal.primaryCapLabel") }}</strong>
+                  </div>
+                  <div class="cfg-num-ctrl">
+                    <input
+                      v-model.number="form.primary_max_inflight"
+                      type="number"
+                      min="0"
+                      max="2000"
+                      class="fb-cap-input mono"
+                      placeholder="0"
+                    />
+                    <span class="cfg-num-unit">{{ t("common.unitConcurrency") }}</span>
+                  </div>
+                </div>
+                <div class="fb-cap-presets">
+                  <button
+                    v-for="cp in [0, 20, 40, 60, 100]"
+                    :key="cp"
+                    type="button"
+                    class="fb-cap-pill mono"
+                    :class="{ 'is-on': Number(form.primary_max_inflight || 0) === cp }"
+                    @click="form.primary_max_inflight = cp"
+                  >
+                    {{ cp === 0 ? t("common.unlimited") : cp }}
+                  </button>
+                </div>
+              </div>
+
+              <label class="ka-switch-card cfg-divider">
+                <div class="ka-switch-info">
+                  <strong>{{ t("channelModal.cbEnableTitle") }}</strong>
+                  <small>{{ t("channelModal.cbEnableDesc") }}</small>
+                </div>
+                <input v-model="form.circuit_breaker_enabled" type="checkbox" class="ka-toggle" />
+              </label>
+
+              <div v-if="form.circuit_breaker_enabled" class="cfg-card-body cfg-divider">
+                <div class="ka-form-grid" style="gap:10px">
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.cbThresholdLabel") }}</label>
+                    <input v-model.number="form.circuit_breaker_threshold" class="ka-input mono" type="number" min="1" max="50" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.cbStatusLabel") }}</label>
+                    <input v-model="form.circuit_breaker_status_str" class="ka-input mono" type="text" :placeholder="t('channelModal.cbStatusPh')" />
+                  </div>
+                </div>
+                <div class="cfg-compact-head" style="padding-top:2px">
+                  <div class="cfg-compact-title">
+                    <strong style="font-size:12px">{{ t("channelModal.cbCooldownLabel") }}</strong>
+                  </div>
+                  <div class="cfg-num-ctrl">
+                    <input
+                      v-model.number="form.circuit_breaker_cooldown_sec"
+                      type="number"
+                      min="15"
+                      max="86400"
+                      class="fb-cap-input mono"
+                    />
+                    <span class="cfg-num-unit mono">s</span>
+                  </div>
+                </div>
+                <div class="fb-cap-presets">
+                  <button
+                    v-for="cd in [{ val: 180, lbl: '3m' }, { val: 300, lbl: '5m' }, { val: 900, lbl: '15m' }, { val: 1800, lbl: '30m' }, { val: 3600, lbl: '1h' }]"
+                    :key="cd.val"
+                    type="button"
+                    class="fb-cap-pill mono"
+                    :class="{ 'is-on': Number(form.circuit_breaker_cooldown_sec || 1800) === cd.val }"
+                    @click="form.circuit_breaker_cooldown_sec = cd.val"
+                  >
+                    {{ cd.lbl }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Optional Per-Model Resilience Overrides -->
+            <div class="cfg-section">
+              <div class="cfg-section-head">
+                <div class="cfg-section-title">
+                  <span>{{ t("channelModal.mrTitle") }}</span>
+                  <span class="cfg-section-sub">{{ t("channelModal.mrSub") }}</span>
+                </div>
+                <button type="button" class="ka-btn xs" @click="addModelResilienceRow">{{ t("channelModal.mrAddBtn") }}</button>
+              </div>
+              <div class="ka-switch-group">
+                <div class="cfg-card-body">
+                  <div v-if="!form.model_resilience.length" style="font-size:11.5px;color:var(--st-text-3)">
+                    {{ t("channelModal.mrEmptyHint") }}
+                  </div>
+                  <div v-else class="mr-list">
+                    <div class="mr-head">
+                      <span>{{ t("channelModal.mrColModel") }}</span>
+                      <span>{{ t("channelModal.mrColCap") }}</span>
+                      <span>{{ t("channelModal.mrColThresh") }}</span>
+                      <span>{{ t("channelModal.mrColCool") }}</span>
+                      <span style="text-align:center">{{ t("channelModal.mrColCb") }}</span>
+                      <span></span>
+                    </div>
+                    <div v-for="(mr, mIdx) in form.model_resilience" :key="mr._k" class="mr-row">
+                      <input v-model="mr.model" class="ka-input mono" type="text" placeholder="gemini-3-pro* / *flash*" />
+                      <input v-model="mr.max_inflight" class="ka-input mono" type="number" min="0" max="2000" :placeholder="t('channelModal.mrInheritPh')" />
+                      <input v-model="mr.threshold" class="ka-input mono" type="number" min="1" max="50" :placeholder="t('channelModal.mrInheritPh')" />
+                      <input v-model="mr.cooldown_sec" class="ka-input mono" type="number" min="15" max="86400" :placeholder="t('channelModal.mrInheritPh')" />
+                      <div class="mr-cb-cell">
+                        <CustomSelect v-model="mr.cb_mode" :options="mrCbModeOptions" :minWidth="86" />
+                      </div>
+                      <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeModelResilienceRow(mIdx)">×</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- TAB 3: ADVANCED OPTIONS -->
+          <div v-else class="cfg-pane">
+            <div class="ka-switch-group">
+              <div class="cfg-compact-block">
+                <div class="cfg-compact-head">
+                  <div class="cfg-compact-title">
+                    <strong>{{ t("channelModal.routeTimeoutLabel") }}</strong>
+                  </div>
+                  <div class="cfg-num-ctrl">
+                    <input
+                      v-model.number="form.timeout_sec"
+                      type="number"
+                      min="0"
+                      max="1800"
+                      step="10"
+                      class="fb-cap-input mono"
+                      placeholder="0"
+                    />
+                    <span class="cfg-num-unit mono">s</span>
+                  </div>
+                </div>
+                <div class="fb-cap-presets">
+                  <button
+                    v-for="tp in routeTimeoutPresets"
+                    :key="tp.val"
+                    type="button"
+                    class="fb-cap-pill mono"
+                    :class="{ 'is-on': Number(form.timeout_sec || 0) === tp.val }"
+                    @click="form.timeout_sec = tp.val"
+                  >
+                    {{ tp.label }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="ka-form-grid">
+                  <div class="ka-field full">
+                    <label>{{ t("channelModal.primaryModelMapLabel") }}</label>
+                    <input v-model="form.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.primaryModelMapPh')" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.monitorGroupLabel") }}</label>
+                    <CustomSelect v-model="form.fallback_group" :options="monitorGroupOptions" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.folderLabel") }}</label>
+                    <input v-model="form.folder" class="ka-input mono" type="text" placeholder="img" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.ossOriginLabel") }}</label>
+                    <input v-model="form.oss_origin" class="ka-input mono" type="text" placeholder="https://cdn.example.com" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("channelModal.directFbModelsLabel") }}</label>
+                    <input v-model="form.direct_fallback_models_str" class="ka-input mono" type="text" placeholder="*lite*, *2.5-flash*" />
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
         </div>
 
-        <!-- Effective Chain Summary Preview -->
-        <div v-if="effectiveChainSummary.length" class="chain-preview-box">
-          <div style="font-size:11px;color:var(--st-text-3);font-weight:580">{{ t("channelModal.effectiveChainTitle") }}</div>
-          <div class="chain-preview-list mono">
-            <div v-for="(hop, hIdx) in effectiveChainSummary" :key="hIdx" class="chain-preview-row">
-              <span class="ka-badge" :class="hIdx === 0 ? 'info' : (hop.ok ? 'ok' : '')" style="height:18px;padding:0 6px;font-size:10px">{{ hop.tier }}</span>
-              <strong style="font-size:11.5px;color:var(--st-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ hop.name }}</strong>
-              <span style="font-size:11px;color:var(--st-text-3);margin-left:auto;white-space:nowrap">{{ hop.meta }}</span>
-            </div>
-          </div>
-        </div>
-
-        <div>
-          <button type="button" class="ka-btn xs" @click="showAdvanced = !showAdvanced">
-            {{ showAdvanced ? t("channelModal.hideAdvBtn") : t("channelModal.showAdvBtn") }}
+        <footer class="ka-modal-foot-bar">
+          <button
+            v-if="isEdit"
+            type="button"
+            class="ka-btn danger"
+            :disabled="saving"
+            @click="clickDeleteRoute"
+          >
+            {{ confirmDeleteArmed ? t("channelModal.confirmDeleteBtn") : t("channelModal.deleteRouteBtn") }}
           </button>
-        </div>
-
-        <div v-if="showAdvanced" class="ka-form-grid" style="padding-top:2px">
-          <div class="ka-field full">
-            <label>{{ t("channelModal.routeTimeoutLabel") }}</label>
-            <div class="fb-cap-row" style="margin-top:2px">
-              <div class="fb-cap-presets">
-                <button
-                  v-for="tp in routeTimeoutPresets"
-                  :key="tp.val"
-                  type="button"
-                  class="fb-cap-pill mono"
-                  :class="{ 'is-on': Number(form.timeout_sec || 0) === tp.val }"
-                  @click="form.timeout_sec = tp.val"
-                >
-                  {{ tp.label }}
-                </button>
-              </div>
-              <div class="fb-cap-custom">
-                <input
-                  v-model.number="form.timeout_sec"
-                  type="number"
-                  min="0"
-                  max="1800"
-                  step="10"
-                  class="fb-cap-input mono"
-                  placeholder="0 / 30-1800"
-                />
-              </div>
-            </div>
+          <div class="ka-modal-foot-actions">
+            <button type="button" class="ka-btn" @click="store.modals.channelEditor = false">{{ t("common.cancel") }}</button>
+            <button type="button" class="ka-btn primary" :disabled="saving" @click="submit">{{ saving ? t("common.saving") : t("common.save") }}</button>
           </div>
-          <div class="ka-field full">
-            <label>{{ t("channelModal.primaryModelMapLabel") }}</label>
-            <input v-model="form.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.primaryModelMapPh')" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.monitorGroupLabel") }}</label>
-            <CustomSelect v-model="form.fallback_group" :options="monitorGroupOptions" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.folderLabel") }}</label>
-            <input v-model="form.folder" class="ka-input mono" type="text" placeholder="img" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.ossOriginLabel") }}</label>
-            <input v-model="form.oss_origin" class="ka-input mono" type="text" placeholder="https://cdn.example.com" />
-          </div>
-          <div class="ka-field">
-            <label>{{ t("channelModal.directFbModelsLabel") }}</label>
-            <input v-model="form.direct_fallback_models_str" class="ka-input mono" type="text" placeholder="*lite*, *2.5-flash*" />
-          </div>
-        </div>
-      </div>
-
-      <footer class="ka-modal-foot-bar">
-        <button
-          v-if="isEdit"
-          type="button"
-          class="ka-btn danger"
-          :disabled="saving"
-          @click="clickDeleteRoute"
-        >
-          {{ confirmDeleteArmed ? t("channelModal.confirmDeleteBtn") : t("channelModal.deleteRouteBtn") }}
-        </button>
-        <div class="ka-modal-foot-actions">
-          <button type="button" class="ka-btn" @click="store.modals.channelEditor = false">{{ t("common.cancel") }}</button>
-          <button type="button" class="ka-btn primary" :disabled="saving" @click="submit">{{ t("common.save") }}</button>
-        </div>
-      </footer>
+        </footer>
+      </template>
     </section>
   </div>
 </template>

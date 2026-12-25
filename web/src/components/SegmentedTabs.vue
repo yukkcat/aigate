@@ -83,7 +83,12 @@ defineExpose({ measure });
     >
       <span v-if="opt.icon" class="ka-tabs-icon" v-html="opt.icon"></span>
       <span class="ka-tabs-lbl">{{ opt.label }}</span>
-      <span v-if="opt.count !== undefined && opt.count !== '' && opt.count !== null" class="ka-tabs-cnt mono">
+      <span v-if="opt.dirty" class="ka-tabs-dirty-dot" aria-hidden="true"></span>
+      <span
+        v-if="opt.count !== undefined && opt.count !== '' && opt.count !== null"
+        class="ka-tabs-cnt mono"
+        :class="{ 'is-warn': opt.countTone === 'warn' }"
+      >
         {{ opt.count }}
       </span>
     </button>

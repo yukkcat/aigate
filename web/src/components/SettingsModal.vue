@@ -93,9 +93,9 @@ function applyAlertPreset(kind) {
 
 const tabOptions = computed(() => [
   { value: "policies", label: t("settings.tabPolicies") },
-  { value: "storage", label: t("settings.tabStorage") },
-  { value: "guard", label: t("settings.tabGuard") },
-  { value: "sources", label: t("settings.tabSources"), count: monitorSites.value.length || "" },
+  { value: "storage", label: t("settings.tabStorage"), dirty: isStorageDirty.value },
+  { value: "guard", label: t("settings.tabGuard"), dirty: isGuardDirty.value },
+  { value: "sources", label: t("settings.tabSources"), count: monitorSites.value.length || "", dirty: isSourcesDirty.value },
 ]);
 
 watch(
@@ -154,6 +154,9 @@ const guardTestInput = ref("");
 const guardTestScope = ref("image");
 const testingGuard = ref(false);
 const guardTestRes = ref(null);
+const storageBaseline = ref("");
+const guardBaseline = ref("");
+const sourcesBaseline = ref("");
 
 const storageModeOptions = computed(() => [
   { value: "local", label: t("settings.storageLocalBadge") },
@@ -188,6 +191,31 @@ const hopTimeoutSecVal = computed(() => {
   const v = Number(controls.value.hopTimeoutSec);
   return Number.isFinite(v) && v >= 15 ? Math.min(1800, Math.floor(v)) : 0;
 });
+const healthExcludeCodesVal = computed(() => {
+  const raw = controls.value.healthExcludeCodes;
+  if (!Array.isArray(raw)) return ["400", "451"];
+  return raw.map((c) => String(c || "").trim()).filter((c) => c === "400" || c === "451" || c === "429");
+});
+const healthExcludeOptions = computed(() => [
+  { code: "400", label: t("settings.healthExclude400") },
+  { code: "451", label: t("settings.healthExclude451") },
+  { code: "429", label: t("settings.healthExclude429") },
+]);
+const healthExcludeBadge = computed(() => {
+  const list = healthExcludeCodesVal.value;
+  return list.length > 0
+    ? t("settings.healthExcludeSummary", { codes: list.join("/") })
+    : t("settings.healthExcludeAllIncluded");
+});
+function toggleHealthExcludeCode(code) {
+  const cur = new Set(healthExcludeCodesVal.value);
+  if (cur.has(code)) cur.delete(code);
+  else cur.add(code);
+  const ordered = ["400", "451", "429"].filter((c) => cur.has(c));
+  if (store.settings.data?.controls) store.settings.data.controls.healthExcludeCodes = ordered;
+  if (store.data?.controls) store.data.controls.healthExcludeCodes = ordered;
+  fastPolicyPatch({ healthExcludeCodes: ordered }, t("settings.healthExcludeSavedToast"));
+}
 const imageBatchFanoutVal = computed(() => controls.value.imageBatchFanout !== false);
 
 watch(fbCapVal, (v) => {
@@ -269,7 +297,55 @@ watch(() => store.settings.data, (d) => {
       : (gd.defaultSafetyResponseMessage || "prompt or image unsafe"),
     defaultSafetyResponseMessage: gd.defaultSafetyResponseMessage || "prompt or image unsafe",
   };
+  captureSettingsBaselines();
 }, { immediate: true });
+
+function snapshotStorageState() {
+  return JSON.stringify(buildStoragePayload());
+}
+function snapshotGuardState() {
+  return JSON.stringify(buildGuardPayload());
+}
+function snapshotSourcesState() {
+  return JSON.stringify({
+    alertsEnabled: Boolean(alertsChecked.value),
+    alertPolicy: buildAlertPolicyPayload(),
+    feishuWebhookUrl: feishuWebhookInput.value.trim(),
+    newOpsPassword: newOpsPwdInput.value.trim(),
+  });
+}
+function captureSettingsBaselines() {
+  storageBaseline.value = snapshotStorageState();
+  guardBaseline.value = snapshotGuardState();
+  sourcesBaseline.value = snapshotSourcesState();
+}
+
+const isStorageDirty = computed(() => Boolean(storageBaseline.value) && snapshotStorageState() !== storageBaseline.value);
+const isGuardDirty = computed(() => Boolean(guardBaseline.value) && snapshotGuardState() !== guardBaseline.value);
+const isSourcesDirty = computed(() => Boolean(sourcesBaseline.value) && snapshotSourcesState() !== sourcesBaseline.value);
+const isCurrentTabDirty = computed(() => {
+  if (store.settings.activeTab === "storage") return isStorageDirty.value;
+  if (store.settings.activeTab === "guard") return isGuardDirty.value;
+  if (store.settings.activeTab === "sources") return isSourcesDirty.value;
+  return false;
+});
+const anyFormTabDirty = computed(() => isStorageDirty.value || isGuardDirty.value || isSourcesDirty.value);
+
+watch(
+  () => [store.modals.settings, anyFormTabDirty.value],
+  ([open, dirty]) => {
+    store.modalDirty.settings = Boolean(open && dirty);
+  },
+  { immediate: true }
+);
+
+function onSettingsBackdropClick() {
+  if (anyFormTabDirty.value) {
+    toast(t("common.unsavedBackdropHint"), "warn");
+    return;
+  }
+  store.modals.settings = false;
+}
 
 const capPresets = computed(() => [
   { val: 20, label: "20" },
@@ -498,7 +574,10 @@ async function saveStorageConfig() {
   savingStorage.value = true;
   const ok = await postSettingsSection(buildStoragePayload(), t("settings.storageSaved"));
   savingStorage.value = false;
-  if (ok) storageForm.value.secretAccessKey = "";
+  if (ok) {
+    storageForm.value.secretAccessKey = "";
+    storageBaseline.value = snapshotStorageState();
+  }
   return ok;
 }
 
@@ -538,7 +617,10 @@ async function saveGuardConfig() {
   savingGuard.value = true;
   const ok = await postSettingsSection(buildGuardPayload(), t("settings.guardSaved"));
   savingGuard.value = false;
-  if (ok) guardForm.value.aiApiKey = "";
+  if (ok) {
+    guardForm.value.aiApiKey = "";
+    guardBaseline.value = snapshotGuardState();
+  }
   return ok;
 }
 
@@ -675,19 +757,24 @@ function buildAlertPolicyPayload() {
   };
 }
 
-function saveSources() {
-  postSettingsSection({
+const savingSources = ref(false);
+
+async function saveSources() {
+  savingSources.value = true;
+  const ok = await postSettingsSection({
     section: "sources",
     feishuWebhookUrl: feishuWebhookInput.value.trim(),
     alertsEnabled: alertsChecked.value,
     alertPolicy: buildAlertPolicyPayload(),
     newOpsPassword: newOpsPwdInput.value.trim(),
-  }, t("common.saved")).then((ok) => {
-    if (ok) {
-      feishuWebhookInput.value = "";
-      newOpsPwdInput.value = "";
-    }
-  });
+  }, t("common.saved"));
+  savingSources.value = false;
+  if (ok) {
+    feishuWebhookInput.value = "";
+    newOpsPwdInput.value = "";
+    sourcesBaseline.value = snapshotSourcesState();
+  }
+  return ok;
 }
 
 async function pushFeishuTest() {
@@ -724,13 +811,22 @@ const feishuReady = computed(() => {
 </script>
 
 <template>
-  <div class="ka-backdrop" :class="{ open: store.modals.settings }" @click.self="store.modals.settings = false">
+  <div class="ka-backdrop" :class="{ open: store.modals.settings }" @click.self="onSettingsBackdropClick">
     <section class="ka-modal settings-wide" role="dialog" aria-modal="true" :aria-label="t('settings.title')">
       <header class="ka-modal-head">
-        <div style="display:flex;align-items:center;gap:10px;min-width:0">
-          <strong style="font-size:15px;letter-spacing:-0.015em">{{ t("settings.title") }}</strong>
-          <span class="ka-badge ok" style="height:20px;padding:0 8px;font-size:10.5px">
-            <span class="tag-dot"></span>{{ store.settings.persistedAt ? `${t("common.saved")} ${store.settings.persistedAt}` : t("settings.autoSave") }}
+        <div class="ka-modal-head-left">
+          <strong class="ka-modal-title">{{ t("settings.title") }}</strong>
+          <span v-if="isCurrentTabDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
+          </span>
+          <span v-else-if="anyFormTabDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ t("common.otherTabUnsaved") }}
+          </span>
+          <span v-else-if="store.settings.activeTab === 'policies'" class="ka-badge ok" style="height:20px;padding:0 8px;font-size:10.5px">
+            <span class="tag-dot"></span>{{ store.settings.persistedAt ? `${t("common.saved")} ${store.settings.persistedAt}` : t("settings.instantEffect") }}
+          </span>
+          <span v-else class="ka-badge" style="height:20px;padding:0 8px;font-size:10.5px">
+            {{ store.settings.persistedAt ? `${t("common.saved")} ${store.settings.persistedAt}` : t("common.syncedBadge") }}
           </span>
         </div>
         <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="store.modals.settings = false">
@@ -746,7 +842,7 @@ const feishuReady = computed(() => {
         </div>
 
         <div class="ka-modal-body-scroll">
-        <!-- TAB 1: GATEWAY POLICIES -->
+        <!-- TAB 1: GATEWAY POLICIES (All unified to cfg-compact-block rhythm) -->
         <div v-if="store.settings.activeTab === 'policies'" class="cfg-pane">
           <div class="ka-switch-group">
             <label class="ka-switch-card">
@@ -757,23 +853,11 @@ const feishuReady = computed(() => {
               <input type="checkbox" class="ka-toggle" :checked="Boolean(controls.fallbackEnabled)" @change="toggleGlobalFallback" />
             </label>
 
-            <div class="fb-models-drawer" :class="{ 'is-muted': !controls.fallbackEnabled }">
-              <div class="fb-models-head">
-                <span>{{ t("settings.concurrencyCap") }}</span>
-                <span class="mono">{{ capLiveNote }}</span>
-              </div>
-              <div class="fb-cap-row">
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="cp in capPresets"
-                    :key="cp.val"
-                    type="button"
-                    class="fb-cap-pill"
-                    :class="{ mono: cp.val > 0, 'is-on': fbCapVal === cp.val }"
-                    @click="setFbCap(cp.val)"
-                  >
-                    {{ cp.label }}
-                  </button>
+            <div class="cfg-compact-block cfg-divider" :class="{ 'is-muted': !controls.fallbackEnabled }">
+              <div class="cfg-compact-head">
+                <div class="cfg-compact-title">
+                  <strong>{{ t("settings.concurrencyCap") }}</strong>
+                  <small class="mono">{{ capLiveNote }}</small>
                 </div>
                 <div class="cfg-num-ctrl">
                   <input
@@ -789,6 +873,18 @@ const feishuReady = computed(() => {
                   <button type="button" class="ka-btn xs" @click="submitCustomCap">{{ t("common.confirm") }}</button>
                 </div>
               </div>
+              <div class="fb-cap-presets">
+                <button
+                  v-for="cp in capPresets"
+                  :key="cp.val"
+                  type="button"
+                  class="fb-cap-pill"
+                  :class="{ mono: cp.val > 0, 'is-on': fbCapVal === cp.val }"
+                  @click="setFbCap(cp.val)"
+                >
+                  {{ cp.label }}
+                </button>
+              </div>
             </div>
           </div>
 
@@ -801,19 +897,10 @@ const feishuReady = computed(() => {
               <input type="checkbox" class="ka-toggle" :checked="imageBatchFanoutVal" @change="toggleImageBatchFanout" />
             </label>
 
-            <div class="fb-models-drawer" :class="{ 'is-muted': !imageBatchFanoutVal }">
-              <div class="fb-cap-row">
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="np in batchNPresets"
-                    :key="np"
-                    type="button"
-                    class="fb-cap-pill mono"
-                    :class="{ 'is-on': maxBatchNVal === np }"
-                    @click="setMaxBatchN(np)"
-                  >
-                    n={{ np }}
-                  </button>
+            <div class="cfg-compact-block cfg-divider" :class="{ 'is-muted': !imageBatchFanoutVal }">
+              <div class="cfg-compact-head">
+                <div class="cfg-compact-title">
+                  <strong>{{ t("settings.maxBatchNLabel") }}</strong>
                 </div>
                 <div class="cfg-num-ctrl">
                   <input
@@ -826,8 +913,21 @@ const feishuReady = computed(() => {
                     placeholder="1-20"
                     @keydown.enter.prevent="submitCustomBatchN"
                   />
+                  <span class="cfg-num-unit mono">n</span>
                   <button type="button" class="ka-btn xs" @click="submitCustomBatchN">{{ t("common.confirm") }}</button>
                 </div>
+              </div>
+              <div class="fb-cap-presets">
+                <button
+                  v-for="np in batchNPresets"
+                  :key="np"
+                  type="button"
+                  class="fb-cap-pill mono"
+                  :class="{ 'is-on': maxBatchNVal === np }"
+                  @click="setMaxBatchN(np)"
+                >
+                  n={{ np }}
+                </button>
               </div>
             </div>
           </div>
@@ -905,7 +1005,32 @@ const feishuReady = computed(() => {
           </div>
 
           <div class="ka-switch-group">
-            <label class="ka-switch-card" style="padding:10px 14px">
+            <div class="cfg-compact-block">
+              <div class="cfg-compact-head">
+                <div class="cfg-compact-title">
+                  <strong>{{ t("settings.healthExcludeTitle") }}</strong>
+                  <small>{{ t("settings.healthExcludeDesc") }}</small>
+                </div>
+                <span class="ka-badge mono">{{ healthExcludeBadge }}</span>
+              </div>
+              <div class="alert-cat-chips">
+                <button
+                  v-for="opt in healthExcludeOptions"
+                  :key="opt.code"
+                  type="button"
+                  class="choice-chip mono"
+                  :class="{ 'is-on': healthExcludeCodesVal.includes(opt.code) }"
+                  @click="toggleHealthExcludeCode(opt.code)"
+                >
+                  <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                  <span>{{ opt.label }}</span>
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div class="ka-switch-group">
+            <label class="ka-switch-card">
               <div class="ka-switch-info">
                 <strong>{{ t("settings.backfillTitle") }}</strong>
                 <small>{{ t("settings.backfillDesc") }}</small>
@@ -913,14 +1038,14 @@ const feishuReady = computed(() => {
               <input type="checkbox" class="ka-toggle" :checked="backfillUsageChecked" @change="toggleBackfillUsageImmediate" />
             </label>
 
-            <div class="ka-switch-card cfg-divider" style="padding:10px 14px">
+            <label class="ka-switch-card cfg-divider">
               <div class="ka-switch-info">
                 <strong>{{ t("settings.videoRehost") }}</strong>
                 <small>{{ t("settings.videoRehostDesc") }}</small>
               </div>
               <input type="checkbox" class="ka-toggle" :checked="videoRehostChecked" @change="toggleVideoRehostImmediate" />
-            </div>
-            <div v-if="videoRehostChecked" class="fb-models-drawer" style="gap:8px">
+            </label>
+            <div v-if="videoRehostChecked" class="cfg-compact-block cfg-divider">
               <div style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.cdnWhitelistLabel") }}</div>
               <div class="guard-test-row">
                 <input
@@ -937,107 +1062,109 @@ const feishuReady = computed(() => {
           </div>
         </div>
 
-        <!-- TAB 2: RUNTIME MEDIA STORAGE -->
+        <!-- TAB 2: RUNTIME MEDIA STORAGE (Flat cfg-section + single-layer card) -->
         <div v-else-if="store.settings.activeTab === 'storage'" class="cfg-pane">
-          <div class="st-panel">
-            <div class="st-panel-head">
-              <div class="st-panel-title">
+          <div class="cfg-section">
+            <div class="cfg-section-head">
+              <div class="cfg-section-title">
                 <span>{{ t("settings.storageCardTitle") }}</span>
-                <span class="ka-badge" :class="storageForm.effectiveMode === 'r2' ? 'ok' : 'info'">
+                <span class="ka-badge" :class="storageForm.effectiveMode === 'r2' ? 'ok' : 'info'" style="height:20px;padding:0 8px;font-size:10.5px">
                   <span class="tag-dot"></span>{{ storageForm.effectiveMode === "r2" ? t("settings.storageR2Badge") : t("settings.storageLocalBadge") }}
                 </span>
               </div>
-              <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                <button type="button" class="ka-btn sm" :disabled="testingStorage" @click="testStorageConnection">
+              <div class="cfg-section-acts">
+                <button type="button" class="ka-btn xs" :disabled="testingStorage" @click="testStorageConnection">
                   {{ testingStorage ? t("settings.testingBtn") : t("settings.storageTestBtn") }}
                 </button>
               </div>
             </div>
-            <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
-              <div class="cfg-inline-row">
-                <div style="display:flex;flex-direction:column;gap:2px;min-width:0;flex:1">
-                  <strong style="font-size:12.5px;color:var(--st-text)">{{ t("settings.storageModeLabel") }}</strong>
-                  <small style="font-size:11.5px;color:var(--st-text-3)">
-                    {{ storageForm.mode === "r2" ? t("settings.storageR2Desc") : t("settings.storageLocalDesc", { hours: storageForm.localMediaTtlHours }) }}
-                  </small>
-                </div>
-                <SegmentedTabs v-model="storageForm.mode" :options="storageModeOptions" size="xs" />
-              </div>
-
-              <div v-if="storageTestRes" class="ka-badge wrap" :class="storageTestRes.ok ? 'ok' : 'danger'" style="align-self:flex-start">
-                <span class="tag-dot"></span>{{ storageTestRes.message }}
-              </div>
-
-              <div class="ka-form-grid">
-                <div class="ka-field">
-                  <label>{{ t("settings.storageTtlLabel") }}</label>
-                  <input v-model.number="storageForm.localMediaTtlHours" class="ka-input mono" type="number" min="0" max="8760" />
-                </div>
-                <div class="ka-field">
-                  <label>{{ t("settings.storageMaxVideoLabel") }}</label>
-                  <input v-model.number="storageForm.maxVideoIngestMb" class="ka-input mono" type="number" min="16" max="1024" />
-                </div>
-                <div class="ka-field full">
-                  <label>{{ t("settings.storagePublicMediaLabel") }}</label>
-                  <input v-model="storageForm.publicMediaOrigin" class="ka-input mono" type="text" placeholder="https://media.example.com" />
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="cfg-inline-row">
+                  <div class="cfg-compact-title">
+                    <strong>{{ t("settings.storageModeLabel") }}</strong>
+                    <small>{{ storageForm.mode === "r2" ? t("settings.storageR2Desc") : t("settings.storageLocalDesc", { hours: storageForm.localMediaTtlHours }) }}</small>
+                  </div>
+                  <SegmentedTabs v-model="storageForm.mode" :options="storageModeOptions" size="xs" />
                 </div>
 
-                <template v-if="storageForm.mode === 'r2'">
+                <div v-if="storageTestRes" class="ka-badge wrap" :class="storageTestRes.ok ? 'ok' : 'danger'" style="align-self:flex-start">
+                  <span class="tag-dot"></span>{{ storageTestRes.message }}
+                </div>
+
+                <div class="ka-form-grid">
                   <div class="ka-field">
-                    <label>{{ t("settings.storageEndpointLabel") }}</label>
-                    <input v-model="storageForm.endpoint" class="ka-input mono" type="text" placeholder="https://<account_id>.r2.cloudflarestorage.com" />
+                    <label>{{ t("settings.storageTtlLabel") }}</label>
+                    <input v-model.number="storageForm.localMediaTtlHours" class="ka-input mono" type="number" min="0" max="8760" />
                   </div>
                   <div class="ka-field">
-                    <label>{{ t("settings.storageRegionLabel") }}</label>
-                    <input v-model="storageForm.region" class="ka-input mono" type="text" placeholder="auto" />
-                  </div>
-                  <div class="ka-field">
-                    <label>Access Key ID</label>
-                    <input v-model="storageForm.accessKeyId" class="ka-input mono" type="text" autocomplete="off" placeholder="R2 / S3 Access Key ID" />
-                  </div>
-                  <div class="ka-field">
-                    <label>Secret Access Key</label>
-                    <input
-                      v-model="storageForm.secretAccessKey"
-                      class="ka-input mono"
-                      type="password"
-                      autocomplete="new-password"
-                      :placeholder="storageForm.hasSecretAccessKey ? t('settings.feishuWebhookConfigured') : 'R2 / S3 Secret Access Key'"
-                    />
-                  </div>
-                  <div class="ka-field">
-                    <label>{{ t("settings.storageImageBucketLabel") }}</label>
-                    <input v-model="storageForm.imageBucket" class="ka-input mono" type="text" placeholder="aigate-images" />
-                  </div>
-                  <div class="ka-field">
-                    <label>{{ t("settings.storageMediaBucketLabel") }}</label>
-                    <input v-model="storageForm.mediaBucket" class="ka-input mono" type="text" placeholder="aigate-media" />
+                    <label>{{ t("settings.storageMaxVideoLabel") }}</label>
+                    <input v-model.number="storageForm.maxVideoIngestMb" class="ka-input mono" type="number" min="16" max="1024" />
                   </div>
                   <div class="ka-field full">
-                    <label>{{ t("settings.storagePublicImageLabel") }}</label>
-                    <input v-model="storageForm.publicImageOrigin" class="ka-input mono" type="text" placeholder="https://cdn.example.com" />
+                    <label>{{ t("settings.storagePublicMediaLabel") }}</label>
+                    <input v-model="storageForm.publicMediaOrigin" class="ka-input mono" type="text" placeholder="https://media.example.com" />
                   </div>
-                </template>
+
+                  <template v-if="storageForm.mode === 'r2'">
+                    <div class="ka-field">
+                      <label>{{ t("settings.storageEndpointLabel") }}</label>
+                      <input v-model="storageForm.endpoint" class="ka-input mono" type="text" placeholder="https://<account_id>.r2.cloudflarestorage.com" />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("settings.storageRegionLabel") }}</label>
+                      <input v-model="storageForm.region" class="ka-input mono" type="text" placeholder="auto" />
+                    </div>
+                    <div class="ka-field">
+                      <label>Access Key ID</label>
+                      <input v-model="storageForm.accessKeyId" class="ka-input mono" type="text" autocomplete="off" placeholder="R2 / S3 Access Key ID" />
+                    </div>
+                    <div class="ka-field">
+                      <label>Secret Access Key</label>
+                      <input
+                        v-model="storageForm.secretAccessKey"
+                        class="ka-input mono"
+                        type="password"
+                        autocomplete="new-password"
+                        :placeholder="storageForm.hasSecretAccessKey ? t('settings.feishuWebhookConfigured') : 'R2 / S3 Secret Access Key'"
+                      />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("settings.storageImageBucketLabel") }}</label>
+                      <input v-model="storageForm.imageBucket" class="ka-input mono" type="text" placeholder="aigate-images" />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("settings.storageMediaBucketLabel") }}</label>
+                      <input v-model="storageForm.mediaBucket" class="ka-input mono" type="text" placeholder="aigate-media" />
+                    </div>
+                    <div class="ka-field full">
+                      <label>{{ t("settings.storagePublicImageLabel") }}</label>
+                      <input v-model="storageForm.publicImageOrigin" class="ka-input mono" type="text" placeholder="https://cdn.example.com" />
+                    </div>
+                  </template>
+                </div>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- TAB 3: PRE-REQUEST CONTENT GUARD -->
+        <!-- TAB 3: PRE-REQUEST CONTENT GUARD (Clean flat sections, zero nested st-panel) -->
         <div v-else-if="store.settings.activeTab === 'guard'" class="cfg-pane">
-          <div class="st-panel">
-            <div class="st-panel-head">
-              <div class="st-panel-title">
-                <span>{{ t("settings.guardCardTitle") }}</span>
-                <span class="ka-badge" :class="guardForm.enabled ? 'ok' : ''">
-                  <span v-if="guardForm.enabled" class="tag-dot"></span>{{ guardForm.enabled ? t("settings.guardOnBadge") : t("settings.guardOffBadge") }}
-                </span>
+          <div class="ka-switch-group">
+            <label class="ka-switch-card">
+              <div class="ka-switch-info">
+                <strong style="display:inline-flex;align-items:center;gap:7px">
+                  <span>{{ t("settings.guardCardTitle") }}</span>
+                  <span class="ka-badge" :class="guardForm.enabled ? 'ok' : ''" style="height:18px;padding:0 7px;font-size:10px">
+                    <span v-if="guardForm.enabled" class="tag-dot"></span>{{ guardForm.enabled ? t("settings.guardOnBadge") : t("settings.guardOffBadge") }}
+                  </span>
+                </strong>
+                <small>{{ t("settings.guardCardDesc") }}</small>
               </div>
-              <div style="display:flex;align-items:center;gap:8px">
-                <input v-model="guardForm.enabled" type="checkbox" class="ka-toggle" />
-              </div>
-            </div>
-            <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
+              <input v-model="guardForm.enabled" type="checkbox" class="ka-toggle" />
+            </label>
+
+            <div class="cfg-card-body cfg-divider">
               <div class="ka-form-grid safety-resp-grid">
                 <div class="ka-field">
                   <label>{{ t("settings.guardSafetyStatusLabel") }}</label>
@@ -1062,17 +1189,20 @@ const feishuReady = computed(() => {
                 </div>
               </div>
 
-              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+              <div class="cfg-inline-row">
                 <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.guardScopeLabel") }}</span>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <button type="button" class="pol-pill" :class="{ 'is-on': guardForm.scopeImage }" @click="guardForm.scopeImage = !guardForm.scopeImage">
-                    <span class="pol-dot"></span>{{ t("settings.guardScopeImage") }}
+                <div class="alert-cat-chips">
+                  <button type="button" class="choice-chip" :class="{ 'is-on': guardForm.scopeImage }" @click="guardForm.scopeImage = !guardForm.scopeImage">
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.guardScopeImage") }}</span>
                   </button>
-                  <button type="button" class="pol-pill" :class="{ 'is-on': guardForm.scopeVideo }" @click="guardForm.scopeVideo = !guardForm.scopeVideo">
-                    <span class="pol-dot"></span>{{ t("settings.guardScopeVideo") }}
+                  <button type="button" class="choice-chip" :class="{ 'is-on': guardForm.scopeVideo }" @click="guardForm.scopeVideo = !guardForm.scopeVideo">
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.guardScopeVideo") }}</span>
                   </button>
-                  <button type="button" class="pol-pill" :class="{ 'is-on': guardForm.scopeText }" @click="guardForm.scopeText = !guardForm.scopeText">
-                    <span class="pol-dot"></span>{{ t("settings.guardScopeText") }}
+                  <button type="button" class="choice-chip" :class="{ 'is-on': guardForm.scopeText }" @click="guardForm.scopeText = !guardForm.scopeText">
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.guardScopeText") }}</span>
                   </button>
                 </div>
               </div>
@@ -1097,114 +1227,118 @@ const feishuReady = computed(() => {
                   ></textarea>
                 </div>
               </div>
+            </div>
+          </div>
 
-              <div class="ka-switch-group">
-                <label class="ka-switch-card" style="padding:10px 12px">
-                  <div class="ka-switch-info">
-                    <strong>{{ t("settings.guardAiTitle") }}</strong>
-                    <small>{{ t("settings.guardAiDesc") }}</small>
-                  </div>
-                  <input v-model="guardForm.aiEnabled" type="checkbox" class="ka-toggle" />
-                </label>
+          <div class="ka-switch-group">
+            <label class="ka-switch-card">
+              <div class="ka-switch-info">
+                <strong>{{ t("settings.guardAiTitle") }}</strong>
+                <small>{{ t("settings.guardAiDesc") }}</small>
+              </div>
+              <input v-model="guardForm.aiEnabled" type="checkbox" class="ka-toggle" />
+            </label>
 
-                <div v-if="guardForm.aiEnabled" class="fb-models-drawer" style="gap:10px">
-                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                    <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.guardAiModeLabel") }}</span>
-                    <SegmentedTabs v-model="guardForm.aiMode" :options="aiGuardModeOptions" size="xs" />
-                  </div>
-                  <div class="ka-form-grid">
-                    <div class="ka-field">
-                      <label>{{ t("settings.guardAiUrlLabel") }}</label>
-                      <input v-model="guardForm.aiBaseUrl" class="ka-input mono" type="text" placeholder="https://api.openai.com/v1" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.guardAiKeyLabel") }}</label>
-                      <input
-                        v-model="guardForm.aiApiKey"
-                        class="ka-input mono"
-                        type="password"
-                        autocomplete="new-password"
-                        :placeholder="guardForm.hasAiApiKey ? t('settings.feishuWebhookConfigured') : 'sk-...'"
-                      />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.guardAiModelLabel") }}</label>
-                      <input
-                        v-model="guardForm.aiModel"
-                        class="ka-input mono"
-                        type="text"
-                        :placeholder="guardForm.aiMode === 'moderation' ? 'omni-moderation-latest' : 'gpt-4o-mini'"
-                      />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.guardAiTimeoutLabel") }}</label>
-                      <input v-model.number="guardForm.aiTimeoutMs" class="ka-input mono" type="number" min="500" max="30000" step="500" />
-                    </div>
-                    <div v-if="guardForm.aiMode === 'chat'" class="ka-field full">
-                      <label>{{ t("settings.guardAiPromptLabel") }}</label>
-                      <textarea
-                        v-model="guardForm.aiPrompt"
-                        class="ka-input"
-                        rows="2"
-                        :placeholder="guardForm.defaultAiPrompt || t('settings.guardAiPromptPh')"
-                      ></textarea>
-                    </div>
-                  </div>
-                  <label class="ka-switch-card" style="padding:8px 12px">
-                    <div class="ka-switch-info">
-                      <strong>{{ t("settings.guardFailOpenTitle") }}</strong>
-                      <small>{{ t("settings.guardFailOpenDesc") }}</small>
-                    </div>
-                    <input v-model="guardForm.failOpen" type="checkbox" class="ka-toggle" />
-                  </label>
+            <div v-if="guardForm.aiEnabled" class="cfg-card-body cfg-divider">
+              <div class="cfg-inline-row">
+                <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.guardAiModeLabel") }}</span>
+                <SegmentedTabs v-model="guardForm.aiMode" :options="aiGuardModeOptions" size="xs" />
+              </div>
+              <div class="ka-form-grid">
+                <div class="ka-field">
+                  <label>{{ t("settings.guardAiUrlLabel") }}</label>
+                  <input v-model="guardForm.aiBaseUrl" class="ka-input mono" type="text" placeholder="https://api.openai.com/v1" />
+                </div>
+                <div class="ka-field">
+                  <label>{{ t("settings.guardAiKeyLabel") }}</label>
+                  <input
+                    v-model="guardForm.aiApiKey"
+                    class="ka-input mono"
+                    type="password"
+                    autocomplete="new-password"
+                    :placeholder="guardForm.hasAiApiKey ? t('settings.feishuWebhookConfigured') : 'sk-...'"
+                  />
+                </div>
+                <div class="ka-field">
+                  <label>{{ t("settings.guardAiModelLabel") }}</label>
+                  <input
+                    v-model="guardForm.aiModel"
+                    class="ka-input mono"
+                    type="text"
+                    :placeholder="guardForm.aiMode === 'moderation' ? 'omni-moderation-latest' : 'gpt-4o-mini'"
+                  />
+                </div>
+                <div class="ka-field">
+                  <label>{{ t("settings.guardAiTimeoutLabel") }}</label>
+                  <input v-model.number="guardForm.aiTimeoutMs" class="ka-input mono" type="number" min="500" max="30000" step="500" />
+                </div>
+                <div v-if="guardForm.aiMode === 'chat'" class="ka-field full">
+                  <label>{{ t("settings.guardAiPromptLabel") }}</label>
+                  <textarea
+                    v-model="guardForm.aiPrompt"
+                    class="ka-input"
+                    rows="2"
+                    :placeholder="guardForm.defaultAiPrompt || t('settings.guardAiPromptPh')"
+                  ></textarea>
                 </div>
               </div>
+              <label class="ka-switch-card" style="padding:8px 0 0">
+                <div class="ka-switch-info">
+                  <strong>{{ t("settings.guardFailOpenTitle") }}</strong>
+                  <small>{{ t("settings.guardFailOpenDesc") }}</small>
+                </div>
+                <input v-model="guardForm.failOpen" type="checkbox" class="ka-toggle" />
+              </label>
+            </div>
+          </div>
 
-              <div class="fb-models-drawer" style="gap:8px">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                  <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.guardTestTitle") }}</span>
-                  <SegmentedTabs v-model="guardTestScope" :options="guardTestScopeOptions" size="xs" />
-                </div>
-                <div class="guard-test-row">
-                  <input
-                    v-model="guardTestInput"
-                    class="ka-input"
-                    style="flex:1;min-width:0"
-                    type="text"
-                    :placeholder="t('settings.guardTestPh')"
-                    @keydown.enter.prevent="runGuardTest"
-                  />
-                  <button type="button" class="ka-btn" style="flex-shrink:0" :disabled="testingGuard" @click="runGuardTest">
-                    {{ testingGuard ? t("settings.testingBtn") : t("settings.guardTestBtn") }}
-                  </button>
-                </div>
-                <div v-if="guardTestRes" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                  <span class="ka-badge wrap" :class="!guardTestRes.ok ? 'danger' : (guardTestRes.allowed ? 'ok' : 'danger')">
-                    <span class="tag-dot"></span>
-                    <template v-if="!guardTestRes.ok">{{ guardTestRes.message }}</template>
-                    <template v-else-if="guardTestRes.allowed">{{ t("settings.guardTestAllowed", { stage: guardTestRes.stage, ms: guardTestRes.latencyMs }) }}</template>
-                    <template v-else>{{ t("settings.guardTestBlocked", { status: guardForm.safetyResponseStatus || 451, stage: guardTestRes.stage, ms: guardTestRes.latencyMs }) }}</template>
-                  </span>
-                  <span v-if="guardTestRes.reason" class="mono" style="font-size:11px;color:var(--st-text-3)">{{ guardTestRes.reason }}</span>
-                </div>
+          <div class="ka-switch-group">
+            <div class="cfg-compact-block">
+              <div class="cfg-compact-head">
+                <span style="font-size:12px;color:var(--st-text);font-weight:600">{{ t("settings.guardTestTitle") }}</span>
+                <SegmentedTabs v-model="guardTestScope" :options="guardTestScopeOptions" size="xs" />
+              </div>
+              <div class="guard-test-row">
+                <input
+                  v-model="guardTestInput"
+                  class="ka-input"
+                  style="flex:1;min-width:0"
+                  type="text"
+                  :placeholder="t('settings.guardTestPh')"
+                  @keydown.enter.prevent="runGuardTest"
+                />
+                <button type="button" class="ka-btn sm" style="flex-shrink:0" :disabled="testingGuard" @click="runGuardTest">
+                  {{ testingGuard ? t("settings.testingBtn") : t("settings.guardTestBtn") }}
+                </button>
+              </div>
+              <div v-if="guardTestRes" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+                <span class="ka-badge wrap" :class="!guardTestRes.ok ? 'danger' : (guardTestRes.allowed ? 'ok' : 'danger')">
+                  <span class="tag-dot"></span>
+                  <template v-if="!guardTestRes.ok">{{ guardTestRes.message }}</template>
+                  <template v-else-if="guardTestRes.allowed">{{ t("settings.guardTestAllowed", { stage: guardTestRes.stage, ms: guardTestRes.latencyMs }) }}</template>
+                  <template v-else>{{ t("settings.guardTestBlocked", { status: guardForm.safetyResponseStatus || 451, stage: guardTestRes.stage, ms: guardTestRes.latencyMs }) }}</template>
+                </span>
+                <span v-if="guardTestRes.reason" class="mono" style="font-size:11px;color:var(--st-text-3)">{{ guardTestRes.reason }}</span>
               </div>
             </div>
           </div>
         </div>
 
-        <!-- TAB 4: NEW-API SITES & NOTIFICATIONS -->
+        <!-- TAB 4: MONITOR SITES, GUEST PAGE & ALERTS/SECURITY (Clear instant vs form separation) -->
         <div v-else class="cfg-pane">
-          <div class="st-panel">
-            <div class="st-panel-head">
-              <div class="st-panel-title">
+          <div class="cfg-section">
+            <div class="cfg-section-head">
+              <div class="cfg-section-title">
                 <span>{{ t("settings.newApiSites") }}</span>
+                <span class="ka-badge ok" style="height:18px;padding:0 7px;font-size:10px">{{ t("settings.instantEffect") }}</span>
               </div>
-              <button type="button" class="ka-btn sm primary" @click="openAddSite">{{ t("settings.addSite") }}</button>
+              <button type="button" class="ka-btn xs primary" @click="openAddSite">{{ t("settings.addSite") }}</button>
             </div>
-            <div class="st-panel-body" style="display:flex;flex-direction:column;gap:8px;padding:12px 14px">
-              <div v-if="!monitorSites.length" style="padding:18px;text-align:center;color:var(--st-text-3);background:var(--st-inset);border-radius:12px;border:1px solid var(--st-border)">
-                {{ t("settings.sitesEmpty") }}
-              </div>
+
+            <div v-if="!monitorSites.length" style="padding:18px;text-align:center;color:var(--st-text-3);background:var(--st-inset);border-radius:12px;border:1px solid var(--st-border);font-size:12px">
+              {{ t("settings.sitesEmpty") }}
+            </div>
+            <div v-else style="display:flex;flex-direction:column;gap:8px">
               <div
                 v-for="s in monitorSites"
                 :key="s.id"
@@ -1255,10 +1389,12 @@ const feishuReady = computed(() => {
                     <div v-if="gl.collapsed.length > 0" class="site-grp-more-bar">
                       <button
                         type="button"
-                        class="ka-btn xs"
+                        class="cfg-fold-trigger"
+                        :class="{ 'is-open': store.settings.expandedInactiveSites[s.id] }"
                         @click="store.settings.expandedInactiveSites[s.id] = !store.settings.expandedInactiveSites[s.id]"
                       >
-                        {{ store.settings.expandedInactiveSites[s.id] ? t("settings.collapseInactive", { n: gl.collapsed.length }) : t("settings.expandInactive", { n: gl.collapsed.length }) }}
+                        <span class="chev">▸</span>
+                        <span>{{ store.settings.expandedInactiveSites[s.id] ? t("settings.collapseInactive", { n: gl.collapsed.length }) : t("settings.expandInactive", { n: gl.collapsed.length }) }}</span>
                       </button>
                     </div>
                     <div
@@ -1283,175 +1419,183 @@ const feishuReady = computed(() => {
                 </template>
               </div>
             </div>
+
+            <div class="ka-switch-group">
+              <div class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("settings.guestMode") }}</strong>
+                </div>
+                <div class="ka-switch-acts">
+                  <button v-if="guestModeChecked" type="button" class="ka-btn xs" @click="copyGuestStatusUrl">{{ t("settings.copyLink") }}</button>
+                  <input type="checkbox" class="ka-toggle" :checked="guestModeChecked" @change="toggleGuestModeImmediate" />
+                </div>
+              </div>
+              <div v-if="guestModeChecked && guestCandidateSites.length > 0" class="cfg-compact-block cfg-divider">
+                <span style="font-size:11px;color:var(--st-text-3)">{{ t("settings.guestVisibleSites") }}</span>
+                <div class="alert-cat-chips">
+                  <button
+                    v-for="ms in guestCandidateSites"
+                    :key="ms.id"
+                    type="button"
+                    class="choice-chip"
+                    :class="{ 'is-on': isSiteVisibleToGuest(ms.id) }"
+                    @click="toggleGuestSiteVisibility(ms.id)"
+                  >
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ ms.name || ms.id }}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div class="st-panel">
-            <div class="st-panel-head">
-              <div class="st-panel-title">
+          <div class="cfg-section">
+            <div class="cfg-section-head">
+              <div class="cfg-section-title">
                 <span>{{ t("settings.alertsSecurity") }}</span>
-                <span class="ka-badge" :class="{ ok: feishuReady }">
+                <span class="ka-badge" :class="{ ok: feishuReady }" style="height:18px;padding:0 7px;font-size:10px">
                   <span v-if="feishuReady" class="tag-dot"></span>{{ feishuReady ? t("settings.alertsReady") : t("common.unconfigured") }}
                 </span>
               </div>
-              <button type="button" class="ka-btn sm" :disabled="pushingFeishu" @click="pushFeishuTest">{{ t("settings.testPush") }}</button>
+              <button type="button" class="ka-btn xs" :disabled="pushingFeishu" @click="pushFeishuTest">{{ t("settings.testPush") }}</button>
             </div>
-            <div class="st-panel-body" style="display:flex;flex-direction:column;gap:10px;padding:12px 14px">
-              <div class="ka-switch-group">
-                <div class="ka-switch-card" style="padding:10px 14px">
-                  <div class="ka-switch-info">
-                    <strong>{{ t("settings.guestMode") }}</strong>
-                  </div>
-                  <div class="ka-switch-acts">
-                    <button v-if="guestModeChecked" type="button" class="ka-btn xs" @click="copyGuestStatusUrl">{{ t("settings.copyLink") }}</button>
-                    <input type="checkbox" class="ka-toggle" :checked="guestModeChecked" @change="toggleGuestModeImmediate" />
-                  </div>
-                </div>
-                <div v-if="guestModeChecked && guestCandidateSites.length > 0" class="fb-models-drawer">
-                  <div class="fb-models-head">
-                    <span>{{ t("settings.guestVisibleSites") }}</span>
-                  </div>
-                  <div class="alert-cat-chips">
-                    <button
-                      v-for="ms in guestCandidateSites"
-                      :key="ms.id"
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': isSiteVisibleToGuest(ms.id) }"
-                      @click="toggleGuestSiteVisibility(ms.id)"
-                    >
-                      <span class="pol-dot"></span><span>{{ ms.name || ms.id }}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-              <div class="ka-switch-group">
-                <label class="ka-switch-card" style="padding:10px 14px">
-                  <div class="ka-switch-info">
-                    <strong>{{ t("settings.feishuAlertTitle") }}</strong>
-                  </div>
-                  <input type="checkbox" class="ka-toggle" :checked="alertsChecked" @change="toggleAlertsImmediate" />
-                </label>
 
-                <div v-if="alertsChecked" class="fb-models-drawer alert-policy-box">
-                  <div class="fb-models-head">
-                    <span>{{ t("settings.alertPolicyTitle") }}</span>
-                    <span class="fb-quick-actions">
-                      <button type="button" class="ka-btn xs" @click="applyAlertPreset('calm')">{{ t("settings.alertPresetCalm") }}</button>
-                      <button type="button" class="ka-btn xs" @click="applyAlertPreset('sensitive')">{{ t("settings.alertPresetSensitive") }}</button>
-                      <button type="button" class="ka-btn xs" @click="applyAlertPreset('billing_only')">{{ t("settings.alertPresetBilling") }}</button>
-                    </span>
-                  </div>
-                  <div class="alert-cat-chips">
-                    <button
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': alertPolicyForm.notifyUpstreamFault }"
-                      @click="alertPolicyForm.notifyUpstreamFault = !alertPolicyForm.notifyUpstreamFault"
-                    >
-                      <span class="pol-dot"></span><span>{{ t("settings.alertCatFault") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': alertPolicyForm.notifyGroupHealth }"
-                      @click="alertPolicyForm.notifyGroupHealth = !alertPolicyForm.notifyGroupHealth"
-                    >
-                      <span class="pol-dot"></span><span>{{ t("settings.alertCatGroup") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': alertPolicyForm.notifyPoolHealth }"
-                      @click="alertPolicyForm.notifyPoolHealth = !alertPolicyForm.notifyPoolHealth"
-                    >
-                      <span class="pol-dot"></span><span>{{ t("settings.alertCatPool") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': alertPolicyForm.notifyLowBalance }"
-                      @click="alertPolicyForm.notifyLowBalance = !alertPolicyForm.notifyLowBalance"
-                    >
-                      <span class="pol-dot"></span><span>{{ t("settings.alertCatBalance") }}</span>
-                    </button>
-                    <button
-                      type="button"
-                      class="pol-pill"
-                      :class="{ 'is-on': alertPolicyForm.notifyRecovery }"
-                      @click="alertPolicyForm.notifyRecovery = !alertPolicyForm.notifyRecovery"
-                    >
-                      <span class="pol-dot"></span><span>{{ t("settings.alertCatRecovery") }}</span>
-                    </button>
-                  </div>
+            <div class="ka-switch-group">
+              <label class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("settings.feishuAlertTitle") }}</strong>
+                  <small>{{ t("settings.feishuAlertDesc") }}</small>
+                </div>
+                <input v-model="alertsChecked" type="checkbox" class="ka-toggle" />
+              </label>
+
+              <div v-if="alertsChecked" class="cfg-card-body cfg-divider alert-policy-box">
+                <div class="cfg-compact-head">
+                  <span style="font-size:11.5px;color:var(--st-text-2);font-weight:560">{{ t("settings.alertPolicyTitle") }}</span>
+                  <span class="fb-quick-actions">
+                    <button type="button" class="ka-btn xs" @click="applyAlertPreset('calm')">{{ t("settings.alertPresetCalm") }}</button>
+                    <button type="button" class="ka-btn xs" @click="applyAlertPreset('sensitive')">{{ t("settings.alertPresetSensitive") }}</button>
+                    <button type="button" class="ka-btn xs" @click="applyAlertPreset('billing_only')">{{ t("settings.alertPresetBilling") }}</button>
+                  </span>
+                </div>
+                <div class="alert-cat-chips">
                   <button
                     type="button"
-                    class="cfg-fold-trigger"
-                    :class="{ 'is-open': showAlertAdvanced }"
-                    @click="showAlertAdvanced = !showAlertAdvanced"
+                    class="choice-chip"
+                    :class="{ 'is-on': alertPolicyForm.notifyUpstreamFault }"
+                    @click="alertPolicyForm.notifyUpstreamFault = !alertPolicyForm.notifyUpstreamFault"
                   >
-                    <span class="chev">▸</span>
-                    <span>{{ t("settings.alertAdvancedToggle") }}</span>
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.alertCatFault") }}</span>
                   </button>
-                  <div v-if="showAlertAdvanced" class="alert-param-grid">
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertFaultHits") }}</label>
-                      <input v-model.number="alertPolicyForm.faultHitThreshold" class="ka-input mono" type="number" min="1" max="50" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertFaultCooldown") }}</label>
-                      <input v-model.number="alertPolicyForm.faultCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertBalanceCooldown") }}</label>
-                      <input v-model.number="alertPolicyForm.lowBalanceCooldownMin" class="ka-input mono" type="number" min="15" max="4320" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertGroupSamples") }}</label>
-                      <input v-model.number="alertPolicyForm.groupMinSamples" class="ka-input mono" type="number" min="1" max="1000" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertGroupRate") }}</label>
-                      <input v-model.number="alertPolicyForm.groupFailRatePct" class="ka-input mono" type="number" min="10" max="99" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertGroupStreak") }}</label>
-                      <input v-model.number="alertPolicyForm.groupConsecutiveChecks" class="ka-input mono" type="number" min="1" max="10" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertGroupCooldown") }}</label>
-                      <input v-model.number="alertPolicyForm.groupCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertPoolStreak") }}</label>
-                      <input v-model.number="alertPolicyForm.poolFailStreak" class="ka-input mono" type="number" min="1" max="10" />
-                    </div>
-                    <div class="ka-field">
-                      <label>{{ t("settings.alertPoolCooldown") }}</label>
-                      <input v-model.number="alertPolicyForm.poolCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
-                    </div>
+                  <button
+                    type="button"
+                    class="choice-chip"
+                    :class="{ 'is-on': alertPolicyForm.notifyGroupHealth }"
+                    @click="alertPolicyForm.notifyGroupHealth = !alertPolicyForm.notifyGroupHealth"
+                  >
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.alertCatGroup") }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="choice-chip"
+                    :class="{ 'is-on': alertPolicyForm.notifyPoolHealth }"
+                    @click="alertPolicyForm.notifyPoolHealth = !alertPolicyForm.notifyPoolHealth"
+                  >
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.alertCatPool") }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="choice-chip"
+                    :class="{ 'is-on': alertPolicyForm.notifyLowBalance }"
+                    @click="alertPolicyForm.notifyLowBalance = !alertPolicyForm.notifyLowBalance"
+                  >
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.alertCatBalance") }}</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="choice-chip"
+                    :class="{ 'is-on': alertPolicyForm.notifyRecovery }"
+                    @click="alertPolicyForm.notifyRecovery = !alertPolicyForm.notifyRecovery"
+                  >
+                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                    <span>{{ t("settings.alertCatRecovery") }}</span>
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  class="cfg-fold-trigger"
+                  :class="{ 'is-open': showAlertAdvanced }"
+                  @click="showAlertAdvanced = !showAlertAdvanced"
+                >
+                  <span class="chev">▸</span>
+                  <span>{{ t("settings.alertAdvancedToggle") }}</span>
+                </button>
+                <div v-if="showAlertAdvanced" class="alert-param-grid">
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertFaultHits") }}</label>
+                    <input v-model.number="alertPolicyForm.faultHitThreshold" class="ka-input mono" type="number" min="1" max="50" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertFaultCooldown") }}</label>
+                    <input v-model.number="alertPolicyForm.faultCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertBalanceCooldown") }}</label>
+                    <input v-model.number="alertPolicyForm.lowBalanceCooldownMin" class="ka-input mono" type="number" min="15" max="4320" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertGroupSamples") }}</label>
+                    <input v-model.number="alertPolicyForm.groupMinSamples" class="ka-input mono" type="number" min="1" max="1000" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertGroupRate") }}</label>
+                    <input v-model.number="alertPolicyForm.groupFailRatePct" class="ka-input mono" type="number" min="10" max="99" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertGroupStreak") }}</label>
+                    <input v-model.number="alertPolicyForm.groupConsecutiveChecks" class="ka-input mono" type="number" min="1" max="10" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertGroupCooldown") }}</label>
+                    <input v-model.number="alertPolicyForm.groupCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertPoolStreak") }}</label>
+                    <input v-model.number="alertPolicyForm.poolFailStreak" class="ka-input mono" type="number" min="1" max="10" />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("settings.alertPoolCooldown") }}</label>
+                    <input v-model.number="alertPolicyForm.poolCooldownMin" class="ka-input mono" type="number" min="5" max="1440" />
                   </div>
                 </div>
               </div>
-              <div class="ka-form-grid">
-                <div class="ka-field full">
-                  <label>{{ t("settings.feishuWebhookLabel") }}</label>
-                  <input
-                    v-model="feishuWebhookInput"
-                    class="ka-input mono"
-                    type="password"
-                    autocomplete="new-password"
-                    :placeholder="store.settings.data?.sources?.hasFeishuWebhook ? t('settings.feishuWebhookConfigured') : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'"
-                  />
-                </div>
-                <div class="ka-field full">
-                  <label>{{ t("settings.opsPwdLabel") }}</label>
-                  <input
-                    v-model="newOpsPwdInput"
-                    class="ka-input mono"
-                    type="password"
-                    autocomplete="new-password"
-                    :placeholder="t('settings.opsPwdPh')"
-                  />
+
+              <div class="cfg-card-body cfg-divider">
+                <div class="ka-form-grid">
+                  <div class="ka-field full">
+                    <label>{{ t("settings.feishuWebhookLabel") }}</label>
+                    <input
+                      v-model="feishuWebhookInput"
+                      class="ka-input mono"
+                      type="password"
+                      autocomplete="new-password"
+                      :placeholder="store.settings.data?.sources?.hasFeishuWebhook ? t('settings.feishuWebhookConfigured') : 'https://open.feishu.cn/open-apis/bot/v2/hook/...'"
+                    />
+                  </div>
+                  <div class="ka-field full">
+                    <label>{{ t("settings.opsPwdLabel") }}</label>
+                    <input
+                      v-model="newOpsPwdInput"
+                      class="ka-input mono"
+                      type="password"
+                      autocomplete="new-password"
+                      :placeholder="t('settings.opsPwdPh')"
+                    />
+                  </div>
                 </div>
               </div>
             </div>
@@ -1465,9 +1609,18 @@ const feishuReady = computed(() => {
             <span>{{ t("settings.reloadConfig") }}</span>
           </button>
           <div class="ka-modal-foot-actions">
-            <button v-if="store.settings.activeTab === 'storage'" type="button" class="ka-btn primary" :disabled="savingStorage" @click="saveStorageConfig">{{ t("common.save") }}</button>
-            <button v-else-if="store.settings.activeTab === 'guard'" type="button" class="ka-btn primary" :disabled="savingGuard" @click="saveGuardConfig">{{ t("common.save") }}</button>
-            <button v-else-if="store.settings.activeTab === 'sources'" type="button" class="ka-btn primary" @click="saveSources">{{ t("common.save") }}</button>
+            <template v-if="store.settings.activeTab === 'storage'">
+              <button type="button" class="ka-btn" @click="store.modals.settings = false">{{ t("common.close") }}</button>
+              <button type="button" class="ka-btn primary" :disabled="savingStorage" @click="saveStorageConfig">{{ savingStorage ? t("common.saving") : t("common.save") }}</button>
+            </template>
+            <template v-else-if="store.settings.activeTab === 'guard'">
+              <button type="button" class="ka-btn" @click="store.modals.settings = false">{{ t("common.close") }}</button>
+              <button type="button" class="ka-btn primary" :disabled="savingGuard" @click="saveGuardConfig">{{ savingGuard ? t("common.saving") : t("common.save") }}</button>
+            </template>
+            <template v-else-if="store.settings.activeTab === 'sources'">
+              <button type="button" class="ka-btn" @click="store.modals.settings = false">{{ t("common.close") }}</button>
+              <button type="button" class="ka-btn primary" :disabled="savingSources" @click="saveSources">{{ savingSources ? t("common.saving") : t("common.save") }}</button>
+            </template>
             <button v-else type="button" class="ka-btn primary" @click="store.modals.settings = false">{{ t("common.close") }}</button>
           </div>
         </footer>

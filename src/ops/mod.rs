@@ -1,4 +1,5 @@
 pub mod alerts;
+pub mod circuit;
 pub mod errors;
 pub mod fault_classifier;
 pub mod feishu;
@@ -18,7 +19,9 @@ pub(crate) use http::{parse_guard_line_list, parse_semver_tuple, sanitize_github
 #[cfg(test)]
 pub(crate) use http::{extract_cargo_toml_version, filter_stale_local_tags};
 
-use crate::config::{apply_controls_patch, verify_secret_constant_time, AppConfig, SERVICE_NAME, SERVICE_VERSION};
+use crate::config::{
+    apply_controls_patch, verify_secret_constant_time, AppConfig, HealthExcludeMask, SERVICE_NAME, SERVICE_VERSION,
+};
 use crate::ops::feishu::{cst_midnight_ms, format_cst_time, now_unix_ms, FeishuNotifier};
 use crate::ops::newapi::NewApiLogPoller;
 use crate::ops::poller::{
@@ -111,7 +114,12 @@ impl RawCounter {
     }
 
     pub fn finalize(&self, window_sec: u64) -> Value {
-        let valid_total = self.ok2xx + self.s429 + self.s5xx;
+        self.finalize_with(window_sec, HealthExcludeMask::default())
+    }
+
+    pub fn finalize_with(&self, window_sec: u64, mask: HealthExcludeMask) -> Value {
+        let err_count = mask.count_errors(self.s400, self.s451, self.s429, self.s5xx);
+        let valid_total = self.ok2xx.saturating_add(err_count);
         let valid_pct = if valid_total > 0 {
             ((self.ok2xx as f64 / valid_total as f64) * 10000.0).round() / 100.0
         } else {
@@ -136,7 +144,7 @@ impl RawCounter {
             "s451": self.s451,
             "s429": self.s429,
             "s5xx": self.s5xx,
-            "errCount": self.s429 + self.s5xx,
+            "errCount": err_count,
             "validTotal": valid_total,
             "validSuccessPct": valid_pct,
             "avgLatencyMs": avg_ms,
@@ -244,6 +252,10 @@ struct ChannelMinuteBucket {
     primary_ok: u64,
     primary_400: u64,
     primary_451: u64,
+    #[serde(default)]
+    primary_429: u64,
+    #[serde(default)]
+    primary_5xx: u64,
     fb_triggered: u64,
     fb_rescued: u64,
     fb_failed: u64,
@@ -329,6 +341,8 @@ pub(crate) struct NativeMinutePoint {
     pub(crate) ok: u64,
     pub(crate) s400: u64,
     pub(crate) s451: u64,
+    pub(crate) s429: u64,
+    pub(crate) s5xx: u64,
     pub(crate) err: u64,
     pub(crate) lat_sum_ms: u64,
     pub(crate) lat_cnt: u64,
@@ -399,6 +413,7 @@ pub struct OpsState {
     upstream_models: RwLock<HashMap<String, HashSet<String>>>,
     upstream_stats: Mutex<HashMap<String, UpstreamNodeStats>>,
     channel_stats: Mutex<HashMap<String, ChannelRouteStats>>,
+    pub(crate) breakers: Arc<circuit::RouteBreakerManager>,
     low_balance_alerts: Mutex<HashMap<String, i64>>,
     pool_rr_cursor: AtomicUsize,
     seen_groups: DashMap<String, String>,
@@ -509,6 +524,7 @@ impl OpsState {
             upstream_models: RwLock::new(HashMap::new()),
             upstream_stats: Mutex::new(upstream_stats_map),
             channel_stats: Mutex::new(channel_stats_map),
+            breakers: circuit::RouteBreakerManager::new(),
             low_balance_alerts: Mutex::new(HashMap::new()),
             pool_rr_cursor: AtomicUsize::new(0),
             seen_groups: DashMap::new(),
@@ -1907,8 +1923,30 @@ impl OpsState {
             "alertsMuted": ctrl.alerts_muted_until_ms > now,
             "alertsMutedUntilMs": ctrl.alerts_muted_until_ms,
             "alertPolicy": ctrl.alert_policy.normalized(),
+            "healthExcludeCodes": crate::config::normalize_health_exclude_codes(&ctrl.health_exclude_codes),
             "trustedCdnDomains": ctrl.trusted_cdn_domains,
         })
+    }
+
+    pub fn reset_circuit_breakers(&self, prefix: Option<&str>, model: Option<&str>) -> usize {
+        let cleared = self.breakers.reset(prefix, model);
+        self.invalidate_snapshot_caches();
+        let target = match (
+            prefix.map(|s| s.trim()).filter(|s| !s.is_empty()),
+            model.map(|s| s.trim()).filter(|s| !s.is_empty()),
+        ) {
+            (Some(p), Some(m)) => format!("{} / {}", p, m),
+            (Some(p), None) => format!("{} 全部模型", p),
+            (None, Some(m)) => format!("全部路由 / {}", m),
+            (None, None) => "全部熔断项".to_string(),
+        };
+        if cleared > 0 {
+            self.push_event(
+                "ops_control",
+                &format!("[熔断恢复] 管理员已手动恢复 {}（共 {} 项）", target, cleared),
+            );
+        }
+        cleared
     }
 
     pub fn build_settings_payload(&self) -> Value {
@@ -2755,6 +2793,31 @@ impl OpsState {
                         rc.fallback_origin = validate_pool_origin_url(&rc.fallback_origin).map_err(|e| format!("路由 `{}` 备上游地址无效: {}", rc.prefix, e))?;
                     }
                     rc.timeout_sec = rc.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(30, 1800));
+                    rc.primary_max_inflight = rc.primary_max_inflight.min(2000);
+                    rc.circuit_breaker_threshold = rc.effective_cb_threshold();
+                    rc.circuit_breaker_cooldown_sec = rc.effective_cb_cooldown_sec();
+                    rc.circuit_breaker_status.retain(|&c| (400..=599).contains(&c));
+                    rc.circuit_breaker_status.sort_unstable();
+                    rc.circuit_breaker_status.dedup();
+                    rc.model_resilience.retain_mut(|mr| {
+                        mr.model = mr.model.trim().to_string();
+                        if mr.model.is_empty() {
+                            return false;
+                        }
+                        if let Some(c) = mr.primary_max_inflight {
+                            mr.primary_max_inflight = Some(c.min(2000));
+                        }
+                        if let Some(th) = mr.circuit_breaker_threshold {
+                            mr.circuit_breaker_threshold = if th == 0 { None } else { Some(th.clamp(1, 50)) };
+                        }
+                        if let Some(cd) = mr.circuit_breaker_cooldown_sec {
+                            mr.circuit_breaker_cooldown_sec = if cd == 0 { None } else { Some(cd.clamp(15, 86400)) };
+                        }
+                        true
+                    });
+                    if !rc.circuit_breaker_enabled && !rc.model_resilience.iter().any(|mr| mr.circuit_breaker_enabled == Some(true)) {
+                        self.breakers.reset(Some(&rc.prefix), None);
+                    }
                     let prev_rc = existing_all.iter().find(|old| old.id == rc.id || old.prefix == rc.prefix);
                     for st in &mut rc.fallback_chain {
                         st.pools.retain(|p| !p.trim().is_empty());
@@ -3493,6 +3556,9 @@ impl OpsState {
                     if let Some(n) = payload.get("name").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
                         cur.name = n.to_string();
                     }
+                    if let Some(en) = payload.get("enabled").and_then(|v| v.as_bool()) {
+                        cur.enabled = en;
+                    }
                     if let Some(s) = payload.get("site").and_then(|v| v.as_str()) {
                         let clean = s.trim();
                         if !clean.is_empty() {
@@ -3820,6 +3886,8 @@ impl OpsState {
         let gw_grp_peak: HashMap<String, u64>;
         let gw_grp_models: HashMap<String, HashMap<String, u64>>;
         let mut gw_seen_groups_set: HashSet<String>;
+        let ctrl_snap = self.cfg.controls.read().clone();
+        let health_mask = HealthExcludeMask::from_codes(&ctrl_snap.health_exclude_codes);
         let empty_site_fallback = SiteTelemetry::new();
         let st_ring: Vec<MinuteBucket> = {
             let st_ref = sites_guard
@@ -3926,9 +3994,10 @@ impl OpsState {
                             merge_json_raw_stat(dst, w_val);
                         }
                     }
-                    merge_json_hourly24h(
+                    merge_json_hourly24h_with_mask(
                         route_hourly_24h.entry(def.id.clone()).or_insert([(0u64, 0u64); 24]),
                         g.get("hourly24h"),
+                        health_mask,
                     );
                     if let Some(models) = g.get("models").and_then(|v| v.as_array()) {
                         let g_mh = model_hourly_24h.entry(def.id.clone()).or_default();
@@ -3957,9 +4026,10 @@ impl OpsState {
                                     merge_json_raw_stat(dst, mw_val);
                                 }
                             }
-                            merge_json_hourly24h(
+                            merge_json_hourly24h_with_mask(
                                 g_mh.entry(m_name.to_string()).or_insert([(0u64, 0u64); 24]),
                                 m.get("hourly24h"),
+                                health_mask,
                             );
                         }
                     }
@@ -4325,7 +4395,6 @@ impl OpsState {
             peak_concurrency = gw_total_peak;
         }
 
-        let ctrl_snap = self.cfg.controls.read().clone();
         let mut windows_out = serde_json::Map::new();
 
         for (wk, min_from, w_sec) in win_defs {
@@ -4370,7 +4439,7 @@ impl OpsState {
                         if let Some(hi) = h_idx_24 {
                             let hb = route_hourly_24h.entry(rid.clone()).or_insert([(0u64, 0u64); 24]);
                             hb[hi].0 += rc.ok2xx;
-                            hb[hi].1 += rc.s429 + rc.s5xx;
+                            hb[hi].1 += health_mask.count_errors(rc.s400, rc.s451, rc.s429, rc.s5xx);
                         }
                     }
                     for (rid, mm) in &b.by_route_model {
@@ -4385,7 +4454,7 @@ impl OpsState {
                             if let (Some(hi), Some(mh_map)) = (h_idx_24, dst_mh.as_deref_mut()) {
                                 let hb = mh_map.entry(m_name.clone()).or_insert([(0u64, 0u64); 24]);
                                 hb[hi].0 += mc.ok2xx;
-                                hb[hi].1 += mc.s429 + mc.s5xx;
+                                hb[hi].1 += health_mask.count_errors(mc.s400, mc.s451, mc.s429, mc.s5xx);
                             }
                         }
                     }
@@ -4420,7 +4489,7 @@ impl OpsState {
                 if let Some(mm) = route_models.get(&def.id) {
                     for (m_name, mc) in mm {
                         if mc.total > 0 || use_native {
-                            let mut mv = mc.finalize(w_sec);
+                            let mut mv = mc.finalize_with(w_sec, health_mask);
                             mv["model"] = Value::String(m_name.clone());
                             models_arr.push((mc.total, m_name.clone(), mv));
                         }
@@ -4429,7 +4498,7 @@ impl OpsState {
                 models_arr.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
                 let models_json: Vec<Value> = models_arr.into_iter().map(|(_, _, v)| v).collect();
 
-                let mut r_obj = rc.finalize(w_sec);
+                let mut r_obj = rc.finalize_with(w_sec, health_mask);
                 r_obj["models"] = Value::Array(models_json);
                 r_obj["upstreams"] = Value::Array(Vec::new());
                 routes_json.insert(def.id.clone(), r_obj);
@@ -4456,12 +4525,12 @@ impl OpsState {
             windows_out.insert(
                 wk.to_string(),
                 json!({
-                    "gen": gen_acc.finalize(w_sec),
+                    "gen": gen_acc.finalize_with(w_sec, health_mask),
                     "families": {
-                        "banana": banana_acc.finalize(w_sec),
-                        "gptImage": gpt_acc.finalize(w_sec),
-                        "video": video_acc.finalize(w_sec),
-                        "drawGroup": draw_acc.finalize(w_sec),
+                        "banana": banana_acc.finalize_with(w_sec, health_mask),
+                        "gptImage": gpt_acc.finalize_with(w_sec, health_mask),
+                        "video": video_acc.finalize_with(w_sec, health_mask),
+                        "drawGroup": draw_acc.finalize_with(w_sec, health_mask),
                     },
                     "routes": routes_json,
                     "primaryDirectOk": eff_pri_ok,
@@ -4604,11 +4673,16 @@ impl OpsState {
                     }
                     if let Some(by_grp) = ns.minute_map.get(&m_id) {
                         for (def, pt) in by_grp.values() {
+                            let pt_err = if pt.s429 > 0 || pt.s5xx > 0 {
+                                health_mask.count_errors(pt.s400, pt.s451, pt.s429, pt.s5xx)
+                            } else {
+                                health_mask.count_errors(pt.s400, pt.s451, 0, pt.err)
+                            };
                             tot += pt.total;
                             ok += pt.ok;
                             s400 += pt.s400;
                             s451 += pt.s451;
-                            err += pt.err;
+                            err += pt_err;
                             lat_sum += pt.lat_sum_ms;
                             lat_cnt += pt.lat_cnt;
                             max_ms = max_ms.max(pt.max_ms);
@@ -4617,7 +4691,7 @@ impl OpsState {
                                 let acc_pt = per_grp_min.entry(def.id.clone()).or_default();
                                 acc_pt.total += pt.total;
                                 acc_pt.ok += pt.ok;
-                                acc_pt.err += pt.err;
+                                acc_pt.err += pt_err;
                                 acc_pt.lat_sum_ms += pt.lat_sum_ms;
                                 acc_pt.lat_cnt += pt.lat_cnt;
                                 acc_pt.max_ms = acc_pt.max_ms.max(pt.max_ms);
@@ -4697,7 +4771,7 @@ impl OpsState {
                     if let Some(gcol) = grp_series_map.get_mut(&def.id) {
                         gcol.total[i] = rc.total;
                         gcol.ok[i] = rc.ok2xx;
-                        let r_err = rc.s429 + rc.s5xx;
+                        let r_err = health_mask.count_errors(rc.s400, rc.s451, rc.s429, rc.s5xx);
                         gcol.err[i] = r_err;
                         let r_valid = rc.ok2xx + r_err;
                         if r_valid > 0 {
@@ -4734,7 +4808,7 @@ impl OpsState {
             col_ok[i] = gen_c.ok2xx;
             col_s400[i] = gen_c.s400;
             col_s451[i] = gen_c.s451;
-            let errs = gen_c.s429 + gen_c.s5xx;
+            let errs = health_mask.count_errors(gen_c.s400, gen_c.s451, gen_c.s429, gen_c.s5xx);
             col_err[i] = errs;
             let valid = gen_c.ok2xx + errs;
             if valid > 0 {
@@ -4844,6 +4918,7 @@ impl OpsState {
             "controls": self.get_controls_payload(),
             "accountPools": account_pools,
             "upstreamTelemetry": self.build_upstream_telemetry_json(),
+            "circuitBreakers": self.breakers.all_open_breakers(),
             "concurrency": {
                 "onlineWorkers": threads,
                 "configuredWorkers": threads,
@@ -5544,13 +5619,21 @@ fn merge_json_raw_stat(dst: &mut RawCounter, src: &Value) {
     }
 }
 
-fn merge_json_hourly24h(dst: &mut [(u64, u64); 24], val: Option<&Value>) {
+fn merge_json_hourly24h_with_mask(dst: &mut [(u64, u64); 24], val: Option<&Value>, mask: HealthExcludeMask) {
     let Some(arr) = val.and_then(|v| v.as_array()) else {
         return;
     };
     for (i, item) in arr.iter().take(24).enumerate() {
         if let Some(pair) = item.as_array() {
-            if pair.len() >= 2 {
+            if pair.len() >= 6 {
+                let ok = pair[0].as_u64().unwrap_or(0);
+                let s400 = pair[2].as_u64().unwrap_or(0);
+                let s451 = pair[3].as_u64().unwrap_or(0);
+                let s429 = pair[4].as_u64().unwrap_or(0);
+                let s5xx = pair[5].as_u64().unwrap_or(0);
+                dst[i].0 += ok;
+                dst[i].1 += mask.count_errors(s400, s451, s429, s5xx);
+            } else if pair.len() >= 2 {
                 dst[i].0 += pair[0].as_u64().unwrap_or(0);
                 dst[i].1 += pair[1].as_u64().unwrap_or(0);
             }
@@ -5850,6 +5933,10 @@ impl OpsState {
                 cb.primary_451 += 1;
             } else if is_400 {
                 cb.primary_400 += 1;
+            } else if is_429 {
+                cb.primary_429 += 1;
+            } else if is_5xx {
+                cb.primary_5xx += 1;
             }
             if cst.minutes.len() > MINUTE_RING_SIZE + 32 {
                 cst.minutes.retain(|m, _| *m >= min_allowed);
@@ -6084,6 +6171,8 @@ impl OpsState {
                     acc.primary_ok += b.primary_ok;
                     acc.primary_400 += b.primary_400;
                     acc.primary_451 += b.primary_451;
+                    acc.primary_429 += b.primary_429;
+                    acc.primary_5xx += b.primary_5xx;
                     acc.fb_triggered += b.fb_triggered;
                     acc.fb_rescued += b.fb_rescued;
                     acc.fb_failed += b.fb_failed;
@@ -6099,6 +6188,7 @@ impl OpsState {
 
         let round1 = |v: f64| (v * 10.0).round() / 10.0;
         let round2 = |v: f64| (v * 100.0).round() / 100.0;
+        let health_mask = HealthExcludeMask::from_codes(&self.cfg.controls.read().health_exclude_codes);
 
         let build_window = |mins: i64| -> Value {
             let mut nodes_out: Vec<Value> = Vec::new();
@@ -6107,6 +6197,8 @@ impl OpsState {
             let mut sum_alert_nodes = 0u64;
             let mut sum_calls = 0u64;
             let mut sum_ok = 0u64;
+            let mut sum_400 = 0u64;
+            let mut sum_451 = 0u64;
             let mut sum_429 = 0u64;
             let mut sum_5xx = 0u64;
             let mut sum_timeout = 0u64;
@@ -6127,7 +6219,7 @@ impl OpsState {
                 let st_opt = up_stats.get(&okey);
                 let b = agg_up(st_opt, mins);
                 let inflight = st_opt.map(|s| s.inflight).unwrap_or(0);
-                let valid_tot = b.ok + b.s429 + b.s5xx;
+                let valid_tot = health_mask.valid_total(b.ok, b.s400, b.s451, b.s429, b.s5xx);
                 let valid_pct = if valid_tot > 0 {
                     round2((b.ok as f64 / valid_tot as f64) * 100.0)
                 } else {
@@ -6185,6 +6277,8 @@ impl OpsState {
                 if !okey.is_empty() && counted_origins.insert(okey.clone()) {
                     sum_calls += b.total;
                     sum_ok += b.ok;
+                    sum_400 += b.s400;
+                    sum_451 += b.s451;
                     sum_429 += b.s429;
                     sum_5xx += b.s5xx;
                     sum_timeout += b.timeout;
@@ -6245,7 +6339,7 @@ impl OpsState {
                 let st_opt = up_stats.get(okey);
                 let b = agg_up(st_opt, mins);
                 let inflight = st_opt.map(|s| s.inflight).unwrap_or(0);
-                let valid_tot = b.ok + b.s429 + b.s5xx;
+                let valid_tot = health_mask.valid_total(b.ok, b.s400, b.s451, b.s429, b.s5xx);
                 let valid_pct = if valid_tot > 0 {
                     round2((b.ok as f64 / valid_tot as f64) * 100.0)
                 } else {
@@ -6278,6 +6372,8 @@ impl OpsState {
                 if counted_origins.insert(okey.clone()) {
                     sum_calls += b.total;
                     sum_ok += b.ok;
+                    sum_400 += b.s400;
+                    sum_451 += b.s451;
                     sum_429 += b.s429;
                     sum_5xx += b.s5xx;
                     sum_timeout += b.timeout;
@@ -6353,18 +6449,28 @@ impl OpsState {
                 let st_opt = ch_stats.get(&r.prefix);
                 let cb = agg_ch(st_opt, mins);
                 let inflight = st_opt.map(|s| s.inflight).unwrap_or(0);
-                let delivered_valid = cb.ok + cb.s429 + cb.s5xx;
+                let delivered_valid = health_mask.valid_total(cb.ok, cb.s400, cb.s451, cb.s429, cb.s5xx);
                 let delivered_pct = if delivered_valid > 0 {
                     round2((cb.ok as f64 / delivered_valid as f64) * 100.0)
                 } else {
                     100.0
                 };
-                let pri_valid = cb.primary_total.saturating_sub(cb.primary_400 + cb.primary_451);
+                let pri_other_err = cb
+                    .primary_total
+                    .saturating_sub(cb.primary_ok + cb.primary_400 + cb.primary_451 + cb.primary_429 + cb.primary_5xx);
+                let pri_valid = health_mask.valid_total(
+                    cb.primary_ok,
+                    cb.primary_400,
+                    cb.primary_451,
+                    cb.primary_429,
+                    cb.primary_5xx + pri_other_err,
+                );
                 let pri_pct = if pri_valid > 0 {
                     round2((cb.primary_ok as f64 / pri_valid as f64) * 100.0)
                 } else {
                     100.0
                 };
+                let br_snap = self.breakers.snapshot_for_route(&r.prefix);
                 let avg_sec = if cb.dur_cnt > 0 {
                     round1((cb.dur_sum_ms as f64 / cb.dur_cnt as f64) / 1000.0)
                 } else {
@@ -6449,6 +6555,16 @@ impl OpsState {
                     "hasFailover": has_failover,
                     "enableFallback": r.enable_fallback,
                     "sizeInterceptEnabled": r.size_intercept_enabled,
+                    "primaryMaxInflight": r.primary_max_inflight,
+                    "primaryInflight": br_snap.primary_inflight,
+                    "primaryOverflowCount": br_snap.primary_overflow_count,
+                    "circuitBreakerEnabled": r.circuit_breaker_enabled,
+                    "circuitBreakerThreshold": r.effective_cb_threshold(),
+                    "circuitBreakerCooldownSec": r.effective_cb_cooldown_sec(),
+                    "circuitBreakerStatus": r.circuit_breaker_status,
+                    "modelResilienceCount": r.model_resilience.len(),
+                    "circuitSkippedCount": br_snap.circuit_skipped_count,
+                    "openBreakers": br_snap.open_breakers,
                     "chainHealth": chain_health,
                     "inflight": inflight,
                     "total": cb.total,
@@ -6470,7 +6586,7 @@ impl OpsState {
                 }));
             }
 
-            let sum_valid_tot = sum_ok + sum_429 + sum_5xx;
+            let sum_valid_tot = health_mask.valid_total(sum_ok, sum_400, sum_451, sum_429, sum_5xx);
             let direct_valid_pct = if sum_valid_tot > 0 {
                 round2((sum_ok as f64 / sum_valid_tot as f64) * 100.0)
             } else {

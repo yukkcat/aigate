@@ -444,6 +444,12 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         enable_reverse_fallback: rev_fb,
         fallback_retries: None,
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: if is_self { "banana_as".into() } else if furl { "banana_url".into() } else { "banana_b64".into() },
         family: "banana".into(),
         in_draw_group: grp == "画图分组",
@@ -500,6 +506,12 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_codex".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -538,6 +550,12 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "seedream".into(),
             family: "other_image".into(),
             in_draw_group: true,
@@ -576,6 +594,12 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "grok".into(),
             family: "other_image".into(),
             in_draw_group: true,
@@ -658,6 +682,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             alerts_enabled: false,
             alerts_muted_until_ms: 0,
             alert_policy: Default::default(),
+            health_exclude_codes: aigate::config::default_health_exclude_codes(),
             trusted_cdn_domains: Vec::new(),
         }),
         scrubber,
@@ -2008,6 +2033,7 @@ folder = "ox"
             alerts_enabled: false,
             alerts_muted_until_ms: 0,
             alert_policy: Default::default(),
+            health_exclude_codes: aigate::config::default_health_exclude_codes(),
             trusted_cdn_domains: Vec::new(),
         }),
         scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
@@ -2581,6 +2607,7 @@ fn test_unified_per_group_model_fallback_isolation() {
         alerts_enabled: true,
         alerts_muted_until_ms: 0,
         alert_policy: Default::default(),
+        health_exclude_codes: aigate::config::default_health_exclude_codes(),
         trusted_cdn_domains: Vec::new(),
     };
 
@@ -3283,6 +3310,12 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_nofb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3321,6 +3354,12 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_withfb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3359,6 +3398,12 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "gem_nofb".into(),
             family: "banana".into(),
             in_draw_group: false,
@@ -3738,6 +3783,12 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_ad".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -3776,6 +3827,12 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_passthrough".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
@@ -4184,6 +4241,12 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -4222,6 +4285,12 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_dual".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -4593,6 +4662,12 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: "oai_v014".into(),
         family: "gpt_image".into(),
         in_draw_group: true,
@@ -5160,6 +5235,12 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: "vid_custom".into(),
         family: "video".into(),
         in_draw_group: false,
@@ -5463,6 +5544,12 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: "banana_url".into(),
         family: "banana".into(),
         in_draw_group: true,
@@ -5810,6 +5897,12 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_f".into(),
             family: "image".into(),
             in_draw_group: true,
@@ -5848,6 +5941,12 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "gem_f".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6241,6 +6340,12 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6279,6 +6384,12 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "banana_as_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -6689,6 +6800,12 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             enable_reverse_fallback: false,
             fallback_retries: Some(4),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "oai_chain".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -6727,6 +6844,12 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             enable_reverse_fallback: false,
             fallback_retries: Some(3),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "gem_chain".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -10837,6 +10960,12 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         enable_reverse_fallback: false,
         fallback_retries: Some(2),
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: "banana_chain_400".into(),
         family: "banana".into(),
         in_draw_group: true,
@@ -11115,6 +11244,12 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "banana_as_dual_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11159,6 +11294,12 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
             metric_route_id: "banana_dual_comm_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11475,6 +11616,12 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
         metric_route_id: "seed_oai".into(),
         family: "openai".into(),
         in_draw_group: false,
@@ -11813,6 +11960,484 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         "expected inherited channel model_map in path, got: {}",
         seen_gem_path.lock()
     );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let pri_gem_hits = Arc::new(AtomicUsize::new(0));
+    let fb_gem_hits = Arc::new(AtomicUsize::new(0));
+    let pri_fail_hot = Arc::new(AtomicBool::new(true));
+    let pri_oai_hits = Arc::new(AtomicUsize::new(0));
+    let fb_oai_hits = Arc::new(AtomicUsize::new(0));
+
+    let pgh = pri_gem_hits.clone();
+    let pfh = pri_fail_hot.clone();
+    let poh = pri_oai_hits.clone();
+    let pri_app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move || {
+                let poh = poh.clone();
+                async move {
+                    poh.fetch_add(1, Ordering::SeqCst);
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "chatcmpl-pri",
+                            "object": "chat.completion",
+                            "choices": [{ "index": 0, "message": { "role": "assistant", "content": "from-primary" }, "finish_reason": "stop" }]
+                        })),
+                    )
+                }
+            }),
+        )
+        .fallback(move |req: Request| {
+            let pgh = pgh.clone();
+            let pfh = pfh.clone();
+            async move {
+                let path = req.uri().path().to_string();
+                if !path.contains(":generateContent") {
+                    return (StatusCode::OK, Json(json!({ "data": [] })));
+                }
+                pgh.fetch_add(1, Ordering::SeqCst);
+                if path.contains("model-400") {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({ "error": { "code": 400, "message": "bad param" } })),
+                    );
+                }
+                if path.contains("model-hot") && pfh.load(Ordering::SeqCst) {
+                    return (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": { "code": 429, "message": "rate limit" } })),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "candidates": [{ "content": { "parts": [{ "text": "from-primary" }] } }]
+                    })),
+                )
+            }
+        });
+    let pri_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let pri_origin = format!("http://{}", pri_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(pri_l, pri_app).await;
+    });
+
+    let fgh = fb_gem_hits.clone();
+    let foh = fb_oai_hits.clone();
+    let fb_app = Router::new()
+        .route(
+            "/v1/chat/completions",
+            post(move || {
+                let foh = foh.clone();
+                async move {
+                    foh.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        Json(json!({
+                            "id": "chatcmpl-fb",
+                            "object": "chat.completion",
+                            "choices": [{ "index": 0, "message": { "role": "assistant", "content": "from-backup" }, "finish_reason": "stop" }]
+                        })),
+                    )
+                }
+            }),
+        )
+        .fallback(move |req: Request| {
+            let fgh = fgh.clone();
+            async move {
+                let path = req.uri().path().to_string();
+                if !path.contains(":generateContent") {
+                    return (StatusCode::OK, Json(json!({ "data": [] })));
+                }
+                fgh.fetch_add(1, Ordering::SeqCst);
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "candidates": [{ "content": { "parts": [{ "text": "from-backup" }] } }]
+                    })),
+                )
+            }
+        });
+    let fb_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let fb_origin = format!("http://{}", fb_l.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(fb_l, fb_app).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_cb_{}", uuid::Uuid::new_v4().simple()));
+
+    let fb_step = aigate::config::FallbackChainStep {
+        origin: fb_origin.clone(),
+        api_key: "sk-fb-test".into(),
+        has_api_key: true,
+        label: "Backup".into(),
+        self_pool_semantics: false,
+        enabled: true,
+        ..Default::default()
+    };
+
+    let routes = vec![
+        RouteConfig {
+            id: "cb_gem".into(),
+            label: "CB Gemini".into(),
+            prefix: "/cb-gem".into(),
+            kind: RouteKind::GeminiDual,
+            rule: "gemini-dual".into(),
+            primary_origin: pri_origin.clone(),
+            primary_pools: Vec::new(),
+            model_map: BTreeMap::new(),
+            oss_origin: String::new(),
+            fallback_origin: String::new(),
+            fallback_pools: Vec::new(),
+            fallback_chain: vec![fb_step.clone()],
+            fallback_group: "香蕉分组".into(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "cb".into(),
+            is_self_pool: true,
+            dual_protocol: true,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: false,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: false,
+            enable_fallback: true,
+            size_intercept_enabled: false,
+            enable_reverse_fallback: false,
+            fallback_retries: None,
+            timeout_sec: None,
+            primary_max_inflight: 0,
+            circuit_breaker_enabled: true,
+            circuit_breaker_threshold: 2,
+            circuit_breaker_cooldown_sec: 300,
+            circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
+            metric_route_id: "banana_as".into(),
+            family: "banana".into(),
+            in_draw_group: false,
+            internal_alias: false,
+        },
+        RouteConfig {
+            id: "cb_oai".into(),
+            label: "CB OpenAI".into(),
+            prefix: "/cb-oai".into(),
+            kind: RouteKind::OpenAi,
+            rule: "openai-standard".into(),
+            primary_origin: pri_origin.clone(),
+            primary_pools: Vec::new(),
+            model_map: BTreeMap::new(),
+            oss_origin: String::new(),
+            fallback_origin: String::new(),
+            fallback_pools: Vec::new(),
+            fallback_chain: vec![fb_step],
+            fallback_group: "oai".into(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "oai".into(),
+            is_self_pool: false,
+            dual_protocol: false,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: false,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: false,
+            enable_fallback: true,
+            size_intercept_enabled: false,
+            enable_reverse_fallback: false,
+            fallback_retries: None,
+            timeout_sec: None,
+            primary_max_inflight: 1,
+            circuit_breaker_enabled: true,
+            circuit_breaker_threshold: 2,
+            circuit_breaker_cooldown_sec: 300,
+            circuit_breaker_status: Vec::new(),
+            model_resilience: Vec::new(),
+            metric_route_id: "oai_self".into(),
+            family: "gpt_image".into(),
+            in_draw_group: false,
+            internal_alias: false,
+        },
+    ];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_bridge_cb".into(),
+        ops_token: "cb_ops_tok".into(),
+        internal_ops_key: "cb_int_key".into(),
+        tasks_dir: tmp_dir.join("data/tasks"),
+        data_dir: tmp_dir.join("data"),
+        local_storage_dir: tmp_dir.join("data/storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: pri_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([pri_origin.clone(), fb_origin.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            upstream_timeout_sec: 15,
+            hop_timeout_sec: 0,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[pri_origin.clone(), fb_origin.clone()], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::builder().no_proxy().build().unwrap();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    let gem_body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }],
+        "generationConfig": { "responseModalities": ["TEXT"] }
+    });
+
+    // 1. Two 429s on model-hot -> both rescued by backup & trip circuit breaker Open
+    for _ in 0..2 {
+        let r = http
+            .post(format!("{}/cb-gem/v1beta/models/model-hot:generateContent", gw_base))
+            .header("x-goog-api-key", "sk-caller")
+            .json(&gem_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let txt = r.text().await.unwrap();
+        assert!(txt.contains("from-backup"), "expected backup rescue, got {}", txt);
+    }
+    assert_eq!(pri_gem_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(fb_gem_hits.load(Ordering::SeqCst), 2);
+
+    // 2. 3rd request for model-hot -> circuit is OPEN -> skips primary completely (0 new primary hits!)
+    let r3 = http
+        .post(format!("{}/cb-gem/v1beta/models/model-hot:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&gem_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r3.status(), StatusCode::OK);
+    assert!(r3.text().await.unwrap().contains("from-backup"));
+    assert_eq!(pri_gem_hits.load(Ordering::SeqCst), 2, "open breaker must skip primary");
+    assert_eq!(fb_gem_hits.load(Ordering::SeqCst), 3);
+
+    // 3. Another model (`model-ok`) is NOT affected by `model-hot`'s breaker and hits primary directly
+    let r_ok = http
+        .post(format!("{}/cb-gem/v1beta/models/model-ok:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&gem_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_ok.status(), StatusCode::OK);
+    assert!(r_ok.text().await.unwrap().contains("from-primary"));
+    assert_eq!(pri_gem_hits.load(Ordering::SeqCst), 3);
+
+    // 4. Client 400 errors NEVER trip the circuit breaker (even 3 consecutive 400s)
+    for _ in 0..3 {
+        let r400 = http
+            .post(format!("{}/cb-gem/v1beta/models/model-400:generateContent", gw_base))
+            .header("x-goog-api-key", "sk-caller")
+            .json(&gem_body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r400.status(), StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(pri_gem_hits.load(Ordering::SeqCst), 6, "400 must never trip circuit breaker");
+
+    // 5. Inspect /ops/stats -> verify circuitBreakers & manual reset API
+    let stats1: Value = http
+        .get(format!("{}/ops/stats", gw_base))
+        .header("X-Ops-Token", "cb_ops_tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let open_cbs = stats1["circuitBreakers"].as_array().unwrap();
+    assert_eq!(open_cbs.len(), 1);
+    assert_eq!(open_cbs[0]["prefix"], "/cb-gem");
+    assert_eq!(open_cbs[0]["model"], "model-hot");
+    assert_eq!(open_cbs[0]["skippedCount"], 1);
+    let recent_events = stats1["recentEvents"].as_array().unwrap();
+    assert!(
+        recent_events.iter().any(|ev| ev["kind"] == "circuit_open"),
+        "Tripping breaker must record a dedicated circuit_open audit event, got {:?}",
+        recent_events
+    );
+
+    // Primary recovers + admin resets breaker manually -> next call hits primary again!
+    pri_fail_hot.store(false, Ordering::SeqCst);
+    let reset_resp: Value = http
+        .post(format!("{}/ops/circuit-breaker/reset", gw_base))
+        .header("X-Ops-Token", "cb_ops_tok")
+        .json(&json!({ "prefix": "/cb-gem", "model": "model-hot" }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(reset_resp["ok"], true);
+    assert_eq!(reset_resp["cleared"], 1);
+    let r_rec = http
+        .post(format!("{}/cb-gem/v1beta/models/model-hot:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&gem_body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(r_rec.status(), StatusCode::OK);
+    assert!(r_rec.text().await.unwrap().contains("from-primary"));
+    assert_eq!(pri_gem_hits.load(Ordering::SeqCst), 7);
+
+    // 6. Primary concurrency spillover (`primary_max_inflight = 1`) on /cb-oai:
+    //    2 simultaneous requests -> 1 hits primary, 1 overflows immediately to backup without tripping breaker!
+    let oai_body = json!({ "model": "gpt-test", "messages": [{ "role": "user", "content": "hi" }] });
+    let f1 = http
+        .post(format!("{}/cb-oai/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&oai_body)
+        .send();
+    let f2 = http
+        .post(format!("{}/cb-oai/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer sk-caller")
+        .json(&oai_body)
+        .send();
+    let (res1, res2) = tokio::join!(f1, f2);
+    let b1 = res1.unwrap().text().await.unwrap();
+    let b2 = res2.unwrap().text().await.unwrap();
+    assert_eq!(pri_oai_hits.load(Ordering::SeqCst), 1, "exactly 1 request should enter primary");
+    assert_eq!(fb_oai_hits.load(Ordering::SeqCst), 1, "overflow request should spill directly to backup");
+    assert!(
+        (b1.contains("from-primary") && b2.contains("from-backup"))
+            || (b2.contains("from-primary") && b1.contains("from-backup"))
+    );
+
+    // 7. Unified `healthExcludeCodes` dynamically recalculates validTotal / validSuccessPct across /ops/stats!
+    let stats_default: Value = http
+        .get(format!("{}/ops/stats", gw_base))
+        .header("X-Ops-Token", "cb_ops_tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(stats_default["controls"]["healthExcludeCodes"], json!(["400", "451"]));
+    let gen_def = &stats_default["windows"]["h24"]["gen"];
+    assert_eq!(gen_def["s400"], 3);
+    assert_eq!(gen_def["errCount"], 0);
+    assert_eq!(gen_def["validSuccessPct"], 100.0);
+
+    // Clear exclusions (`[]`) -> 400s now count as failures immediately on the SAME historical buckets!
+    let cfg_strict: Value = http
+        .post(format!("{}/ops/config", gw_base))
+        .header("X-Ops-Token", "cb_ops_tok")
+        .json(&json!({ "healthExcludeCodes": [] }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(cfg_strict["controls"]["healthExcludeCodes"], json!([]));
+    let stats_strict: Value = http
+        .get(format!("{}/ops/stats", gw_base))
+        .header("X-Ops-Token", "cb_ops_tok")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let gen_strict = &stats_strict["windows"]["h24"]["gen"];
+    assert_eq!(gen_strict["s400"], 3);
+    assert_eq!(gen_strict["errCount"], 3);
+    assert!(gen_strict["validSuccessPct"].as_f64().unwrap() < 100.0);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

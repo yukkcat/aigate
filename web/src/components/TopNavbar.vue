@@ -6,6 +6,8 @@ import { t, locale, LOCALE_LIST, setLocale, getLocaleMeta } from "../i18n";
 
 const langOpen = ref(false);
 const langWrapEl = ref(null);
+const logoutArmed = ref(false);
+let logoutArmTimer = null;
 let autoCheckTimer = null;
 
 const ICONS = {
@@ -26,9 +28,10 @@ const navOptions = computed(() => {
   const d = store.data;
   const h24Shrinks = Number(d?.windows?.h24?.sizeShrink || 0);
   const evCnt = h24Shrinks > 0 ? h24Shrinks : "";
+  const openCbCnt = Array.isArray(d?.circuitBreakers) ? d.circuitBreakers.length : 0;
   return [
     { value: "overview", label: t("nav.overview"), icon: ICONS.grid },
-    { value: "routes", label: t("nav.routes"), icon: ICONS.route },
+    { value: "routes", label: t("nav.routes"), icon: ICONS.route, count: openCbCnt > 0 ? openCbCnt : "", countTone: openCbCnt > 0 ? "warn" : "" },
     { value: "latency", label: t("nav.latency"), icon: ICONS.chart },
     { value: "events", label: t("nav.events"), icon: ICONS.activity, count: evCnt },
   ];
@@ -110,13 +113,15 @@ function onDocClick(ev) {
 
 function onDocKeydown(ev) {
   if (ev.key === "Escape" && langOpen.value) {
+    ev.preventDefault();
+    ev.stopPropagation();
     langOpen.value = false;
   }
 }
 
 onMounted(() => {
   document.addEventListener("click", onDocClick);
-  document.addEventListener("keydown", onDocKeydown);
+  document.addEventListener("keydown", onDocKeydown, true);
   if (!store.isGuest) {
     try {
       const cachedRaw = sessionStorage.getItem("aigate_upd_check_res");
@@ -137,8 +142,9 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   document.removeEventListener("click", onDocClick);
-  document.removeEventListener("keydown", onDocKeydown);
+  document.removeEventListener("keydown", onDocKeydown, true);
   if (autoCheckTimer) clearTimeout(autoCheckTimer);
+  if (logoutArmTimer) clearTimeout(logoutArmTimer);
 });
 
 function toggleSettingsPage() {
@@ -157,6 +163,14 @@ function selectPage(pageVal) {
 }
 
 async function logout() {
+  if (!logoutArmed.value) {
+    logoutArmed.value = true;
+    toast(t("nav.logoutConfirmToast"), "warn");
+    if (logoutArmTimer) clearTimeout(logoutArmTimer);
+    logoutArmTimer = setTimeout(() => { logoutArmed.value = false; }, 3200);
+    return;
+  }
+  logoutArmed.value = false;
   try {
     await fetch("/ops/logout", { method: "POST" });
   } catch (e) {}
@@ -262,7 +276,13 @@ async function logout() {
             <span>{{ t("nav.settingsShort") }}</span>
           </button>
 
-          <button type="button" class="ka-ghost-icon" :title="t('common.logout')" @click="logout">
+          <button
+            type="button"
+            class="ka-ghost-icon"
+            :class="{ 'is-danger-armed': logoutArmed }"
+            :title="logoutArmed ? t('nav.logoutConfirmTip') : t('common.logout')"
+            @click="logout"
+          >
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" x2="9" y1="12" y2="12"/></svg>
           </button>
         </template>

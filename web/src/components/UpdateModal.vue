@@ -506,9 +506,11 @@ onBeforeUnmount(() => {
 <template>
   <div class="ka-backdrop" :class="{ open: store.modals.updater }" @click.self="store.modals.updater = false">
     <section class="ka-modal upd-modal" role="dialog" aria-modal="true" :aria-label="t('updater.title')">
-      <!-- Minimalist Header -->
-      <header class="upd-head">
-        <strong class="upd-title">{{ t("updater.title") }}</strong>
+      <!-- Standard Unified Modal Header -->
+      <header class="ka-modal-head">
+        <div class="ka-modal-head-left">
+          <strong class="ka-modal-title">{{ t("updater.title") }}</strong>
+        </div>
         <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="store.modals.updater = false">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
         </button>

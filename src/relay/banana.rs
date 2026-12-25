@@ -1800,8 +1800,8 @@ async fn handle_banana_relay_inner(
         switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false);
     }
 
-    let mut target_sub_path = if let Some(pinned_p) = pinned_op_sub_path {
-        pinned_p
+    let mut target_sub_path = if let Some(ref pinned_p) = pinned_op_sub_path {
+        pinned_p.clone()
     } else if is_any_gemini_model_path {
         rewrite_gemini_subpath_model(sub_path, route_cfg.is_self_pool, model_map.as_ref(), state)
     } else {
@@ -1879,9 +1879,14 @@ async fn handle_banana_relay_inner(
     } else {
         relay_start_ms + total_budget_ms as i64
     };
+    let is_last_hop_hdr = headers
+        .get("x-aigate-last-hop")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
     let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
         let rem = (req_deadline_ms - now_unix_ms()).max(5_000) as u64;
-        if is_internal_fallback || has_failover {
+        if (is_internal_fallback && !is_last_hop_hdr) || has_failover {
             if let Some(hop_cap) = configured_hop_ms {
                 return rem.min(hop_cap);
             }
@@ -1892,15 +1897,16 @@ async fn handle_banana_relay_inner(
     // Helper closure to walk the route's unified ordered fallback chain (#1 -> #2 -> #3 ...)
     let rev_fb_key_cl = reverse_fb_key.clone();
     let caller_orig_key_cl = caller_orig_key.clone();
-    let attempt_self_pool_fallback = |reason: &str,
-                                      m_hint: &str,
-                                      fb_grp: &str,
-                                      min_edge: u64,
-                                      orig_headers: HeaderMap,
-                                      orig_method: Method,
-                                      orig_body: Bytes,
-                                      base_rc: RouteConfig,
-                                      is_shrink: bool| {
+    let dispatch_fallback_chain = |reason: &str,
+                                   m_hint: &str,
+                                   fb_grp: &str,
+                                   min_edge: u64,
+                                   orig_headers: HeaderMap,
+                                   orig_method: Method,
+                                   orig_body: Bytes,
+                                   base_rc: RouteConfig,
+                                   is_shrink: bool,
+                                   proactive_skip: bool| {
         let st_cl = state.clone();
         let reason_s = reason.to_string();
         let m_s = m_hint.to_string();
@@ -1921,21 +1927,32 @@ async fn handle_banana_relay_inner(
             } else {
                 st_cl.ops.effective_fallback_chain(&base_rc)
             };
-            let raw_trigger_status = extract_http_status_from_reason(&reason_s);
+            let raw_trigger_status = if proactive_skip {
+                None
+            } else {
+                extract_http_status_from_reason(&reason_s)
+            };
             let trigger_status = match raw_trigger_status {
                 Some(st) if is_upstream_schema_compat_error(st, &reason_s) => None,
                 other => other,
             };
             let any_step_accepts = chain.iter().any(|s| {
-                s.enabled && !s.is_empty_target() && (is_shrink || s.allows_trigger(trigger_status, &reason_s))
+                s.enabled
+                    && !s.is_empty_target()
+                    && (proactive_skip || is_shrink || s.allows_trigger(trigger_status, &reason_s))
             });
             if chain.is_empty() || !any_step_accepts {
                 return None;
             }
-            let Ok(_lease) = st_cl.ops.try_acquire_fallback_lease(&site_s, &grp_s, &m_s) else {
-                return None;
+            let _lease_opt = if proactive_skip {
+                None
+            } else {
+                let Ok(lease) = st_cl.ops.try_acquire_fallback_lease(&site_s, &grp_s, &m_s) else {
+                    return None;
+                };
+                st_cl.ops.record_upstream_failover_out(&base_rc.primary_origin);
+                Some(lease)
             };
-            st_cl.ops.record_upstream_failover_out(&base_rc.primary_origin);
             let fb_start = now_unix_ms();
             let base_rule = st_cl.cfg.resolve_route_rule(&base_rc);
             let is_pure_reverse = base_rc.enable_reverse_fallback && !base_rc.has_explicit_chain() && base_rc.fallback_pools.is_empty();
@@ -1954,6 +1971,7 @@ async fn handle_banana_relay_inner(
             let mut step_cursor = 0usize;
             let mut allow_fast_retry = true;
             let mut last_fb_outcome = String::from("no_matching_pool");
+            let mut last_proactive_err_resp: Option<Response> = None;
 
             for attempt_idx in 0..max_attempts {
                 if now_unix_ms() >= req_deadline_ms - 5_000 {
@@ -1966,7 +1984,7 @@ async fn handle_banana_relay_inner(
 
                 while step_cursor < chain.len() {
                     let step = &chain[step_cursor];
-                    if !is_shrink && !step.allows_trigger(trigger_status, &reason_s) {
+                    if !proactive_skip && !is_shrink && !step.allows_trigger(trigger_status, &reason_s) {
                         step_cursor += 1;
                         continue;
                     }
@@ -2008,7 +2026,9 @@ async fn handle_banana_relay_inner(
                         vec![base_primary_trimmed.clone()]
                     };
                     for step in &chain {
-                        if (!is_shrink && !step.allows_trigger(trigger_status, &reason_s)) || !step.self_pool_semantics {
+                        if (!proactive_skip && !is_shrink && !step.allows_trigger(trigger_status, &reason_s))
+                            || !step.self_pool_semantics
+                        {
                             continue;
                         }
                         if let Some(cand) = st_cl
@@ -2041,6 +2061,7 @@ async fn handle_banana_relay_inner(
                             | "x-primary-fallback-key"
                             | "x-fallback-primary-key"
                             | "x-aigate-fb-pool-id"
+                            | "x-aigate-last-hop"
                             | "content-length"
                             | "host"
                     ) {
@@ -2055,6 +2076,9 @@ async fn handle_banana_relay_inner(
                 }
                 if let Ok(hv) = HeaderValue::from_str(&req_deadline_ms.to_string()) {
                     fb_headers.insert("x-aigate-deadline-ms", hv);
+                }
+                if step_cursor >= chain.len() {
+                    fb_headers.insert("x-aigate-last-hop", HeaderValue::from_static("1"));
                 }
                 if !cand.api_key.is_empty() {
                     if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", cand.api_key)) {
@@ -2101,23 +2125,40 @@ async fn handle_banana_relay_inner(
                 dummy_tracker.complete(if is_safety_block { 451 } else { code });
 
                 if is_safety_block {
-                    let dur = (now_unix_ms() - fb_start).max(0) as u64;
-                    let detail = format!("http_{}", code);
-                    st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, &detail, false, true, dur);
-                    st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, false, true);
+                    if !proactive_skip {
+                        let dur = (now_unix_ms() - fb_start).max(0) as u64;
+                        let detail = format!("http_{}", code);
+                        st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, &detail, false, true, dur);
+                        st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, false, true);
+                    }
                     return Some(fb_resp);
                 }
                 if (200..300).contains(&code) {
                     let _ = min_edge;
-                    let dur = (now_unix_ms() - fb_start).max(0) as u64;
-                    st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, "ok", true, false, dur);
-                    st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, true, false);
+                    if !proactive_skip {
+                        let dur = (now_unix_ms() - fb_start).max(0) as u64;
+                        st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, "ok", true, false, dur);
+                        st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, true, false);
+                    }
                     return Some(fb_resp);
                 }
-                let fb_body_snippet = match axum::body::to_bytes(fb_resp.into_body(), 16 * 1024).await {
-                    Ok(b) => String::from_utf8_lossy(&b).to_string(),
-                    Err(_) => String::new(),
-                };
+                let fb_ct_hdr = fb_resp
+                    .headers()
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("application/json")
+                    .to_string();
+                let fb_status_obj = fb_resp.status();
+                let fb_body_bytes = axum::body::to_bytes(fb_resp.into_body(), 64 * 1024).await.unwrap_or_default();
+                let fb_body_snippet = String::from_utf8_lossy(&fb_body_bytes).to_string();
+                if proactive_skip {
+                    last_proactive_err_resp = Some(crate::relay::finalize_response(
+                        Response::builder()
+                            .status(fb_status_obj)
+                            .header(header::CONTENT_TYPE, fb_ct_hdr),
+                        Body::from(fb_body_bytes),
+                    ));
+                }
                 last_fb_outcome = crate::ops::format_upstream_error_reason(
                     code,
                     &fb_body_snippet,
@@ -2135,11 +2176,36 @@ async fn handle_banana_relay_inner(
                 }
             }
 
+            if proactive_skip {
+                return last_proactive_err_resp;
+            }
             let dur = (now_unix_ms() - fb_start).max(0) as u64;
             st_cl.ops.record_fallback_end_with_detail(&site_s, &grp_s, &m_s, &reason_s, &last_fb_outcome, false, false, dur);
             st_cl.ops.record_channel_fallback_outcome(&base_rc.prefix, false, false);
             None
         }
+    };
+    let attempt_self_pool_fallback = |reason: &str,
+                                      m_hint: &str,
+                                      fb_grp: &str,
+                                      min_edge: u64,
+                                      orig_headers: HeaderMap,
+                                      orig_method: Method,
+                                      orig_body: Bytes,
+                                      base_rc: RouteConfig,
+                                      is_shrink: bool| {
+        dispatch_fallback_chain(
+            reason,
+            m_hint,
+            fb_grp,
+            min_edge,
+            orig_headers,
+            orig_method,
+            orig_body,
+            base_rc,
+            is_shrink,
+            false,
+        )
     };
 
     // Parse & transform request body
@@ -2347,6 +2413,33 @@ async fn handle_banana_relay_inner(
                         let up_lbl = if route_cfg.is_self_pool { "自建号池" } else { "主线路" };
                         let allow_fanout = state.cfg.active_image_batch_fanout()
                             && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
+                        let (can_fb_img, fb_grp_img) = check_fallback_allowed(&model_hint, &route_cfg, false);
+                        let mut pri_guard_img: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
+                        if !is_internal_fallback && pinned_op_sub_path.is_none() {
+                            match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_img) {
+                                crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
+                                    pri_guard_img = Some(g);
+                                }
+                                crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                                    if let Some(fb_resp) = dispatch_fallback_chain(
+                                        skip_reason.as_tag(),
+                                        &model_hint,
+                                        &fb_grp_img,
+                                        min_required_long_edge,
+                                        headers.clone(),
+                                        method.clone(),
+                                        raw_bytes.clone(),
+                                        route_cfg.clone(),
+                                        false,
+                                        true,
+                                    )
+                                    .await
+                                    {
+                                        return fb_resp;
+                                    }
+                                }
+                            }
+                        }
                         let bridge_out = run_gemini_images_bridge(
                             state,
                             site,
@@ -2366,7 +2459,7 @@ async fn handle_banana_relay_inner(
                             out_comp_json,
                             &bg_str,
                             &task_str,
-                            compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
+                            compute_hop_timeout_ms(can_fb_img),
                             caller_wants_b64,
                             &route_cfg.folder,
                             &public_origin,
@@ -2382,6 +2475,30 @@ async fn handle_banana_relay_inner(
                             relay_start_ms,
                         )
                         .await;
+                        if let Some(pg) = pri_guard_img.take() {
+                            let ev_opt = if bridge_out.ok {
+                                pg.record_success()
+                            } else if !bridge_out.shrank
+                                && route_cfg.should_trip_circuit(
+                                    &route_rule.failover,
+                                    bridge_out.status,
+                                    &bridge_out.error_detail,
+                                    &model_hint,
+                                )
+                            {
+                                pg.record_failure(
+                                    route_cfg.effective_cb_threshold(),
+                                    route_cfg.effective_cb_cooldown_sec(),
+                                    bridge_out.status,
+                                    &bridge_out.error_detail,
+                                )
+                            } else {
+                                pg.record_neutral()
+                            };
+                            if let Some(ev) = ev_opt {
+                                state.ops.push_event(ev.kind, &ev.summary);
+                            }
+                        }
                         if bridge_out.ok {
                             if let Some(resp) = bridge_out.response {
                                 return resp;
@@ -2719,6 +2836,33 @@ async fn handle_banana_relay_inner(
                     let up_lbl = if route_cfg.is_self_pool { "自建号池" } else { "主线路" };
                     let allow_fanout = state.cfg.active_image_batch_fanout()
                         && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
+                    let (can_fb_chat, fb_grp_chat) = check_fallback_allowed(&model_hint, &route_cfg, false);
+                    let mut pri_guard_chat: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
+                    if !is_internal_fallback && pinned_op_sub_path.is_none() {
+                        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_chat) {
+                            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
+                                pri_guard_chat = Some(g);
+                            }
+                            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                                if let Some(fb_resp) = dispatch_fallback_chain(
+                                    skip_reason.as_tag(),
+                                    &model_hint,
+                                    &fb_grp_chat,
+                                    min_required_long_edge,
+                                    headers.clone(),
+                                    method.clone(),
+                                    raw_bytes.clone(),
+                                    route_cfg.clone(),
+                                    false,
+                                    true,
+                                )
+                                .await
+                                {
+                                    return fb_resp;
+                                }
+                            }
+                        }
+                    }
                     let bridge_out = run_gemini_images_bridge(
                         state,
                         site,
@@ -2738,7 +2882,7 @@ async fn handle_banana_relay_inner(
                         out_comp,
                         &bg_str,
                         &task_str,
-                        compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
+                        compute_hop_timeout_ms(can_fb_chat),
                         false,
                         &route_cfg.folder,
                         &public_origin,
@@ -2754,6 +2898,30 @@ async fn handle_banana_relay_inner(
                         relay_start_ms,
                     )
                     .await;
+                    if let Some(pg) = pri_guard_chat.take() {
+                        let ev_opt = if bridge_out.ok {
+                            pg.record_success()
+                        } else if !bridge_out.shrank
+                            && route_cfg.should_trip_circuit(
+                                &route_rule.failover,
+                                bridge_out.status,
+                                &bridge_out.error_detail,
+                                &model_hint,
+                            )
+                        {
+                            pg.record_failure(
+                                route_cfg.effective_cb_threshold(),
+                                route_cfg.effective_cb_cooldown_sec(),
+                                bridge_out.status,
+                                &bridge_out.error_detail,
+                            )
+                        } else {
+                            pg.record_neutral()
+                        };
+                        if let Some(ev) = ev_opt {
+                            state.ops.push_event(ev.kind, &ev.summary);
+                        }
+                    }
                     if bridge_out.ok {
                         if let Some(out_json) = bridge_out.out_json {
                             let resp_model = if model_hint.is_empty() {
@@ -2982,6 +3150,33 @@ async fn handle_banana_relay_inner(
                     let up_lbl = if route_cfg.is_self_pool { "自建号池" } else { "主线路" };
                     let allow_fanout = state.cfg.active_image_batch_fanout()
                         && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
+                    let (can_fb_mp, fb_grp_mp) = check_fallback_allowed(&model_hint, &route_cfg, false);
+                    let mut pri_guard_mp: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
+                    if !is_internal_fallback && pinned_op_sub_path.is_none() {
+                        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_mp) {
+                            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
+                                pri_guard_mp = Some(g);
+                            }
+                            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                                if let Some(fb_resp) = dispatch_fallback_chain(
+                                    skip_reason.as_tag(),
+                                    &model_hint,
+                                    &fb_grp_mp,
+                                    min_required_long_edge,
+                                    headers.clone(),
+                                    method.clone(),
+                                    raw_bytes.clone(),
+                                    route_cfg.clone(),
+                                    false,
+                                    true,
+                                )
+                                .await
+                                {
+                                    return fb_resp;
+                                }
+                            }
+                        }
+                    }
                     let mp_out = run_gemini_images_bridge(
                         state,
                         site,
@@ -3001,7 +3196,7 @@ async fn handle_banana_relay_inner(
                         comp_mp,
                         &bg_mp,
                         &task_mp,
-                        compute_hop_timeout_ms(check_fallback_allowed(&model_hint, &route_cfg, false).0),
+                        compute_hop_timeout_ms(can_fb_mp),
                         caller_wants_b64,
                         &route_cfg.folder,
                         &public_origin,
@@ -3017,6 +3212,30 @@ async fn handle_banana_relay_inner(
                         relay_start_ms,
                     )
                     .await;
+                    if let Some(pg) = pri_guard_mp.take() {
+                        let ev_opt = if mp_out.ok {
+                            pg.record_success()
+                        } else if !mp_out.shrank
+                            && route_cfg.should_trip_circuit(
+                                &route_rule.failover,
+                                mp_out.status,
+                                &mp_out.error_detail,
+                                &model_hint,
+                            )
+                        {
+                            pg.record_failure(
+                                route_cfg.effective_cb_threshold(),
+                                route_cfg.effective_cb_cooldown_sec(),
+                                mp_out.status,
+                                &mp_out.error_detail,
+                            )
+                        } else {
+                            pg.record_neutral()
+                        };
+                        if let Some(ev) = ev_opt {
+                            state.ops.push_event(ev.kind, &ev.summary);
+                        }
+                    }
                     if mp_out.ok {
                         if let Some(resp) = mp_out.response {
                             return resp;
@@ -3177,6 +3396,32 @@ async fn handle_banana_relay_inner(
 
     let (can_attempt_fallback, fb_group_key) = check_fallback_allowed(&model_hint, &route_cfg, false);
     let (can_shrink_fallback, _) = check_fallback_allowed(&model_hint, &route_cfg, true);
+    let mut pri_guard_direct: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
+    if !is_internal_fallback && pinned_op_sub_path.is_none() {
+        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_attempt_fallback) {
+            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
+                pri_guard_direct = Some(g);
+            }
+            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                if let Some(fb_resp) = dispatch_fallback_chain(
+                    skip_reason.as_tag(),
+                    &model_hint,
+                    &fb_group_key,
+                    min_required_long_edge,
+                    headers.clone(),
+                    method.clone(),
+                    raw_bytes.clone(),
+                    route_cfg.clone(),
+                    false,
+                    true,
+                )
+                .await
+                {
+                    return fb_resp;
+                }
+            }
+        }
+    }
     let timeout_ms = compute_hop_timeout_ms(can_attempt_fallback);
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
@@ -3250,6 +3495,21 @@ async fn handle_banana_relay_inner(
                 Some(&upstream_origin),
             );
             up_guard.finish(out_st.as_u16(), is_to, &net_reason);
+            if let Some(pg) = pri_guard_direct.take() {
+                let ev_opt = if route_cfg.should_trip_circuit(&route_rule.failover, out_st.as_u16(), &net_reason, &model_hint) {
+                    pg.record_failure(
+                        route_cfg.effective_cb_threshold(),
+                        route_cfg.effective_cb_cooldown_sec(),
+                        out_st.as_u16(),
+                        &net_reason,
+                    )
+                } else {
+                    pg.record_neutral()
+                };
+                if let Some(ev) = ev_opt {
+                    state.ops.push_event(ev.kind, &ev.summary);
+                }
+            }
             if can_attempt_fallback {
                 if let Some(fb_resp) = attempt_self_pool_fallback(
                     &net_reason,
@@ -3289,6 +3549,11 @@ async fn handle_banana_relay_inner(
 
     if up_status_u16 == 451 {
         up_guard.finish(451, false, "");
+        if let Some(pg) = pri_guard_direct.take() {
+            if let Some(ev) = pg.record_neutral() {
+                state.ops.push_event(ev.kind, &ev.summary);
+            }
+        }
         let gcfg = &state.cfg.active_content_guard().config;
         return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
     }
@@ -3304,6 +3569,11 @@ async fn handle_banana_relay_inner(
         let err_body_txt = upstream_resp.text().await.unwrap_or_default();
         if matches!(up_status_u16, 400 | 403 | 422 | 500 | 502 | 503) && is_upstream_safety_block(&err_body_txt) {
             up_guard.finish(451, false, "");
+            if let Some(pg) = pri_guard_direct.take() {
+                if let Some(ev) = pg.record_neutral() {
+                    state.ops.push_event(ev.kind, &ev.summary);
+                }
+            }
             let gcfg = &state.cfg.active_content_guard().config;
             return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
         }
@@ -3315,6 +3585,23 @@ async fn handle_banana_relay_inner(
         );
         up_guard.finish(up_status_u16, up_status_u16 == 504, &up_err_summary);
         let ops_fault = crate::config::detect_upstream_ops_fault(up_status_u16, &err_body_txt);
+        if let Some(pg) = pri_guard_direct.take() {
+            let ev_opt = if ops_fault.is_some()
+                || route_cfg.should_trip_circuit(&route_rule.failover, up_status_u16, &err_body_txt, &model_hint)
+            {
+                pg.record_failure(
+                    route_cfg.effective_cb_threshold(),
+                    route_cfg.effective_cb_cooldown_sec(),
+                    up_status_u16,
+                    &up_err_summary,
+                )
+            } else {
+                pg.record_neutral()
+            };
+            if let Some(ev) = ev_opt {
+                state.ops.push_event(ev.kind, &ev.summary);
+            }
+        }
         if let Some(fault) = ops_fault {
             state.ops.spawn_upstream_ops_fault_alert(
                 site,
@@ -3388,6 +3675,11 @@ async fn handle_banana_relay_inner(
 
     // SSE Streaming (:streamGenerateContent or Chat SSE)
     if up_ct.to_ascii_lowercase().contains("event-stream") {
+        if let Some(pg) = pri_guard_direct.take() {
+            if let Some(ev) = pg.record_success() {
+                state.ops.push_event(ev.kind, &ev.summary);
+            }
+        }
         if is_gemini_endpoint && up_status.is_success() {
             let st_cl = state.clone();
             let fld_cl = route_cfg.folder.clone();
@@ -3449,12 +3741,27 @@ async fn handle_banana_relay_inner(
         let mut raw_text = match upstream_resp.text().await {
             Ok(t) => t,
             Err(read_err) => {
+                let read_reason = crate::ops::format_reqwest_error_reason(
+                    &read_err,
+                    &state.cfg.scrubber,
+                    Some(&upstream_origin),
+                );
+                if let Some(pg) = pri_guard_direct.take() {
+                    let ev_opt = if route_cfg.should_trip_circuit(&route_rule.failover, 502, &read_reason, &model_hint) {
+                        pg.record_failure(
+                            route_cfg.effective_cb_threshold(),
+                            route_cfg.effective_cb_cooldown_sec(),
+                            502,
+                            &read_reason,
+                        )
+                    } else {
+                        pg.record_neutral()
+                    };
+                    if let Some(ev) = ev_opt {
+                        state.ops.push_event(ev.kind, &ev.summary);
+                    }
+                }
                 if can_attempt_fallback {
-                    let read_reason = crate::ops::format_reqwest_error_reason(
-                        &read_err,
-                        &state.cfg.scrubber,
-                        Some(&upstream_origin),
-                    );
                     if let Some(fb_resp) = attempt_self_pool_fallback(
                         &read_reason,
                         &model_hint,
@@ -3481,10 +3788,32 @@ async fn handle_banana_relay_inner(
             if let Some(mut parsed) = parsed_opt {
                 if let Some((emb_st, emb_msg)) = extract_embedded_upstream_error(&parsed) {
                     if emb_st == 451 || is_upstream_safety_block(&emb_msg) {
+                        if let Some(pg) = pri_guard_direct.take() {
+                            if let Some(ev) = pg.record_neutral() {
+                                state.ops.push_event(ev.kind, &ev.summary);
+                            }
+                        }
                         let gcfg = &state.cfg.active_content_guard().config;
                         return crate::moderation::build_upstream_safety_response(is_gemini_wire_endpoint, gcfg);
                     }
                     let ops_fault = crate::config::detect_upstream_ops_fault(emb_st, &emb_msg);
+                    if let Some(pg) = pri_guard_direct.take() {
+                        let ev_opt = if ops_fault.is_some()
+                            || route_cfg.should_trip_circuit(&route_rule.failover, emb_st, &emb_msg, &model_hint)
+                        {
+                            pg.record_failure(
+                                route_cfg.effective_cb_threshold(),
+                                route_cfg.effective_cb_cooldown_sec(),
+                                emb_st,
+                                &emb_msg,
+                            )
+                        } else {
+                            pg.record_neutral()
+                        };
+                        if let Some(ev) = ev_opt {
+                            state.ops.push_event(ev.kind, &ev.summary);
+                        }
+                    }
                     if let Some(fault) = ops_fault {
                         state.ops.spawn_upstream_ops_fault_alert(
                             site,
@@ -3536,6 +3865,12 @@ async fn handle_banana_relay_inner(
                         &scrubbed,
                         "api_error",
                     );
+                }
+
+                if let Some(pg) = pri_guard_direct.take() {
+                    if let Some(ev) = pg.record_success() {
+                        state.ops.push_event(ev.kind, &ev.summary);
+                    }
                 }
 
                 let check_min_edge = min_required_long_edge.max(requested_min_edge_for_detect);
@@ -3918,6 +4253,13 @@ async fn handle_banana_relay_inner(
             }
         }
 
+        if let Some(pg) = pri_guard_direct.take() {
+            let ev_opt = if up_status.is_success() { pg.record_success() } else { pg.record_neutral() };
+            if let Some(ev) = ev_opt {
+                state.ops.push_event(ev.kind, &ev.summary);
+            }
+        }
+
         let scrubbed = state.cfg.scrub_text(&raw_text, Some(&upstream_origin));
         return crate::relay::finalize_response(
             Response::builder()
@@ -3925,6 +4267,13 @@ async fn handle_banana_relay_inner(
                 .header(header::CONTENT_TYPE, up_ct),
             Body::from(scrubbed),
         );
+    }
+
+    if let Some(pg) = pri_guard_direct.take() {
+        let ev_opt = if up_status.is_success() { pg.record_success() } else { pg.record_neutral() };
+        if let Some(ev) = ev_opt {
+            state.ops.push_event(ev.kind, &ev.summary);
+        }
     }
 
     crate::relay::finalize_response(

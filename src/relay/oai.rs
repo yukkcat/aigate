@@ -2512,20 +2512,55 @@ pub async fn handle_oai_relay(
     let mut buffered_json_resp: Option<(StatusCode, String, String)> = None;
     let mut primary_net_err_reason = String::new();
     let mut primary_net_pub_err: Option<(StatusCode, &'static str)> = None;
+    let mut proactive_skip_reason: Option<crate::ops::circuit::PrimarySkipReason> = None;
+    let mut pri_guard_oai: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
 
-    let mut upstream_resp_opt = match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, forward_body.clone(), routed_direct_to_backup).await {
-        Ok(r) => Some(r),
-        Err(e) => {
-            if !can_failover || rule.failover.matches_excluded_model(&model_name) {
-                return build_oai_net_error_response(&e);
+    if !pinned_existing_video_task && !routed_direct_to_backup {
+        let has_avail_fb = can_failover && !rule.failover.matches_excluded_model(&model_name);
+        match state.ops.breakers.enter_primary(route_cfg, &model_name, has_avail_fb) {
+            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
+                pri_guard_oai = Some(g);
             }
-            primary_net_pub_err = Some(crate::relay::classify_reqwest_transport_error(&e));
-            primary_net_err_reason = crate::ops::format_reqwest_error_reason(
-                &e,
-                &state.cfg.scrubber,
-                Some(&effective_upstream_origin),
-            );
-            None
+            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                proactive_skip_reason = Some(skip_reason);
+            }
+        }
+    }
+
+    let mut upstream_resp_opt = if proactive_skip_reason.is_some() {
+        None
+    } else {
+        match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, forward_body.clone(), routed_direct_to_backup).await {
+            Ok(r) => Some(r),
+            Err(e) => {
+                let (pub_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&e);
+                let net_reason = crate::ops::format_reqwest_error_reason(
+                    &e,
+                    &state.cfg.scrubber,
+                    Some(&effective_upstream_origin),
+                );
+                if let Some(pg) = pri_guard_oai.take() {
+                    let ev_opt = if route_cfg.should_trip_circuit(&rule.failover, pub_st.as_u16(), &net_reason, &model_name) {
+                        pg.record_failure(
+                            route_cfg.effective_cb_threshold(),
+                            route_cfg.effective_cb_cooldown_sec(),
+                            pub_st.as_u16(),
+                            &net_reason,
+                        )
+                    } else {
+                        pg.record_neutral()
+                    };
+                    if let Some(ev) = ev_opt {
+                        state.ops.push_event(ev.kind, &ev.summary);
+                    }
+                }
+                if !can_failover || rule.failover.matches_excluded_model(&model_name) {
+                    return build_oai_net_error_response(&e);
+                }
+                primary_net_pub_err = Some((pub_st, pub_msg));
+                primary_net_err_reason = net_reason;
+                None
+            }
         }
     };
 
@@ -2539,6 +2574,11 @@ pub async fn handle_oai_relay(
             .to_string();
 
         if st.is_success() && ct.to_ascii_lowercase().contains("event-stream") {
+            if let Some(pg) = pri_guard_oai.take() {
+                if let Some(ev) = pg.record_success() {
+                    state.ops.push_event(ev.kind, &ev.summary);
+                }
+            }
             return crate::relay::finalize_response(
                 Response::builder()
                     .status(st)
@@ -2560,12 +2600,44 @@ pub async fn handle_oai_relay(
             let fail_code = emb_err.as_ref().map(|(c, _)| *c).unwrap_or(st.as_u16());
             let is_failed = !st.is_success() || emb_err.is_some();
 
+            if let Some(pg) = pri_guard_oai.take() {
+                let ev_opt = if !is_failed {
+                    pg.record_success()
+                } else if route_cfg.should_trip_circuit(&rule.failover, fail_code, &txt, &model_name)
+                    || crate::config::detect_upstream_ops_fault(fail_code, &txt).is_some()
+                {
+                    let cb_reason = crate::ops::format_upstream_error_reason(
+                        fail_code,
+                        &txt,
+                        &state.cfg.scrubber,
+                        Some(&effective_upstream_origin),
+                    );
+                    pg.record_failure(
+                        route_cfg.effective_cb_threshold(),
+                        route_cfg.effective_cb_cooldown_sec(),
+                        fail_code,
+                        &cb_reason,
+                    )
+                } else {
+                    pg.record_neutral()
+                };
+                if let Some(ev) = ev_opt {
+                    state.ops.push_event(ev.kind, &ev.summary);
+                }
+            }
+
             if is_failed && can_failover && rule.failover.should_retry_on_error(fail_code, &txt, &model_name) {
                 buffered_json_resp = Some((StatusCode::from_u16(fail_code).unwrap_or(st), ct, txt));
             } else {
                 buffered_json_resp = Some((st, ct, txt));
             }
         } else {
+            if let Some(pg) = pri_guard_oai.take() {
+                let ev_opt = if st.is_success() { pg.record_success() } else { pg.record_neutral() };
+                if let Some(ev) = ev_opt {
+                    state.ops.push_event(ev.kind, &ev.summary);
+                }
+            }
             if solidify_video_content
                 && st.is_success()
                 && state.storage.try_claim_background_ingest(&full_upstream_content_url)
@@ -2643,13 +2715,15 @@ pub async fn handle_oai_relay(
                 .iter()
                 .any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &reason_preview))
     });
+    let is_proactive_skip = proactive_skip_reason.is_some();
     let any_step_accepts = effective_chain
         .iter()
-        .any(|s| s.enabled && !s.is_empty_target() && s.allows_trigger(trigger_status, &reason_preview));
+        .any(|s| s.enabled && !s.is_empty_target() && (is_proactive_skip || s.allows_trigger(trigger_status, &reason_preview)));
 
     let need_fb_attempt = can_failover
         && any_step_accepts
-        && (buffered_json_resp.is_none()
+        && (is_proactive_skip
+            || buffered_json_resp.is_none()
             || step_explicit
             || buffered_json_resp
                 .as_ref()
@@ -2660,9 +2734,23 @@ pub async fn handle_oai_relay(
                 }));
 
     if need_fb_attempt {
-        let reason = reason_preview;
-        if let Ok(_lease) = state.ops.try_acquire_fallback_lease(site, fb_grp, &model_name) {
-            state.ops.record_upstream_failover_out(&effective_upstream_origin);
+        let reason = if let Some(ref sr) = proactive_skip_reason {
+            sr.as_tag().to_string()
+        } else {
+            reason_preview
+        };
+        let lease_ok = if is_proactive_skip {
+            Ok(None)
+        } else {
+            state
+                .ops
+                .try_acquire_fallback_lease(site, fb_grp, &model_name)
+                .map(Some)
+        };
+        if let Ok(_lease) = lease_ok {
+            if !is_proactive_skip {
+                state.ops.record_upstream_failover_out(&effective_upstream_origin);
+            }
             let fb_start = now_unix_ms();
             let mut tried = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
             let eff_trim = effective_upstream_origin.trim().trim_end_matches('/').to_string();
@@ -2691,7 +2779,7 @@ pub async fn handle_oai_relay(
 
                 while step_cursor < effective_chain.len() {
                     let step = &effective_chain[step_cursor];
-                    if !step.allows_trigger(trigger_status, &reason) {
+                    if !is_proactive_skip && !step.allows_trigger(trigger_status, &reason) {
                         step_cursor += 1;
                         continue;
                     }
@@ -2723,7 +2811,7 @@ pub async fn handle_oai_relay(
                 {
                     let only_pri = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
                     for step in &effective_chain {
-                        if !step.allows_trigger(trigger_status, &reason) {
+                        if !is_proactive_skip && !step.allows_trigger(trigger_status, &reason) {
                             continue;
                         }
                         if let Some(cand) = state.ops.resolve_step_candidate(
@@ -2791,11 +2879,13 @@ pub async fn handle_oai_relay(
                             .unwrap_or("application/json")
                             .to_string();
                         if fb_st.is_success() && fb_ct.to_ascii_lowercase().contains("event-stream") {
-                            let dur = (now_unix_ms() - fb_start).max(0) as u64;
-                            state
-                                .ops
-                                .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, "ok", true, false, dur);
-                            state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
+                            if !is_proactive_skip {
+                                let dur = (now_unix_ms() - fb_start).max(0) as u64;
+                                state
+                                    .ops
+                                    .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, "ok", true, false, dur);
+                                state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
+                            }
                             return crate::relay::finalize_response(
                                 Response::builder()
                                     .status(fb_st)
@@ -2805,11 +2895,13 @@ pub async fn handle_oai_relay(
                             );
                         }
                         if fb_st.is_success() && !fb_ct.to_ascii_lowercase().contains("json") {
-                            let dur = (now_unix_ms() - fb_start).max(0) as u64;
-                            state
-                                .ops
-                                .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, "ok", true, false, dur);
-                            state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
+                            if !is_proactive_skip {
+                                let dur = (now_unix_ms() - fb_start).max(0) as u64;
+                                state
+                                    .ops
+                                    .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, "ok", true, false, dur);
+                                state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
+                            }
                             let mut builder = Response::builder().status(fb_st).header(header::CONTENT_TYPE, fb_ct);
                             for passthrough_hdr in ["content-disposition", "content-range", "accept-ranges", "content-length"] {
                                 if let Some(hv) = fb_r.headers().get(passthrough_hdr).and_then(|v| v.to_str().ok()) {
@@ -2837,6 +2929,10 @@ pub async fn handle_oai_relay(
                             break;
                         }
                         let code = emb_err.map(|(c, _)| c).unwrap_or(fb_st.as_u16());
+                        if is_proactive_skip {
+                            active_upstream_origin = cand_orig.clone();
+                            buffered_json_resp = Some((StatusCode::from_u16(code).unwrap_or(fb_st), fb_ct.clone(), fb_txt.clone()));
+                        }
                         last_fb_outcome = crate::ops::format_upstream_error_reason(
                             code,
                             &fb_txt,
@@ -2859,6 +2955,9 @@ pub async fn handle_oai_relay(
                         }
                     }
                     Err(e) => {
+                        if is_proactive_skip {
+                            primary_net_pub_err = Some(crate::relay::classify_reqwest_transport_error(&e));
+                        }
                         last_fb_outcome = crate::ops::format_reqwest_error_reason(
                             &e,
                             &state.cfg.scrubber,
@@ -2867,11 +2966,13 @@ pub async fn handle_oai_relay(
                     }
                 }
             }
-            let dur = (now_unix_ms() - fb_start).max(0) as u64;
-            state
-                .ops
-                .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, &last_fb_outcome, rescued, safety_451, dur);
-            state.ops.record_channel_fallback_outcome(&route_cfg.prefix, rescued, safety_451);
+            if !is_proactive_skip {
+                let dur = (now_unix_ms() - fb_start).max(0) as u64;
+                state
+                    .ops
+                    .record_fallback_end_with_detail(site, fb_grp, &model_name, &reason, &last_fb_outcome, rescued, safety_451, dur);
+                state.ops.record_channel_fallback_outcome(&route_cfg.prefix, rescued, safety_451);
+            }
         }
     }
 

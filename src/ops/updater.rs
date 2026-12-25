@@ -1049,7 +1049,7 @@ pub async fn start_zero_drop_self_update(
                 verified_old_running, inst_tag
             ),
             Some(format!(
-                "Overlap verified (old_running={}, new_running=true, new_instance={}). Initiating 300s graceful drain...",
+                "Overlap verified (old_running={}, new_running=true, new_instance={}). Initiating 620s graceful drain...",
                 verified_old_running, inst_tag
             )),
         );
@@ -1068,7 +1068,7 @@ pub async fn start_zero_drop_self_update(
             8,
         )
         .await;
-        if let Err(e) = docker_http_request(&sock_path, "POST", &format!("/containers/{}/stop?t=300", self_id), None, 310).await {
+        if let Err(e) = docker_http_request(&sock_path, "POST", &format!("/containers/{}/stop?t=620", self_id), None, 630).await {
             warn!("[self-update] Stop old container returned: {}", e);
         }
     });
