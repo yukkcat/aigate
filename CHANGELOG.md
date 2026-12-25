@@ -2,6 +2,16 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.13] - 2026-12-25
+
+### 修复 `gemini_dual` 规则 `delivery_mode` 交付模式生效及路由编辑器交互精修
+
+- **修复 Gemini 双协议路由忽略自定义规则 `delivery_mode` 的问题**：在 `relay/banana.rs` 运行期优先读取绑定协议规则的 `compat.delivery_mode`（`r2_url` / `base64` / `passthrough` / `protocol_adaptive`）；当规则设为 `r2_url` 时，即使路由为 `gemini_dual` 且客户端发标准 `responseModalities: ["IMAGE"]` 请求（不显式传 `TEXT` 或 `URI`），网关也会将主上游与各级备用上游生成的图片统一强制转存至 R2 / 本地存储并返回外链 URL，默认 `protocol_adaptive`（内置 `gemini-dual`）行为保持 100% 不变。
+- **修复路由编辑器三处交互细节**：
+  - 加宽「按模型独立策略」表中最右侧「熔断」下拉列宽（`52px -> 86px`），完整展示「沿用 / 开启 / 关闭」不截断；
+  - 「故障转移链」每级备用卡片打开弹窗时默认收起高级覆写细项（点击「高级覆写」再展开），界面更清爽聚焦；
+  - 每次从路由卡片打开新增/编辑弹窗时自动拉取服务端最新配置（`loadSettingsCenter(true)`），彻底杜绝长开浏览器标签页用旧缓存覆盖后台最新配置的问题。
+
 ## [v0.1.12] - 2026-12-25
 
 ### 按模型三态熔断与独立容灾覆写、全局排除状态码及全弹窗与交互体系升级
