@@ -144,6 +144,10 @@ function routeHasConfiguredChain(item) {
   if (item?.ch && typeof item.ch.hasChain === "boolean") return item.ch.hasChain;
   const rc = item?.rc;
   if (!rc) return false;
+  if (Array.isArray(rc.upstreams) && rc.upstreams.length > 0) {
+    const enabledUps = rc.upstreams.filter((u) => u && u.enabled !== false && ((u.pool_id && u.pool_id.trim()) || (u.origin && u.origin.trim())));
+    return enabledUps.length >= 2;
+  }
   const hasChain = Array.isArray(rc.fallback_chain)
     && rc.fallback_chain.some((s) => s && s.enabled !== false && ((Array.isArray(s.pools) && s.pools.length > 0) || (s.origin && s.origin.trim())));
   return Boolean(
@@ -196,15 +200,27 @@ function onToggleRouteShrink(item) {
 
 function routePrimaryDisplay(item) {
   if (item?.ch?.primaryOriginDisplay) return item.ch.primaryOriginDisplay;
+  const all = Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : [];
+  const resolvePoolName = (pid) => {
+    const found = all.find((p) => p.id === pid || p.name === pid);
+    return found ? found.name : pid;
+  };
+  if (Array.isArray(item?.rc?.upstreams) && item.rc.upstreams.length > 0) {
+    const enabled = item.rc.upstreams.filter((u) => u && u.enabled !== false && ((u.pool_id && u.pool_id.trim()) || (u.origin && u.origin.trim())));
+    if (enabled.length > 0) {
+      const minPri = Math.min(...enabled.map((u) => Number(u.priority || 1)));
+      const top = enabled.filter((u) => Number(u.priority || 1) === minPri);
+      return top
+        .map((u) => {
+          const base = (u.label && u.label.trim()) || (u.pool_id ? resolvePoolName(u.pool_id) : u.origin);
+          return top.length >= 2 && Number(u.weight || 1) > 1 ? `${base} ×${u.weight}` : base;
+        })
+        .join(" + ");
+    }
+  }
   const pPools = Array.isArray(item?.rc?.primary_pools) ? item.rc.primary_pools.filter(Boolean) : [];
   if (pPools.length > 0) {
-    const all = Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : [];
-    return pPools
-      .map((pid) => {
-        const found = all.find((p) => p.id === pid || p.name === pid);
-        return found ? found.name : pid;
-      })
-      .join(" + ");
+    return pPools.map(resolvePoolName).join(" + ");
   }
   return item?.rc?.primary_origin || "";
 }
@@ -220,6 +236,27 @@ function channelChainSummary(rc) {
     const found = all.find((p) => p.id === id);
     return found ? found.name : id;
   };
+  if (Array.isArray(rc?.upstreams) && rc.upstreams.length > 0) {
+    const enabled = rc.upstreams.filter((u) => u && u.enabled !== false && ((u.pool_id && u.pool_id.trim()) || (u.origin && u.origin.trim())));
+    if (enabled.length > 0) {
+      const minPri = Math.min(...enabled.map((u) => Number(u.priority || 1)));
+      const byPri = new Map();
+      for (const u of enabled) {
+        const p = Number(u.priority || 1);
+        if (p <= minPri) continue;
+        if (!byPri.has(p)) byPri.set(p, []);
+        byPri.get(p).push(u);
+      }
+      const pris = Array.from(byPri.keys()).sort((a, b) => a - b);
+      return pris
+        .map((p) => {
+          const grp = byPri.get(p);
+          const names = grp.map((u) => (u.label && u.label.trim()) || (u.pool_id ? resolvePoolName(u.pool_id) : u.origin));
+          return `#${p} ${names.join(" + ")}`;
+        })
+        .join(" -> ");
+    }
+  }
   const chain = Array.isArray(rc?.fallback_chain)
     ? rc.fallback_chain.filter((s) => s && s.enabled !== false && ((Array.isArray(s.pools) && s.pools.length > 0) || (s.origin && s.origin.trim())))
     : [];
@@ -480,12 +517,10 @@ function nodeSingleTag(n) {
   if (prov === "sub2api") return { text: "Sub2API", cls: "purple mono" };
   if (prov === "custom-json") return { text: t("settings.provCustomBadge"), cls: "purple" };
   if (prov === "relay-only") {
-    const pfx = n.priority > 0 && n.priority !== 100 ? `P${n.priority} ` : "";
-    return { text: `${pfx}${t("pools.roleBackup")}`, cls: "ok mono" };
+    return { text: t("pools.roleBackup"), cls: "ok mono" };
   }
   if (prov === "pool" || prov === "standard-json" || prov === "gpt2api-go" || prov === "gpt2api" || (n.accounts && n.accounts.total > 0)) {
-    const pfx = n.priority > 0 && n.priority !== 100 ? ` P${n.priority}` : "";
-    return { text: `${t("pools.poolBadge")}${pfx}`, cls: "info" };
+    return { text: t("pools.poolBadge"), cls: "info" };
   }
   if (prov === "route-origin" && n.isSelfPool) return { text: t("pools.poolBadge"), cls: "info" };
   if (prov === "route-origin" && roles.includes("backup")) return { text: t("pools.roleBackup"), cls: "ok" };
@@ -1007,12 +1042,12 @@ function hasAnyErr(row) {
 
             <!-- Active Circuit Breaker Strip (Hidden when zero open breakers) -->
             <div v-if="item.ch?.openBreakers?.length" class="cb-live-strip mono">
-              <div v-for="ob in item.ch.openBreakers" :key="ob.model" class="cb-live-row">
+              <div v-for="ob in item.ch.openBreakers" :key="(ob.entryId || '') + ':' + ob.model" class="cb-live-row">
                 <span class="cb-live-text" :title="ob.lastReason || ''">
                   <span class="ka-status-dot warn" style="width:6px;height:6px;flex-shrink:0"></span>
                   {{ ob.mode === "half_open"
-                    ? t("routes.cbHalfOpenBadge", { model: ob.model })
-                    : t("routes.cbOpenBadge", { model: ob.model, rem: fmtCbRemaining(ob.remainingSec) }) }}
+                    ? t("routes.cbHalfOpenBadge", { model: ob.entryLabel ? `${ob.model} (${ob.entryLabel})` : ob.model })
+                    : t("routes.cbOpenBadge", { model: ob.entryLabel ? `${ob.model} (${ob.entryLabel})` : ob.model, rem: fmtCbRemaining(ob.remainingSec) }) }}
                 </span>
                 <button type="button" class="cb-reset-btn" @click="resetCircuitBreaker(item.rc.prefix, ob.model)">
                   {{ t("routes.cbResetBtn") }}
@@ -1341,6 +1376,13 @@ function hasAnyErr(row) {
                       <strong class="up-card-name" :title="n.name">{{ n.name }}</strong>
                       <span v-if="nodeSingleTag(n)" class="ka-badge up-tag" :class="nodeSingleTag(n).cls">
                         {{ nodeSingleTag(n).text }}
+                      </span>
+                      <span
+                        v-if="(n.maxInflight || 0) > 0"
+                        class="ka-badge up-tag mono"
+                        :class="(n.poolInflight || 0) >= n.maxInflight ? 'warn' : ''"
+                      >
+                        {{ t("routes.poolGlobalCapBadge", { cur: n.poolInflight || 0, max: n.maxInflight }) }}
                       </span>
                     </div>
                     <div class="up-cell-sub up-sub-clip mono" :title="nodeSubParts(n).title">

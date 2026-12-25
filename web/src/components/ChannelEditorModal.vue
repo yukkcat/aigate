@@ -10,7 +10,6 @@ import {
   serializeModelMap,
   parseModelMapStr,
   parseStatusListStr,
-  normalizeLbMode,
   clampPoolWeight,
 } from "../utils/form";
 import { t } from "../i18n";
@@ -28,20 +27,11 @@ const form = ref({
   protoMode: "openai_image",
   kind: "openai",
   rule: "openai-image",
-  primary_mode: "origin", // "pools" | "origin"
-  primary_pools: [],
-  primary_lb_mode: "slot", // "slot" | "weighted" | "round_robin"
-  primary_pool_weights: {},
-  primary_origin: "",
-  fallback_origin: "",
-  fallback_pools: [],
-  fallback_chain: [],
+  upstreams: [],
   enable_fallback: false,
   size_intercept_enabled: false,
   fallback_retries: 0,
   timeout_sec: 0,
-  primary_max_inflight: 0,
-  circuit_breaker_enabled: false,
   circuit_breaker_threshold: 5,
   circuit_breaker_cooldown_sec: 1800,
   circuit_breaker_status_str: "",
@@ -53,106 +43,28 @@ const form = ref({
   model_map_str: "",
 });
 
-const primaryModeOptions = computed(() => [
-  { value: "pools", label: t("channelModal.modeBindPool") },
-  { value: "origin", label: t("channelModal.modeCustomPassthrough") },
+const rowModeOptions = computed(() => [
+  { value: "pool", label: t("channelModal.modeBindPool") },
+  { value: "origin", label: t("channelModal.modeCustomShort") },
 ]);
-
-const stepModeOptions = computed(() => [
-  { value: "pools", label: t("channelModal.modeBindPool") },
-  { value: "origin", label: t("channelModal.modeCustomKey") },
-]);
-
-const lbModeOptions = computed(() => [
-  { value: "slot", label: t("channelModal.lbModeSlot") },
-  { value: "weighted", label: t("channelModal.lbModeWeighted") },
-  { value: "round_robin", label: t("channelModal.lbModeRr") },
-]);
-
-function sanitizePoolWeightsObj(raw, poolIds) {
-  const out = {};
-  if (!raw || typeof raw !== "object") return out;
-  const allow = new Set((poolIds || []).filter(Boolean));
-  for (const [k, v] of Object.entries(raw)) {
-    const pid = String(k || "").trim();
-    if (!pid || (allow.size > 0 && !allow.has(pid))) continue;
-    out[pid] = clampPoolWeight(v);
-  }
-  return out;
-}
-
-function getPoolWeight(weightsObj, pid) {
-  return clampPoolWeight(weightsObj?.[pid] ?? 1);
-}
-
-function onPoolWeightInput(weightsObj, pid, ev) {
-  const raw = Number(ev?.target?.value);
-  if (Number.isFinite(raw) && raw >= 1) {
-    weightsObj[pid] = clampPoolWeight(raw);
-  }
-}
-
-function onPoolWeightBlur(weightsObj, pid, ev) {
-  const clamped = clampPoolWeight(ev?.target?.value);
-  weightsObj[pid] = clamped;
-  if (ev?.target) ev.target.value = String(clamped);
-}
-
-function buildPoolWeightsPayload(poolIds, lbMode, weightsObj) {
-  if (lbMode !== "weighted" || !Array.isArray(poolIds) || poolIds.length < 2) return {};
-  const out = {};
-  for (const pid of poolIds) {
-    if (!pid) continue;
-    out[pid] = getPoolWeight(weightsObj, pid);
-  }
-  return out;
-}
-
-function formatWeightRatio(poolIds, weightsObj) {
-  const ids = Array.isArray(poolIds) ? poolIds.filter(Boolean) : [];
-  if (ids.length < 2) return "";
-  return ids.map((pid) => String(getPoolWeight(weightsObj, pid))).join(":");
-}
-
-function lbHintText(lbMode, poolIds, weightsObj) {
-  if (lbMode === "weighted") {
-    return t("channelModal.lbWeightedHint", { ratio: formatWeightRatio(poolIds, weightsObj) });
-  }
-  if (lbMode === "round_robin") {
-    return t("channelModal.lbRrHint");
-  }
-  return t("channelModal.sameTierLbHint");
-}
-
-function lbSummaryTag(lbMode, poolIds, weightsObj) {
-  if (!Array.isArray(poolIds) || poolIds.length < 2) return "";
-  if (lbMode === "weighted") {
-    return `${t("channelModal.lbModeWeighted")} ${formatWeightRatio(poolIds, weightsObj)}`;
-  }
-  if (lbMode === "round_robin") {
-    return t("channelModal.lbModeRr");
-  }
-  return "";
-}
-
-function stepAdvancedCount(st) {
-  if (!st) return 0;
-  let n = 0;
-  if (String(st.retry_status_str || "").trim()) n += 1;
-  if (String(st.abort_status_str || "").trim()) n += 1;
-  if (String(st.retry_keywords_str || "").trim()) n += 1;
-  if (String(st.abort_keywords_str || "").trim()) n += 1;
-  if (String(st.label || "").trim()) n += 1;
-  if (String(st.model_map_str || "").trim()) n += 1;
-  if (form.value.kind === "gemini_dual" && st.self_pool_semantics === false) n += 1;
-  return n;
-}
 
 const mrCbModeOptions = computed(() => [
   { value: "inherit", label: t("channelModal.mrCbInherit") },
   { value: "on", label: t("channelModal.mrCbOn") },
   { value: "off", label: t("channelModal.mrCbOff") },
 ]);
+
+function clampPriority(val) {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n) || n < 1) return 1;
+  return Math.min(99, n);
+}
+
+function clampInflight(val) {
+  const n = Math.floor(Number(val));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(2000, n);
+}
 
 function makeModelResilienceRow(r = {}) {
   const cbMode = r.circuit_breaker_enabled === true
@@ -184,107 +96,220 @@ const routeTimeoutPresets = computed(() => [
   { val: 1200, label: "20m" },
 ]);
 
-function makeChainStepUi(step = {}) {
-  const pools = Array.isArray(step.pools) ? step.pools.filter(Boolean) : [];
-  const origin = String(step.origin || "").trim();
-  const mode = pools.length > 0 ? "pools" : (origin ? "origin" : (availablePools.value.length > 0 ? "pools" : "origin"));
-  const modelsStr = Array.isArray(step.models) ? step.models.join(", ") : "";
-  const statusStr = Array.isArray(step.retry_status) ? step.retry_status.join(", ") : "";
-  const abortStatusStr = Array.isArray(step.abort_status) ? step.abort_status.join(", ") : "";
-  const retryKwStr = Array.isArray(step.retry_keywords) ? step.retry_keywords.join(", ") : "";
-  const abortKwStr = Array.isArray(step.abort_keywords) ? step.abort_keywords.join(", ") : "";
-  const mapStr = serializeModelMap(step.model_map);
+function makeUpstreamRow(u = {}, fallbackPri = 1) {
+  const poolId = String(u.pool_id || "").trim();
+  const origin = String(u.origin || "").trim();
+  const mode = poolId ? "pool" : (origin ? "origin" : (availablePools.value.length > 0 ? "pool" : "origin"));
   return {
-    _key: "st_" + Math.random().toString(36).slice(2, 9),
+    _key: "u_" + Math.random().toString(36).slice(2, 9),
+    id: String(u.id || ""),
+    priority: clampPriority(u.priority ?? fallbackPri),
+    weight: clampPoolWeight(u.weight ?? 1),
     mode,
-    pools: [...pools],
-    lb_mode: normalizeLbMode(step.lb_mode),
-    pool_weights: sanitizePoolWeightsObj(step.pool_weights, pools),
+    pool_id: poolId,
     origin,
     api_key: "",
-    has_api_key: Boolean(step.has_api_key),
-    label: String(step.label || ""),
-    models_str: modelsStr,
-    retry_status_str: statusStr,
-    abort_status_str: abortStatusStr,
-    retry_keywords_str: retryKwStr,
-    abort_keywords_str: abortKwStr,
-    model_map_str: mapStr,
-    self_pool_semantics: step.self_pool_semantics !== false,
-    enabled: step.enabled !== false,
+    has_api_key: Boolean(u.has_api_key),
+    label: String(u.label || ""),
+    max_inflight: clampInflight(u.max_inflight ?? 0),
+    circuit_breaker_enabled: Boolean(u.circuit_breaker_enabled),
+    circuit_breaker_threshold: Number(u.circuit_breaker_threshold || 0) >= 1 ? Math.min(50, Math.floor(Number(u.circuit_breaker_threshold))) : 0,
+    circuit_breaker_cooldown_sec: Number(u.circuit_breaker_cooldown_sec || 0) >= 15 ? Math.min(86400, Math.floor(Number(u.circuit_breaker_cooldown_sec))) : 0,
+    circuit_breaker_status_str: Array.isArray(u.circuit_breaker_status) ? u.circuit_breaker_status.join(", ") : "",
+    models_str: Array.isArray(u.models) ? u.models.join(", ") : "",
+    model_map_str: serializeModelMap(u.model_map),
+    retry_status_str: Array.isArray(u.retry_status) ? u.retry_status.join(", ") : "",
+    abort_status_str: Array.isArray(u.abort_status) ? u.abort_status.join(", ") : "",
+    retry_keywords_str: Array.isArray(u.retry_keywords) ? u.retry_keywords.join(", ") : "",
+    abort_keywords_str: Array.isArray(u.abort_keywords) ? u.abort_keywords.join(", ") : "",
+    self_pool_semantics: u.self_pool_semantics !== false,
+    enabled: u.enabled !== false,
     show_opts: false,
   };
 }
 
-function hydrateLegacyChain(ch) {
-  const steps = [];
-  const poolsAll = availablePools.value;
-  if (!ch.is_self_pool && ch.fallback_origin && ch.fallback_origin.trim()) {
-    steps.push(makeChainStepUi({
-      origin: ch.fallback_origin.trim(),
-      self_pool_semantics: true,
-      enabled: true,
-    }));
+function hydrateUpstreamsFromRoute(ch) {
+  if (Array.isArray(ch.upstreams) && ch.upstreams.length > 0) {
+    return ch.upstreams.map((u, idx) => makeUpstreamRow(u, idx + 1));
   }
-  const fp = Array.isArray(ch.fallback_pools) ? ch.fallback_pools.filter(Boolean) : [];
-  if (fp.length > 0) {
-    const byPri = new Map();
-    for (const pid of fp) {
-      const found = poolsAll.find((p) => p.id === pid || p.name === pid);
-      const pri = found && Number.isFinite(Number(found.priority)) ? Number(found.priority) : 100;
-      if (!byPri.has(pri)) byPri.set(pri, []);
-      byPri.get(pri).push(found ? found.id : pid);
+  const rows = [];
+  const pPools = Array.isArray(ch.primary_pools) ? ch.primary_pools.filter(Boolean) : [];
+  const pOrigin = String(ch.primary_origin || "").trim();
+  const pWeights = ch.primary_pool_weights && typeof ch.primary_pool_weights === "object" ? ch.primary_pool_weights : {};
+  const pMaxInf = clampInflight(ch.primary_max_inflight ?? 0);
+  const pCb = Boolean(ch.circuit_breaker_enabled);
+
+  if (pPools.length > 0) {
+    pPools.forEach((pid, i) => {
+      rows.push(makeUpstreamRow({
+        id: `u_p_${i + 1}`,
+        priority: 1,
+        weight: clampPoolWeight(pWeights[pid] ?? 1),
+        pool_id: pid,
+        max_inflight: pMaxInf,
+        circuit_breaker_enabled: pCb,
+        self_pool_semantics: ch.is_self_pool !== false,
+        enabled: true,
+      }, 1));
+    });
+  } else if (pOrigin) {
+    rows.push(makeUpstreamRow({
+      id: "u_p_1",
+      priority: 1,
+      weight: 1,
+      origin: pOrigin,
+      max_inflight: pMaxInf,
+      circuit_breaker_enabled: pCb,
+      self_pool_semantics: ch.is_self_pool !== false,
+      enabled: true,
+    }, 1));
+  }
+
+  let nextPri = 2;
+  const chain = Array.isArray(ch.fallback_chain) ? ch.fallback_chain : [];
+  if (chain.length > 0) {
+    for (let sIdx = 0; sIdx < chain.length; sIdx++) {
+      const st = chain[sIdx];
+      if (!st) continue;
+      const pools = Array.isArray(st.pools) ? st.pools.filter(Boolean) : [];
+      const sw = st.pool_weights && typeof st.pool_weights === "object" ? st.pool_weights : {};
+      if (pools.length > 0) {
+        pools.forEach((pid, j) => {
+          rows.push(makeUpstreamRow({
+            id: `u_f_${sIdx + 1}_${j + 1}`,
+            priority: nextPri,
+            weight: clampPoolWeight(sw[pid] ?? 1),
+            pool_id: pid,
+            label: pools.length === 1 ? (st.label || "") : "",
+            models: st.models,
+            model_map: st.model_map,
+            retry_status: st.retry_status,
+            abort_status: st.abort_status,
+            retry_keywords: st.retry_keywords,
+            abort_keywords: st.abort_keywords,
+            self_pool_semantics: st.self_pool_semantics !== false,
+            enabled: st.enabled !== false,
+          }, nextPri));
+        });
+        nextPri += 1;
+      } else if (st.origin && String(st.origin).trim()) {
+        rows.push(makeUpstreamRow({
+          id: `u_f_${sIdx + 1}`,
+          priority: nextPri,
+          weight: 1,
+          origin: String(st.origin).trim(),
+          has_api_key: Boolean(st.has_api_key),
+          label: st.label || "",
+          models: st.models,
+          model_map: st.model_map,
+          retry_status: st.retry_status,
+          abort_status: st.abort_status,
+          retry_keywords: st.retry_keywords,
+          abort_keywords: st.abort_keywords,
+          self_pool_semantics: st.self_pool_semantics !== false,
+          enabled: st.enabled !== false,
+        }, nextPri));
+        nextPri += 1;
+      }
     }
-    const sortedPris = Array.from(byPri.keys()).sort((a, b) => a - b);
-    for (const pri of sortedPris) {
-      steps.push(makeChainStepUi({
-        pools: byPri.get(pri),
+  } else {
+    if (!ch.is_self_pool && ch.fallback_origin && String(ch.fallback_origin).trim()) {
+      rows.push(makeUpstreamRow({
+        id: "u_f_1",
+        priority: nextPri++,
+        origin: String(ch.fallback_origin).trim(),
+        self_pool_semantics: true,
+        enabled: true,
+      }));
+    }
+    const fp = Array.isArray(ch.fallback_pools) ? ch.fallback_pools.filter(Boolean) : [];
+    for (let i = 0; i < fp.length; i++) {
+      rows.push(makeUpstreamRow({
+        id: `u_fp_${i + 1}`,
+        priority: nextPri++,
+        pool_id: fp[i],
         self_pool_semantics: true,
         enabled: true,
       }));
     }
   }
-  return steps;
+
+  return rows.length > 0 ? rows : [makeUpstreamRow({}, 1)];
 }
 
-function addChainStep() {
-  form.value.fallback_chain.push(makeChainStepUi());
-  form.value.enable_fallback = true;
+function addUpstreamRow() {
+  const list = form.value.upstreams || [];
+  const maxPri = list.reduce((acc, r) => Math.max(acc, clampPriority(r.priority)), 0);
+  const nextPri = Math.min(99, maxPri + 1);
+  form.value.upstreams.push(makeUpstreamRow({ priority: nextPri }, nextPri));
+  if (list.length >= 2) {
+    form.value.enable_fallback = true;
+  }
 }
 
-function removeChainStep(idx) {
-  form.value.fallback_chain.splice(idx, 1);
+function removeUpstreamRow(idx) {
+  if ((form.value.upstreams || []).length <= 1) return;
+  form.value.upstreams.splice(idx, 1);
 }
 
-function moveChainStep(idx, delta) {
-  const arr = form.value.fallback_chain;
+function moveUpstreamRow(idx, delta) {
+  const arr = form.value.upstreams;
   const target = idx + delta;
   if (target < 0 || target >= arr.length) return;
+  const curPri = arr[idx].priority;
+  const tgtPri = arr[target].priority;
+  arr[idx].priority = tgtPri;
+  arr[target].priority = curPri;
   const tmp = arr[idx];
   arr[idx] = arr[target];
   arr[target] = tmp;
 }
 
-function toggleStepPool(step, poolId) {
-  const set = new Set(step.pools || []);
-  if (set.has(poolId)) {
-    set.delete(poolId);
-    if (step.pool_weights) delete step.pool_weights[poolId];
-  } else {
-    set.add(poolId);
+const tierStatsMap = computed(() => {
+  const map = new Map();
+  for (const row of form.value.upstreams || []) {
+    if (!row || row.enabled === false) continue;
+    const p = clampPriority(row.priority);
+    if (!map.has(p)) map.set(p, []);
+    map.get(p).push(row);
   }
-  step.pools = Array.from(set);
+  return map;
+});
+
+const minEnabledPriority = computed(() => {
+  const keys = Array.from(tierStatsMap.value.keys());
+  return keys.length ? Math.min(...keys) : 1;
+});
+
+function sameTierRows(priority) {
+  return tierStatsMap.value.get(clampPriority(priority)) || [];
 }
 
-function togglePrimaryPool(poolId) {
-  const set = new Set(form.value.primary_pools || []);
-  if (set.has(poolId)) {
-    set.delete(poolId);
-    if (form.value.primary_pool_weights) delete form.value.primary_pool_weights[poolId];
-  } else {
-    set.add(poolId);
-  }
-  form.value.primary_pools = Array.from(set);
+function sameTierCount(priority) {
+  return sameTierRows(priority).length;
+}
+
+function sameTierRatioBadge(priority) {
+  const rows = sameTierRows(priority);
+  if (rows.length < 2) return "";
+  return rows.map((r) => String(clampPoolWeight(r.weight))).join(":");
+}
+
+function rowAdvancedCount(row) {
+  if (!row) return 0;
+  let n = 0;
+  if (String(row.models_str || "").trim()) n += 1;
+  if (String(row.retry_status_str || "").trim()) n += 1;
+  if (String(row.abort_status_str || "").trim()) n += 1;
+  if (String(row.retry_keywords_str || "").trim()) n += 1;
+  if (String(row.abort_keywords_str || "").trim()) n += 1;
+  if (String(row.label || "").trim()) n += 1;
+  if (String(row.model_map_str || "").trim()) n += 1;
+  if (Number(row.circuit_breaker_threshold || 0) > 0) n += 1;
+  if (Number(row.circuit_breaker_cooldown_sec || 0) > 0) n += 1;
+  if (String(row.circuit_breaker_status_str || "").trim()) n += 1;
+  if (form.value.kind === "gemini_dual" && row.self_pool_semantics === false) n += 1;
+  return n;
 }
 
 const retryCountOptions = computed(() => [
@@ -393,16 +418,11 @@ const selectedRuleDesc = computed(() => {
     if (d) return d;
   }
   switch (form.value.protoMode) {
-    case "gemini_dual":
-      return t("routes.builtinDesc_gemini_dual");
-    case "openai_video":
-      return t("routes.builtinDesc_video_standard");
-    case "openai_standard":
-      return t("routes.builtinDesc_openai_standard");
-    case "gemini_standard":
-      return t("routes.builtinDesc_gemini_standard");
-    default:
-      return t("routes.builtinDesc_openai_image");
+    case "gemini_dual": return t("routes.builtinDesc_gemini_dual");
+    case "openai_video": return t("routes.builtinDesc_video_standard");
+    case "openai_standard": return t("routes.builtinDesc_openai_standard");
+    case "gemini_standard": return t("routes.builtinDesc_gemini_standard");
+    default: return t("routes.builtinDesc_openai_image");
   }
 });
 
@@ -436,6 +456,18 @@ function editOrCloneSelectedRule() {
 
 const availablePools = computed(() => Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : []);
 
+const poolByIdMap = computed(() => {
+  const m = new Map();
+  for (const p of availablePools.value) {
+    if (p && p.id) m.set(p.id, p);
+  }
+  return m;
+});
+
+function resolvePoolById(pid) {
+  return poolByIdMap.value.get(pid) || { id: pid, name: pid, provider: "" };
+}
+
 function poolProviderTag(p) {
   if (!p) return "";
   if (p.provider === "new-api") return "New-API";
@@ -457,19 +489,15 @@ function poolModelMapCount(p) {
   return Object.keys(p.modelMap).length;
 }
 
-function describePoolInheritance(poolIds) {
-  const ids = Array.isArray(poolIds) ? poolIds.filter(Boolean) : [];
-  if (!ids.length) return null;
-  const resolved = ids.map((id) => resolvePoolById(id));
-  const names = resolved.map((p) => p.name || p.id);
-  const withKeyCount = resolved.filter((p) => poolHasInferenceKey(p)).length;
-  const mapTotal = resolved.reduce((acc, p) => acc + poolModelMapCount(p), 0);
-  const labelText = names.length === 1 ? names[0] : `${names[0]} +${names.length - 1}`;
+function describeSinglePoolInheritance(poolId) {
+  const clean = String(poolId || "").trim();
+  if (!clean) return null;
+  const p = resolvePoolById(clean);
   return {
-    label: labelText,
-    hasKey: withKeyCount > 0,
-    allHaveKey: withKeyCount === resolved.length,
-    mapCount: mapTotal,
+    name: p.name || clean,
+    hasKey: poolHasInferenceKey(p),
+    mapCount: poolModelMapCount(p),
+    maxInflight: Number(p.maxInflight || 0),
   };
 }
 
@@ -489,83 +517,61 @@ const poolSelectOptions = computed(() =>
   })
 );
 
-const poolByIdMap = computed(() => {
-  const m = new Map();
-  for (const p of availablePools.value) {
-    if (p && p.id) m.set(p.id, p);
-  }
-  return m;
-});
-
-function resolvePoolById(pid) {
-  return poolByIdMap.value.get(pid) || { id: pid, name: pid, provider: "" };
-}
-
-const primaryInheritance = computed(() =>
-  form.value.primary_mode === "pools" ? describePoolInheritance(form.value.primary_pools) : null
-);
-
 const effectiveChainSummary = computed(() => {
-  const hops = [];
-  const routeMapCnt = Object.keys(parseModelMapStr(form.value.model_map_str)).length;
-  if (form.value.primary_mode === "pools" && form.value.primary_pools.length) {
-    const inh = describePoolInheritance(form.value.primary_pools);
-    hops.push({
-      tier: t("pools.modeShortPrimary"),
-      name: inh.label,
-      meta: [
-        lbSummaryTag(form.value.primary_lb_mode, form.value.primary_pools, form.value.primary_pool_weights),
-        inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.passthroughKeyShort"),
-        inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
-        routeMapCnt > 0 ? t("channelModal.routeMapOverrideShort", { n: routeMapCnt }) : "",
-      ].filter(Boolean).join(" | "),
-      ok: true,
-    });
-  } else if (form.value.primary_origin.trim()) {
-    hops.push({
-      tier: t("pools.modeShortPrimary"),
-      name: form.value.primary_origin.trim(),
-      meta: [
-        t("channelModal.passthroughKeyShort"),
-        routeMapCnt > 0 ? t("channelModal.routeMapOverrideShort", { n: routeMapCnt }) : "",
-      ].filter(Boolean).join(" | "),
-      ok: true,
-    });
+  const byPri = new Map();
+  for (const row of form.value.upstreams || []) {
+    if (!row || row.enabled === false) continue;
+    const isPool = row.mode === "pool";
+    const hasTarget = isPool ? Boolean(row.pool_id) : Boolean(row.origin && row.origin.trim());
+    if (!hasTarget) continue;
+    const p = clampPriority(row.priority);
+    if (!byPri.has(p)) byPri.set(p, []);
+    byPri.get(p).push(row);
   }
-
-  let stepIdx = 0;
-  for (const st of form.value.fallback_chain || []) {
-    if (!st.enabled) continue;
-    const isPools = st.mode === "pools";
-    const stepMapCnt = Object.keys(parseModelMapStr(st.model_map_str)).length;
-    if (isPools && st.pools.length) {
-      stepIdx += 1;
-      const inh = describePoolInheritance(st.pools);
-      hops.push({
-        tier: `#${stepIdx}`,
-        name: st.label.trim() || inh.label,
-        meta: [
-          lbSummaryTag(st.lb_mode, st.pools, st.pool_weights),
-          inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.globalKeyShort"),
-          inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
-          stepMapCnt > 0 ? t("channelModal.stepMapOverrideShort", { n: stepMapCnt }) : "",
-        ].filter(Boolean).join(" | "),
-        ok: form.value.enable_fallback,
-      });
-    } else if (!isPools && st.origin.trim()) {
-      stepIdx += 1;
-      hops.push({
-        tier: `#${stepIdx}`,
-        name: st.label.trim() || st.origin.trim(),
-        meta: [
-          (st.api_key.trim() || st.has_api_key) ? t("channelModal.customKeyShort") : t("channelModal.globalKeyShort"),
-          stepMapCnt > 0 ? t("channelModal.stepMapOverrideShort", { n: stepMapCnt }) : "",
-        ].filter(Boolean).join(" | "),
-        ok: form.value.enable_fallback,
-      });
+  const sortedPris = Array.from(byPri.keys()).sort((a, b) => a - b);
+  return sortedPris.map((pri, idx) => {
+    const rows = byPri.get(pri);
+    const totalW = rows.reduce((acc, r) => acc + clampPoolWeight(r.weight), 0);
+    const names = rows.map((r) => {
+      const base = r.label.trim()
+        || (r.mode === "pool" ? resolvePoolById(r.pool_id).name : r.origin.trim());
+      if (rows.length >= 2) {
+        const pct = Math.round((clampPoolWeight(r.weight) / Math.max(1, totalW)) * 100);
+        return `${base} (${pct}%)`;
+      }
+      return base;
+    });
+    const metaParts = [];
+    const caps = rows.filter((r) => clampInflight(r.max_inflight) > 0).map((r) => clampInflight(r.max_inflight));
+    if (caps.length === 1 && rows.length === 1) {
+      metaParts.push(`${t("channelModal.upsCapShort")} ${caps[0]}`);
+    } else if (caps.length > 0) {
+      metaParts.push(`${t("channelModal.upsCapShort")} ${caps.join("/")}`);
     }
-  }
-  return hops;
+    if (rows.some((r) => r.circuit_breaker_enabled)) {
+      metaParts.push(t("routes.cbShortTag"));
+    }
+    if (rows.length === 1) {
+      const r = rows[0];
+      if (r.mode === "pool") {
+        const inh = describeSinglePoolInheritance(r.pool_id);
+        if (inh) {
+          metaParts.push(inh.hasKey ? t("channelModal.inheritKeyShort") : (idx === 0 ? t("channelModal.passthroughKeyShort") : t("channelModal.globalKeyShort")));
+        }
+      } else {
+        metaParts.push((r.api_key.trim() || r.has_api_key) ? t("channelModal.customKeyShort") : (idx === 0 ? t("channelModal.passthroughKeyShort") : t("channelModal.globalKeyShort")));
+      }
+    } else {
+      metaParts.push(`${t("channelModal.sameTierShort")} ${rows.map((r) => clampPoolWeight(r.weight)).join(":")}`);
+    }
+    return {
+      tier: `#${pri}`,
+      name: names.join(" + "),
+      meta: metaParts.join(" | "),
+      ok: idx === 0 || form.value.enable_fallback,
+      isTop: idx === 0,
+    };
+  });
 });
 
 const monitorGroupOptions = computed(() => {
@@ -624,17 +630,10 @@ watch(
       const k = kindForProtoMode(pMode);
       const dfm = Array.isArray(ch.direct_fallback_models) ? ch.direct_fallback_models.join(", ") : "";
       const mms = serializeModelMap(ch.model_map);
-      const pPools = Array.isArray(ch.primary_pools) ? ch.primary_pools.filter(Boolean) : [];
-      const pOrigin = String(ch.primary_origin || "").trim();
-      const primaryMode = pPools.length > 0 ? "pools" : "origin";
       const tSec = Number.isFinite(Number(ch.timeout_sec)) && Number(ch.timeout_sec) >= 30 ? Math.floor(Number(ch.timeout_sec)) : 0;
-      const pMaxInf = Number.isFinite(Number(ch.primary_max_inflight)) && Number(ch.primary_max_inflight) > 0 ? Math.min(2000, Math.floor(Number(ch.primary_max_inflight))) : 0;
       const cbThresh = Number.isFinite(Number(ch.circuit_breaker_threshold)) && Number(ch.circuit_breaker_threshold) >= 1 ? Math.min(50, Math.floor(Number(ch.circuit_breaker_threshold))) : 5;
       const cbCool = Number.isFinite(Number(ch.circuit_breaker_cooldown_sec)) && Number(ch.circuit_breaker_cooldown_sec) >= 15 ? Math.min(86400, Math.floor(Number(ch.circuit_breaker_cooldown_sec))) : 1800;
       const cbStatusStr = Array.isArray(ch.circuit_breaker_status) ? ch.circuit_breaker_status.join(", ") : "";
-      const rawChain = Array.isArray(ch.fallback_chain) && ch.fallback_chain.length > 0
-        ? ch.fallback_chain.map((st) => makeChainStepUi(st))
-        : hydrateLegacyChain(ch);
       form.value = {
         id: ch.id || "",
         label: ch.label || "",
@@ -642,20 +641,11 @@ watch(
         protoMode: pMode,
         kind: k,
         rule: normalizeLegacyRuleId(ch.rule) || defaultRuleForProtoMode(pMode),
-        primary_mode: primaryMode,
-        primary_pools: [...pPools],
-        primary_lb_mode: normalizeLbMode(ch.primary_lb_mode),
-        primary_pool_weights: sanitizePoolWeightsObj(ch.primary_pool_weights, pPools),
-        primary_origin: pOrigin,
-        fallback_origin: ch.fallback_origin || "",
-        fallback_pools: Array.isArray(ch.fallback_pools) ? [...ch.fallback_pools] : [],
-        fallback_chain: rawChain,
+        upstreams: hydrateUpstreamsFromRoute(ch),
         enable_fallback: Boolean(ch.enable_fallback),
         size_intercept_enabled: Boolean(ch.size_intercept_enabled),
         fallback_retries: Number.isInteger(ch.fallback_retries) && ch.fallback_retries >= 1 ? ch.fallback_retries : 0,
         timeout_sec: tSec,
-        primary_max_inflight: pMaxInf,
-        circuit_breaker_enabled: Boolean(ch.circuit_breaker_enabled),
         circuit_breaker_threshold: cbThresh,
         circuit_breaker_cooldown_sec: cbCool,
         circuit_breaker_status_str: cbStatusStr,
@@ -676,20 +666,11 @@ watch(
         protoMode: "openai_image",
         kind: "openai",
         rule: "openai-image",
-        primary_mode: availablePools.value.length > 0 ? "pools" : "origin",
-        primary_pools: [],
-        primary_lb_mode: "slot",
-        primary_pool_weights: {},
-        primary_origin: "",
-        fallback_origin: "",
-        fallback_pools: [],
-        fallback_chain: [],
+        upstreams: [makeUpstreamRow({ priority: 1 }, 1)],
         enable_fallback: false,
         size_intercept_enabled: false,
         fallback_retries: 0,
         timeout_sec: 0,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status_str: "",
@@ -720,7 +701,8 @@ watch(
 );
 
 const editorTabOptions = computed(() => {
-  const activeChainCnt = (form.value.fallback_chain || []).filter((s) => s && s.enabled !== false).length;
+  const activeUpsCnt = (form.value.upstreams || []).filter((u) => u && u.enabled !== false).length;
+  const anyCb = (form.value.upstreams || []).some((u) => u && u.enabled !== false && u.circuit_breaker_enabled);
   const resCnt = (form.value.model_resilience || []).filter((r) => String(r?.model || "").trim()).length;
   const advCnt = [
     Number(form.value.timeout_sec || 0) > 0,
@@ -730,8 +712,8 @@ const editorTabOptions = computed(() => {
     Boolean(form.value.direct_fallback_models_str?.trim()),
   ].filter(Boolean).length;
   return [
-    { value: "basic", label: t("channelModal.tabRouting"), count: activeChainCnt ? `+${activeChainCnt}` : "" },
-    { value: "resilience", label: t("channelModal.tabResilience"), count: resCnt || (form.value.circuit_breaker_enabled ? "CB" : "") },
+    { value: "basic", label: t("channelModal.tabRouting"), count: activeUpsCnt || "" },
+    { value: "resilience", label: t("channelModal.tabResilience"), count: resCnt || (anyCb ? "CB" : "") },
     { value: "advanced", label: t("channelModal.tabAdvanced"), count: advCnt || "" },
   ];
 });
@@ -747,9 +729,6 @@ function onBackdropClick() {
 async function submit() {
   const label = form.value.label.trim();
   let prefix = form.value.prefix.trim();
-  const isPrimaryPools = form.value.primary_mode === "pools";
-  const primaryPools = isPrimaryPools ? (form.value.primary_pools || []).filter(Boolean) : [];
-  const primaryOrigin = isPrimaryPools ? "" : form.value.primary_origin.trim();
 
   if (!label) {
     activeTab.value = "basic";
@@ -768,23 +747,53 @@ async function submit() {
     toast(t("channelModal.errPrefixRoot"), "warn");
     return;
   }
-  if (isPrimaryPools && primaryPools.length === 0) {
-    activeTab.value = "basic";
-    toast(t("channelModal.errPrimaryPoolsRequired"), "warn");
-    return;
-  }
-  if (!isPrimaryPools && !primaryOrigin) {
-    activeTab.value = "basic";
-    toast(t("channelModal.errPrimaryRequired"), "warn");
-    return;
-  }
 
-  for (const st of form.value.fallback_chain || []) {
-    if (st.mode !== "pools" && hasInvalidKeyChars(st.api_key)) {
+  for (const row of form.value.upstreams || []) {
+    if (row.mode !== "pool" && hasInvalidKeyChars(row.api_key)) {
       activeTab.value = "basic";
       toast(t("poolModal.errKeyInvalid"), "warn");
       return;
     }
+  }
+
+  const builtUpstreams = (form.value.upstreams || [])
+    .map((row, idx) => {
+      const isPool = row.mode === "pool";
+      const poolId = isPool ? String(row.pool_id || "").trim() : "";
+      const origin = isPool ? "" : String(row.origin || "").trim();
+      const models = String(row.models_str || "").split(/[,;\n，；]+/).map((s) => s.trim()).filter(Boolean);
+      const retryKeywords = String(row.retry_keywords_str || "").split(/[,;\n，；]+/).map((s) => s.trim()).filter(Boolean);
+      const abortKeywords = String(row.abort_keywords_str || "").split(/[,;\n，；]+/).map((s) => s.trim()).filter(Boolean);
+      return {
+        id: row.id && row.id.trim() ? row.id.trim() : `u_${idx + 1}`,
+        priority: clampPriority(row.priority),
+        weight: clampPoolWeight(row.weight),
+        pool_id: poolId,
+        origin,
+        api_key: isPool ? "" : String(row.api_key || "").trim(),
+        has_api_key: isPool ? false : Boolean(row.has_api_key || String(row.api_key || "").trim()),
+        label: String(row.label || "").trim(),
+        max_inflight: clampInflight(row.max_inflight),
+        circuit_breaker_enabled: Boolean(row.circuit_breaker_enabled),
+        circuit_breaker_threshold: Number(row.circuit_breaker_threshold || 0) >= 1 ? Math.min(50, Math.floor(Number(row.circuit_breaker_threshold))) : 0,
+        circuit_breaker_cooldown_sec: Number(row.circuit_breaker_cooldown_sec || 0) >= 15 ? Math.min(86400, Math.floor(Number(row.circuit_breaker_cooldown_sec))) : 0,
+        circuit_breaker_status: parseStatusListStr(row.circuit_breaker_status_str),
+        models,
+        model_map: parseModelMapStr(row.model_map_str),
+        retry_status: parseStatusListStr(row.retry_status_str),
+        abort_status: parseStatusListStr(row.abort_status_str),
+        retry_keywords: retryKeywords,
+        abort_keywords: abortKeywords,
+        self_pool_semantics: row.self_pool_semantics !== false,
+        enabled: row.enabled !== false,
+      };
+    })
+    .filter((u) => u.pool_id.length > 0 || u.origin.length > 0);
+
+  if (builtUpstreams.length === 0) {
+    activeTab.value = "basic";
+    toast(t("channelModal.errUpstreamsRequired"), "warn");
+    return;
   }
 
   const rawTimeout = Math.floor(Number(form.value.timeout_sec) || 0);
@@ -807,44 +816,6 @@ async function submit() {
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
-
-  const builtChain = (form.value.fallback_chain || [])
-    .map((st) => {
-      const isPools = st.mode === "pools";
-      const pools = isPools ? (st.pools || []).filter(Boolean) : [];
-      const origin = isPools ? "" : String(st.origin || "").trim();
-      const models = String(st.models_str || "")
-        .split(/[,;\n，；]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const retryKeywords = String(st.retry_keywords_str || "")
-        .split(/[,;\n，；]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const abortKeywords = String(st.abort_keywords_str || "")
-        .split(/[,;\n，；]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
-      const stepLbMode = pools.length >= 2 && st.lb_mode !== "slot" ? st.lb_mode : "";
-      return {
-        pools,
-        lb_mode: stepLbMode,
-        pool_weights: buildPoolWeightsPayload(pools, st.lb_mode, st.pool_weights),
-        origin,
-        api_key: isPools ? "" : String(st.api_key || "").trim(),
-        has_api_key: isPools ? false : Boolean(st.has_api_key || String(st.api_key || "").trim()),
-        label: String(st.label || "").trim(),
-        models,
-        model_map: parseModelMapStr(st.model_map_str),
-        retry_status: parseStatusListStr(st.retry_status_str),
-        abort_status: parseStatusListStr(st.abort_status_str),
-        retry_keywords: retryKeywords,
-        abort_keywords: abortKeywords,
-        self_pool_semantics: st.self_pool_semantics !== false,
-        enabled: st.enabled !== false,
-      };
-    })
-    .filter((st) => st.pools.length > 0 || st.origin.length > 0);
 
   const builtModelResilience = (form.value.model_resilience || [])
     .map((mr) => {
@@ -869,6 +840,7 @@ async function submit() {
     })
     .filter(Boolean);
 
+  const hasMultiUpstreams = builtUpstreams.filter((u) => u.enabled).length >= 2;
   const resolvedKind = kindForProtoMode(form.value.protoMode);
   const nextChannel = Object.assign({}, baseObj, {
     id: form.value.id || prefix.slice(1).replace(/[/-]/g, "_"),
@@ -876,23 +848,22 @@ async function submit() {
     prefix,
     kind: resolvedKind,
     rule: form.value.rule || defaultRuleForProtoMode(form.value.protoMode),
-    primary_pools: primaryPools,
-    primary_lb_mode: primaryPools.length >= 2 && form.value.primary_lb_mode !== "slot" ? form.value.primary_lb_mode : "",
-    primary_pool_weights: buildPoolWeightsPayload(primaryPools, form.value.primary_lb_mode, form.value.primary_pool_weights),
-    primary_origin: primaryOrigin,
+    upstreams: builtUpstreams,
+    primary_pools: [],
+    primary_lb_mode: "",
+    primary_pool_weights: {},
+    primary_origin: "",
     fallback_origin: "",
     fallback_pools: [],
-    fallback_chain: builtChain,
-    enable_fallback: Boolean(form.value.enable_fallback && builtChain.length > 0),
-    size_intercept_enabled: Boolean(form.value.protoMode === "gemini_dual" && form.value.size_intercept_enabled && builtChain.length > 0),
-    fallback_retries: builtChain.length > 0 && form.value.fallback_retries >= 1 ? form.value.fallback_retries : null,
+    fallback_chain: [],
+    enable_fallback: Boolean(form.value.enable_fallback && hasMultiUpstreams),
+    size_intercept_enabled: Boolean(form.value.protoMode === "gemini_dual" && form.value.size_intercept_enabled && hasMultiUpstreams),
+    fallback_retries: hasMultiUpstreams && form.value.fallback_retries >= 1 ? form.value.fallback_retries : null,
     timeout_sec: rawTimeout >= 30 ? Math.min(1800, rawTimeout) : null,
-    primary_max_inflight: builtChain.length > 0 ? Math.max(0, Math.min(2000, Math.floor(Number(form.value.primary_max_inflight) || 0))) : 0,
-    circuit_breaker_enabled: Boolean(builtChain.length > 0 && form.value.circuit_breaker_enabled),
     circuit_breaker_threshold: Math.max(1, Math.min(50, Math.floor(Number(form.value.circuit_breaker_threshold) || 5))),
     circuit_breaker_cooldown_sec: Math.max(15, Math.min(86400, Math.floor(Number(form.value.circuit_breaker_cooldown_sec) || 1800))),
     circuit_breaker_status: parseStatusListStr(form.value.circuit_breaker_status_str),
-    model_resilience: builtChain.length > 0 ? builtModelResilience : [],
+    model_resilience: hasMultiUpstreams ? builtModelResilience : [],
     dual_protocol: form.value.protoMode === "gemini_dual",
     fallback_group: form.value.fallback_group.trim(),
     folder: form.value.folder.trim() || "img",
@@ -975,7 +946,7 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
         </div>
 
         <div class="ka-modal-body-scroll">
-          <!-- TAB 1: ROUTE IDENTITY + PRIMARY & BACKUP TOPOLOGY TOGETHER -->
+          <!-- TAB 1: ROUTE IDENTITY + UNIFIED FLAT UPSTREAM DISPATCH TABLE -->
           <div v-if="activeTab === 'basic'" class="cfg-pane">
             <div class="cfg-endpoint-banner">
               <span>{{ t("channelModal.introPrefix") }}</span>
@@ -1015,168 +986,85 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
               </div>
             </div>
 
-            <!-- Primary Upstream -->
-            <div class="ka-switch-group">
-              <div class="cfg-card-body">
-                <div class="cfg-compact-head">
-                  <span style="font-size:12.5px;color:var(--st-text);font-weight:600">{{ t("channelModal.primaryUpstreamLabel") }}</span>
-                  <SegmentedTabs v-model="form.primary_mode" :options="primaryModeOptions" size="xs" />
-                </div>
-
-                <div v-if="form.primary_mode === 'pools'" style="display:flex;flex-direction:column;gap:8px">
-                  <div v-if="!availablePools.length" style="font-size:11.5px;color:var(--st-text-3)">
-                    {{ t("channelModal.noPoolsHint") }}
-                  </div>
-                  <template v-else>
-                    <CustomSelect
-                      v-model="form.primary_pools"
-                      :options="poolSelectOptions"
-                      multiple
-                      :placeholder="t('channelModal.selectPrimaryPoolsPh')"
-                    />
-                    <template v-if="form.primary_pools && form.primary_pools.length >= 2">
-                      <div class="lb-mode-row">
-                        <span class="lb-mode-label">{{ t("channelModal.lbModeLabel") }}</span>
-                        <SegmentedTabs v-model="form.primary_lb_mode" :options="lbModeOptions" size="xs" />
-                      </div>
-                      <div class="route-selected-chips">
-                        <span
-                          v-for="pid in form.primary_pools"
-                          :key="pid"
-                          class="route-sel-chip"
-                        >
-                          <span>{{ resolvePoolById(pid).name }}</span>
-                          <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
-                          <span v-if="form.primary_lb_mode === 'weighted'" class="route-chip-weight" :title="t('channelModal.weightShort')">
-                            <span class="route-chip-weight-x">×</span>
-                            <input
-                              type="number"
-                              min="1"
-                              max="100"
-                              class="route-chip-weight-input mono"
-                              :value="getPoolWeight(form.primary_pool_weights, pid)"
-                              @input="onPoolWeightInput(form.primary_pool_weights, pid, $event)"
-                              @blur="onPoolWeightBlur(form.primary_pool_weights, pid, $event)"
-                              @click.stop
-                            />
-                          </span>
-                          <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="togglePrimaryPool(pid)">×</button>
-                        </span>
-                      </div>
-                      <div class="lb-hint-line">{{ lbHintText(form.primary_lb_mode, form.primary_pools, form.primary_pool_weights) }}</div>
-                    </template>
-                    <div v-if="primaryInheritance" class="inherit-pill">
-                      <span class="ka-badge" :class="primaryInheritance.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
-                        {{ primaryInheritance.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.passthroughKeyShort") }}
-                      </span>
-                      <span>
-                        {{ t("channelModal.inheritSummaryText", { name: primaryInheritance.label, count: primaryInheritance.mapCount }) }}
-                      </span>
-                    </div>
-                  </template>
-                </div>
-
-                <input
-                  v-else
-                  v-model="form.primary_origin"
-                  class="ka-input mono"
-                  type="text"
-                  :placeholder="t('channelModal.primaryOriginPh')"
-                />
-              </div>
-            </div>
-
-            <!-- Ordered Backup Chain (Unified right below Primary on the same page!) -->
+            <!-- Unified Flat Upstream Dispatch Table (No Primary/Backup Split!) -->
             <div class="cfg-section">
               <div class="cfg-section-head">
                 <div class="cfg-section-title">
-                  <span>{{ t("channelModal.chainTitle") }}</span>
+                  <span>{{ t("channelModal.upstreamsTableTitle") }}</span>
+                  <span class="cfg-section-sub">{{ t("channelModal.upstreamsTableSub") }}</span>
                 </div>
-                <button type="button" class="ka-btn xs primary" @click="addChainStep">{{ t("channelModal.addTierBtn") }}</button>
+                <button type="button" class="ka-btn xs primary" @click="addUpstreamRow">{{ t("channelModal.addUpstreamRowBtn") }}</button>
               </div>
               <div class="ka-switch-group">
                 <div class="cfg-card-body">
-                  <div v-if="!form.fallback_chain.length" class="fb-chain-empty">
-                    {{ t("channelModal.chainEmpty") }}
-                  </div>
-
-                  <div v-else class="fb-chain-list">
+                  <div class="fb-chain-list">
                     <div
-                      v-for="(st, sIdx) in form.fallback_chain"
-                      :key="st._key"
-                      class="fb-chain-step"
-                      :class="{ 'is-off': !st.enabled }"
+                      v-for="(row, rIdx) in form.upstreams"
+                      :key="row._key"
+                      class="fb-chain-step ups-row-card"
+                      :class="{ 'is-off': !row.enabled }"
                     >
                       <div class="fb-chain-head">
-                        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-                          <span class="fb-chain-num mono">#{{ sIdx + 1 }}</span>
-                          <SegmentedTabs v-model="st.mode" :options="stepModeOptions" size="xs" />
+                        <div class="ups-head-left">
+                          <label class="ups-pri-pill" :title="t('channelModal.upsPriorityTip')">
+                            <span class="ups-pri-lbl">{{ t("channelModal.upsPriorityShort") }}</span>
+                            <input
+                              v-model.number="row.priority"
+                              type="number"
+                              min="1"
+                              max="99"
+                              class="ups-pri-input mono"
+                              @blur="row.priority = clampPriority(row.priority)"
+                            />
+                          </label>
+                          <SegmentedTabs v-model="row.mode" :options="rowModeOptions" size="xs" />
+                          <span v-if="row.enabled && sameTierCount(row.priority) >= 2" class="ups-tier-badge mono">
+                            {{ t("channelModal.sameTierShort") }} {{ sameTierRatioBadge(row.priority) }}
+                          </span>
                         </div>
                         <div class="fb-chain-acts">
-                          <button type="button" class="ka-btn xs" :disabled="sIdx === 0" :title="t('common.moveUp')" @click="moveChainStep(sIdx, -1)">↑</button>
-                          <button type="button" class="ka-btn xs" :disabled="sIdx === form.fallback_chain.length - 1" :title="t('common.moveDown')" @click="moveChainStep(sIdx, 1)">↓</button>
+                          <button type="button" class="ka-btn xs" :disabled="rIdx === 0" :title="t('common.moveUp')" @click="moveUpstreamRow(rIdx, -1)">↑</button>
+                          <button type="button" class="ka-btn xs" :disabled="rIdx === form.upstreams.length - 1" :title="t('common.moveDown')" @click="moveUpstreamRow(rIdx, 1)">↓</button>
                           <button
                             type="button"
                             class="ka-btn xs"
-                            :class="{ 'is-has-adv': !st.show_opts && stepAdvancedCount(st) > 0 }"
-                            @click="st.show_opts = !st.show_opts"
+                            :class="{ 'is-has-adv': !row.show_opts && rowAdvancedCount(row) > 0 }"
+                            @click="row.show_opts = !row.show_opts"
                           >
-                            <span>{{ st.show_opts ? t("common.collapse") : t("common.advanced") }}</span>
-                            <span v-if="!st.show_opts && stepAdvancedCount(st) > 0" class="step-adv-badge mono">{{ stepAdvancedCount(st) }}</span>
+                            <span>{{ row.show_opts ? t("common.collapse") : t("common.advanced") }}</span>
+                            <span v-if="!row.show_opts && rowAdvancedCount(row) > 0" class="step-adv-badge mono">{{ rowAdvancedCount(row) }}</span>
                           </button>
-                          <input v-model="st.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
-                          <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeChainStep(sIdx)">×</button>
+                          <input v-model="row.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
+                          <button
+                            type="button"
+                            class="ka-btn xs danger"
+                            :disabled="form.upstreams.length <= 1"
+                            :title="t('common.remove')"
+                            @click="removeUpstreamRow(rIdx)"
+                          >×</button>
                         </div>
                       </div>
 
-                      <div v-if="st.mode === 'pools'" style="display:flex;flex-direction:column;gap:6px">
+                      <!-- Target Selector (Bound Channel or Custom Origin) -->
+                      <div v-if="row.mode === 'pool'" style="display:flex;flex-direction:column;gap:6px">
                         <div v-if="!availablePools.length" style="font-size:11px;color:var(--st-text-3)">
                           {{ t("channelModal.noPoolsHint") }}
                         </div>
                         <template v-else>
                           <CustomSelect
-                            v-model="st.pools"
+                            v-model="row.pool_id"
                             :options="poolSelectOptions"
-                            multiple
-                            :placeholder="t('channelModal.selectPoolsPh')"
+                            :placeholder="t('channelModal.selectOnePoolPh')"
                           />
-                          <template v-if="st.pools && st.pools.length >= 2">
-                            <div class="lb-mode-row">
-                              <span class="lb-mode-label">{{ t("channelModal.lbModeLabel") }}</span>
-                              <SegmentedTabs v-model="st.lb_mode" :options="lbModeOptions" size="xs" />
-                            </div>
-                            <div class="route-selected-chips">
-                              <span
-                                v-for="pid in st.pools"
-                                :key="pid"
-                                class="route-sel-chip"
-                              >
-                                <span>{{ resolvePoolById(pid).name }}</span>
-                                <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
-                                <span v-if="st.lb_mode === 'weighted'" class="route-chip-weight" :title="t('channelModal.weightShort')">
-                                  <span class="route-chip-weight-x">×</span>
-                                  <input
-                                    type="number"
-                                    min="1"
-                                    max="100"
-                                    class="route-chip-weight-input mono"
-                                    :value="getPoolWeight(st.pool_weights, pid)"
-                                    @input="onPoolWeightInput(st.pool_weights, pid, $event)"
-                                    @blur="onPoolWeightBlur(st.pool_weights, pid, $event)"
-                                    @click.stop
-                                  />
-                                </span>
-                                <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="toggleStepPool(st, pid)">×</button>
-                              </span>
-                            </div>
-                            <div class="lb-hint-line">{{ lbHintText(st.lb_mode, st.pools, st.pool_weights) }}</div>
-                          </template>
-                          <template v-for="inh in [describePoolInheritance(st.pools)]" :key="st._key + '_inh'">
+                          <template v-for="inh in [describeSinglePoolInheritance(row.pool_id)]" :key="row._key + '_inh'">
                             <div v-if="inh" class="inherit-pill">
                               <span class="ka-badge" :class="inh.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
-                                {{ inh.hasKey ? t("channelModal.inheritKeyBadge") : t("channelModal.globalKeyShort") }}
+                                {{ inh.hasKey ? t("channelModal.inheritKeyBadge") : (clampPriority(row.priority) === minEnabledPriority ? t("channelModal.passthroughKeyShort") : t("channelModal.globalKeyShort")) }}
                               </span>
-                              <span>{{ t("channelModal.inheritSummaryText", { name: inh.label, count: inh.mapCount }) }}</span>
+                              <span>
+                                {{ t("channelModal.inheritSummaryText", { name: inh.name, count: inh.mapCount }) }}
+                                <template v-if="inh.maxInflight > 0"> | {{ t("channelModal.poolGlobalCapInline", { n: inh.maxInflight }) }}</template>
+                              </span>
                             </div>
                           </template>
                         </template>
@@ -1184,60 +1072,110 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
 
                       <div v-else class="ka-form-grid" style="gap:8px">
                         <div class="ka-field">
-                          <label>{{ t("channelModal.stepOriginLabel") }}</label>
-                          <input v-model="st.origin" class="ka-input mono" type="text" :placeholder="t('channelModal.stepOriginPh')" />
+                          <label>{{ t("channelModal.upsOriginLabel") }}</label>
+                          <input v-model="row.origin" class="ka-input mono" type="text" :placeholder="t('channelModal.stepOriginPh')" />
                         </div>
                         <div class="ka-field">
-                          <label>{{ t("channelModal.stepKeyLabel") }}</label>
+                          <label>{{ t("channelModal.upsKeyLabel") }}</label>
                           <input
-                            v-model="st.api_key"
+                            v-model="row.api_key"
                             class="ka-input mono"
                             type="password"
                             autocomplete="new-password"
-                            :placeholder="st.has_api_key ? t('settings.feishuWebhookConfigured') : 'sk-...'"
+                            :placeholder="row.has_api_key ? t('settings.feishuWebhookConfigured') : (clampPriority(row.priority) === minEnabledPriority ? t('channelModal.keyPassthroughPh') : 'sk-...')"
                           />
-                          <div v-if="hasInvalidKeyChars(st.api_key)" class="key-warn-bar">
+                          <div v-if="hasInvalidKeyChars(row.api_key)" class="key-warn-bar">
                             <span>{{ t("poolModal.keyInvalidWarn") }}</span>
-                            <button type="button" class="ka-btn xs" @click="st.api_key = sanitizeKeyValue(st.api_key)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                            <button type="button" class="ka-btn xs" @click="row.api_key = sanitizeKeyValue(row.api_key)">{{ t("poolModal.cleanKeyBtn") }}</button>
                           </div>
                         </div>
                       </div>
 
-                      <div class="ka-form-grid" style="gap:8px">
-                        <div class="ka-field full">
-                          <label>{{ t("channelModal.stepModelsLabel") }}</label>
-                          <input v-model="st.models_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelsPh')" />
-                        </div>
+                      <!-- Per-Row Core Scheduling Controls (Weight when same-tier >= 2 | Concurrency Cap | Independent Breaker) -->
+                      <div class="ups-core-controls">
+                        <label v-if="sameTierCount(row.priority) >= 2" class="ups-ctrl-item">
+                          <span class="ups-ctrl-lbl">{{ t("channelModal.upsWeightShort") }}</span>
+                          <input
+                            v-model.number="row.weight"
+                            type="number"
+                            min="1"
+                            max="100"
+                            class="ups-ctrl-input mono"
+                            @blur="row.weight = clampPoolWeight(row.weight)"
+                          />
+                        </label>
+                        <label class="ups-ctrl-item" :title="t('channelModal.upsCapTip')">
+                          <span class="ups-ctrl-lbl">{{ t("channelModal.upsCapLabel") }}</span>
+                          <input
+                            v-model.number="row.max_inflight"
+                            type="number"
+                            min="0"
+                            max="2000"
+                            class="ups-ctrl-input is-wide mono"
+                            :placeholder="t('common.unlimited')"
+                            @blur="row.max_inflight = clampInflight(row.max_inflight)"
+                          />
+                          <span class="ups-ctrl-unit">{{ Number(row.max_inflight || 0) > 0 ? t("common.unitConcurrency") : t("common.unlimited") }}</span>
+                        </label>
+                        <button
+                          type="button"
+                          class="choice-chip is-compact"
+                          :class="{ 'is-on': row.circuit_breaker_enabled }"
+                          :title="t('channelModal.upsCbTip')"
+                          @click="row.circuit_breaker_enabled = !row.circuit_breaker_enabled"
+                        >
+                          <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                          <span>{{ t("channelModal.upsCbToggle") }}</span>
+                        </button>
                       </div>
 
-                      <div v-if="st.show_opts" class="ka-form-grid" style="gap:8px;padding-top:6px;border-top:1px dashed var(--st-border)">
+                      <!-- Unified Collapsed Advanced Drawer -->
+                      <div v-if="row.show_opts" class="ka-form-grid" style="gap:8px;padding-top:8px;border-top:1px dashed var(--st-border)">
+                        <div class="ka-field full">
+                          <label>{{ t("channelModal.stepModelsLabel") }}</label>
+                          <input v-model="row.models_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelsPh')" />
+                        </div>
                         <div class="ka-field">
                           <label>{{ t("channelModal.stepStatusLabel") }}</label>
-                          <input v-model="st.retry_status_str" class="ka-input mono" type="text" placeholder="429, 500, 502, 503" />
+                          <input v-model="row.retry_status_str" class="ka-input mono" type="text" placeholder="429, 500, 502, 503" />
                         </div>
                         <div class="ka-field">
                           <label>{{ t("channelModal.stepAbortStatusLabel") }}</label>
-                          <input v-model="st.abort_status_str" class="ka-input mono" type="text" placeholder="400, 429, 451" />
+                          <input v-model="row.abort_status_str" class="ka-input mono" type="text" placeholder="400, 429, 451" />
                         </div>
                         <div class="ka-field">
                           <label>{{ t("channelModal.stepRetryKeywordsLabel") }}</label>
-                          <input v-model="st.retry_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepRetryKeywordsPh')" />
+                          <input v-model="row.retry_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepRetryKeywordsPh')" />
                         </div>
                         <div class="ka-field">
                           <label>{{ t("channelModal.stepAbortKeywordsLabel") }}</label>
-                          <input v-model="st.abort_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepAbortKeywordsPh')" />
+                          <input v-model="row.abort_keywords_str" class="ka-input" type="text" :placeholder="t('channelModal.stepAbortKeywordsPh')" />
                         </div>
+                        <template v-if="row.circuit_breaker_enabled">
+                          <div class="ka-field">
+                            <label>{{ t("channelModal.rowCbThreshLabel") }}</label>
+                            <input v-model.number="row.circuit_breaker_threshold" class="ka-input mono" type="number" min="0" max="50" :placeholder="t('channelModal.mrInheritPh')" />
+                          </div>
+                          <div class="ka-field">
+                            <label>{{ t("channelModal.rowCbCoolLabel") }}</label>
+                            <input v-model.number="row.circuit_breaker_cooldown_sec" class="ka-input mono" type="number" min="0" max="86400" :placeholder="t('channelModal.mrInheritPh')" />
+                          </div>
+                          <div class="ka-field full">
+                            <label>{{ t("channelModal.cbStatusLabel") }}</label>
+                            <input v-model="row.circuit_breaker_status_str" class="ka-input mono" type="text" :placeholder="t('channelModal.cbStatusPh')" />
+                          </div>
+                        </template>
                         <div class="ka-field full">
                           <label>{{ t("channelModal.stepLabelName") }}</label>
-                          <input v-model="st.label" class="ka-input" type="text" :placeholder="t('channelModal.stepLabelPh')" />
+                          <input v-model="row.label" class="ka-input" type="text" :placeholder="t('channelModal.stepLabelPh')" />
                         </div>
                         <div class="ka-field full">
                           <label>{{ t("channelModal.stepModelMapLabel") }}</label>
-                          <input v-model="st.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelMapPh')" />
+                          <input v-model="row.model_map_str" class="ka-input mono" type="text" :placeholder="t('channelModal.stepModelMapPh')" />
                         </div>
                         <div v-if="form.kind === 'gemini_dual'" class="ka-field full">
                           <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:11.5px;color:var(--st-text-2)">
-                            <input v-model="st.self_pool_semantics" type="checkbox" class="ka-toggle" />
+                            <input v-model="row.self_pool_semantics" type="checkbox" class="ka-toggle" />
                             <span>{{ t("channelModal.stepGemExtToggle") }}</span>
                           </label>
                         </div>
@@ -1253,7 +1191,7 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
               <div style="font-size:11px;color:var(--st-text-3);font-weight:580">{{ t("channelModal.effectiveChainTitle") }}</div>
               <div class="chain-preview-list mono">
                 <div v-for="(hop, hIdx) in effectiveChainSummary" :key="hIdx" class="chain-preview-row">
-                  <span class="ka-badge" :class="hIdx === 0 ? 'info' : (hop.ok ? 'ok' : '')" style="height:18px;padding:0 6px;font-size:10px">{{ hop.tier }}</span>
+                  <span class="ka-badge" :class="hop.isTop ? 'info' : (hop.ok ? 'ok' : '')" style="height:18px;padding:0 6px;font-size:10px">{{ hop.tier }}</span>
                   <strong style="font-size:11.5px;color:var(--st-text);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">{{ hop.name }}</strong>
                   <span style="font-size:11px;color:var(--st-text-3);margin-left:auto;white-space:nowrap">{{ hop.meta }}</span>
                 </div>
@@ -1261,7 +1199,7 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
             </div>
           </div>
 
-          <!-- TAB 2: FAILOVER, SPILLOVER, CIRCUIT BREAKER & PER-MODEL OVERRIDES -->
+          <!-- TAB 2: ROUTE FAILOVER SWITCHES, DEFAULT BREAKER PARAMS & PER-MODEL OVERRIDES -->
           <div v-else-if="activeTab === 'resilience'" class="cfg-pane">
             <div class="ka-switch-group">
               <label class="ka-switch-card">
@@ -1288,84 +1226,53 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
               </div>
             </div>
 
-            <!-- Route-Default Spillover & Circuit Breaker -->
-            <div class="ka-switch-group">
-              <div class="cfg-compact-block">
-                <div class="cfg-compact-head">
-                  <div class="cfg-compact-title">
-                    <strong>{{ t("channelModal.primaryCapLabel") }}</strong>
-                  </div>
-                  <div class="cfg-num-ctrl">
-                    <input
-                      v-model.number="form.primary_max_inflight"
-                      type="number"
-                      min="0"
-                      max="2000"
-                      class="fb-cap-input mono"
-                      placeholder="0"
-                    />
-                    <span class="cfg-num-unit">{{ t("common.unitConcurrency") }}</span>
-                  </div>
-                </div>
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="cp in [0, 20, 40, 60, 100]"
-                    :key="cp"
-                    type="button"
-                    class="fb-cap-pill mono"
-                    :class="{ 'is-on': Number(form.primary_max_inflight || 0) === cp }"
-                    @click="form.primary_max_inflight = cp"
-                  >
-                    {{ cp === 0 ? t("common.unlimited") : cp }}
-                  </button>
+            <!-- Route Default Circuit Breaker Parameters (Inherited by all upstream rows with Breaker enabled) -->
+            <div class="cfg-section">
+              <div class="cfg-section-head">
+                <div class="cfg-section-title">
+                  <span>{{ t("channelModal.cbDefaultSectionTitle") }}</span>
+                  <span class="cfg-section-sub">{{ t("channelModal.cbDefaultSectionSub") }}</span>
                 </div>
               </div>
-
-              <label class="ka-switch-card cfg-divider">
-                <div class="ka-switch-info">
-                  <strong>{{ t("channelModal.cbEnableTitle") }}</strong>
-                  <small>{{ t("channelModal.cbEnableDesc") }}</small>
-                </div>
-                <input v-model="form.circuit_breaker_enabled" type="checkbox" class="ka-toggle" />
-              </label>
-
-              <div v-if="form.circuit_breaker_enabled" class="cfg-card-body cfg-divider">
-                <div class="ka-form-grid" style="gap:10px">
-                  <div class="ka-field">
-                    <label>{{ t("channelModal.cbThresholdLabel") }}</label>
-                    <input v-model.number="form.circuit_breaker_threshold" class="ka-input mono" type="number" min="1" max="50" />
+              <div class="ka-switch-group">
+                <div class="cfg-card-body">
+                  <div class="ka-form-grid" style="gap:10px">
+                    <div class="ka-field">
+                      <label>{{ t("channelModal.cbThresholdLabel") }}</label>
+                      <input v-model.number="form.circuit_breaker_threshold" class="ka-input mono" type="number" min="1" max="50" />
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("channelModal.cbStatusLabel") }}</label>
+                      <input v-model="form.circuit_breaker_status_str" class="ka-input mono" type="text" :placeholder="t('channelModal.cbStatusPh')" />
+                    </div>
                   </div>
-                  <div class="ka-field">
-                    <label>{{ t("channelModal.cbStatusLabel") }}</label>
-                    <input v-model="form.circuit_breaker_status_str" class="ka-input mono" type="text" :placeholder="t('channelModal.cbStatusPh')" />
+                  <div class="cfg-compact-head" style="padding-top:2px">
+                    <div class="cfg-compact-title">
+                      <strong style="font-size:12px">{{ t("channelModal.cbCooldownLabel") }}</strong>
+                    </div>
+                    <div class="cfg-num-ctrl">
+                      <input
+                        v-model.number="form.circuit_breaker_cooldown_sec"
+                        type="number"
+                        min="15"
+                        max="86400"
+                        class="fb-cap-input mono"
+                      />
+                      <span class="cfg-num-unit mono">s</span>
+                    </div>
                   </div>
-                </div>
-                <div class="cfg-compact-head" style="padding-top:2px">
-                  <div class="cfg-compact-title">
-                    <strong style="font-size:12px">{{ t("channelModal.cbCooldownLabel") }}</strong>
+                  <div class="fb-cap-presets">
+                    <button
+                      v-for="cd in [{ val: 180, lbl: '3m' }, { val: 300, lbl: '5m' }, { val: 900, lbl: '15m' }, { val: 1800, lbl: '30m' }, { val: 3600, lbl: '1h' }]"
+                      :key="cd.val"
+                      type="button"
+                      class="fb-cap-pill mono"
+                      :class="{ 'is-on': Number(form.circuit_breaker_cooldown_sec || 1800) === cd.val }"
+                      @click="form.circuit_breaker_cooldown_sec = cd.val"
+                    >
+                      {{ cd.lbl }}
+                    </button>
                   </div>
-                  <div class="cfg-num-ctrl">
-                    <input
-                      v-model.number="form.circuit_breaker_cooldown_sec"
-                      type="number"
-                      min="15"
-                      max="86400"
-                      class="fb-cap-input mono"
-                    />
-                    <span class="cfg-num-unit mono">s</span>
-                  </div>
-                </div>
-                <div class="fb-cap-presets">
-                  <button
-                    v-for="cd in [{ val: 180, lbl: '3m' }, { val: 300, lbl: '5m' }, { val: 900, lbl: '15m' }, { val: 1800, lbl: '30m' }, { val: 3600, lbl: '1h' }]"
-                    :key="cd.val"
-                    type="button"
-                    class="fb-cap-pill mono"
-                    :class="{ 'is-on': Number(form.circuit_breaker_cooldown_sec || 1800) === cd.val }"
-                    @click="form.circuit_breaker_cooldown_sec = cd.val"
-                  >
-                    {{ cd.lbl }}
-                  </button>
                 </div>
               </div>
             </div>

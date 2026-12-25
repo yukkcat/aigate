@@ -23,7 +23,7 @@ const apiUserId = ref("");
 const useSysToken = ref(false);
 const existingUsesSysToken = ref(false);
 const statusKey = ref("");
-const poolPriority = ref(100);
+const poolMaxInflight = ref(0);
 const lowBalanceUsd = ref(10);
 const allowedModelsText = ref("");
 const relayOrigin = ref("");
@@ -449,7 +449,7 @@ watch(
         hasExistingRelayKey.value = Boolean(p.hasRelayKey);
       }
 
-      poolPriority.value = Number.isFinite(Number(p.priority)) ? Number(p.priority) : 100;
+      poolMaxInflight.value = Number.isFinite(Number(p.maxInflight)) && Number(p.maxInflight) > 0 ? Math.min(10000, Math.floor(Number(p.maxInflight))) : 0;
       lowBalanceUsd.value = Number.isFinite(Number(p.lowBalanceUsd)) ? Number(p.lowBalanceUsd) : 0;
       allowedModelsText.value = Array.isArray(p.allowedModels) ? p.allowedModels.join(", ") : "";
       const mmObj = p.modelMap && typeof p.modelMap === "object" ? p.modelMap : {};
@@ -457,7 +457,7 @@ watch(
       modelMapText.value = modelMapObjToText(mmObj);
       relayOrigin.value = p.relayOrigin || "";
       showRelayFields.value = Boolean(p.relayOrigin || p.hasRelayKey);
-      showDisplayOpts.value = Boolean((p.originDisplay && p.originDisplay.trim()) || (Number(p.priority) && Number(p.priority) !== 100));
+      showDisplayOpts.value = Boolean((p.originDisplay && p.originDisplay.trim()) || poolMaxInflight.value > 0);
       const cm = p.customMapping || {};
       useCustomMapping.value = hasSavedCustomMapping(cm) || p.provider === "custom-json";
       loadMappingIntoVisual(cm);
@@ -480,7 +480,7 @@ watch(
       apiUserId.value = (p && p.apiUserId) || "";
       existingUsesSysToken.value = false;
       useSysToken.value = Boolean(apiUserId.value);
-      poolPriority.value = (p && Number.isFinite(Number(p.priority))) ? Number(p.priority) : 100;
+      poolMaxInflight.value = (p && Number.isFinite(Number(p.maxInflight)) && Number(p.maxInflight) > 0) ? Math.min(10000, Math.floor(Number(p.maxInflight))) : 0;
       lowBalanceUsd.value = (p && Number.isFinite(Number(p.lowBalanceUsd))) ? Number(p.lowBalanceUsd) : 10;
       allowedModelsText.value = "";
       modelMapRows.value = [];
@@ -516,7 +516,7 @@ function snapshotPoolForm() {
     apiUserId: apiUserId.value,
     useSysToken: useSysToken.value,
     statusKey: statusKey.value,
-    poolPriority: poolPriority.value,
+    poolMaxInflight: poolMaxInflight.value,
     lowBalanceUsd: lowBalanceUsd.value,
     allowedModelsText: allowedModelsText.value,
     relayOrigin: relayOrigin.value,
@@ -719,7 +719,7 @@ async function submit() {
     return;
   }
 
-  const priNum = Math.max(1, Math.min(9999, Math.floor(Number(poolPriority.value) || 100)));
+  const maxInfNum = Math.max(0, Math.min(10000, Math.floor(Number(poolMaxInflight.value) || 0)));
   const allowedModels = allowedModelsText.value
     .split(/[,;\n，；]+/)
     .map((s) => s.trim())
@@ -769,7 +769,7 @@ async function submit() {
     relayKey: outRelayKey,
     apiUserId: outApiUserId,
     ...(clearSystemToken ? { clearSystemToken: true } : {}),
-    priority: priNum,
+    maxInflight: maxInfNum,
     enabled: Boolean(poolEnabled.value),
     lowBalanceUsd: isBalanceProvider.value ? Math.max(0, Number(lowBalanceUsd.value) || 0) : 0,
     allowedModels,
@@ -1275,7 +1275,41 @@ async function clickDeleteNode() {
               </div>
             </div>
 
-            <!-- Display Name, Multi-Pool Priority & Monitor Site -->
+            <!-- Global Physical Concurrency Hard Cap -->
+            <div class="ka-switch-group">
+              <div class="cfg-compact-block">
+                <div class="cfg-compact-head">
+                  <div class="cfg-compact-title">
+                    <strong>{{ t("poolModal.globalMaxInflightLabel") }}</strong>
+                  </div>
+                  <div class="cfg-num-ctrl">
+                    <input
+                      v-model.number="poolMaxInflight"
+                      type="number"
+                      min="0"
+                      max="10000"
+                      class="fb-cap-input mono"
+                      placeholder="0"
+                    />
+                    <span class="cfg-num-unit">{{ t("common.unitConcurrency") }}</span>
+                  </div>
+                </div>
+                <div class="fb-cap-presets">
+                  <button
+                    v-for="cp in [0, 100, 200, 400, 600]"
+                    :key="cp"
+                    type="button"
+                    class="fb-cap-pill mono"
+                    :class="{ 'is-on': Number(poolMaxInflight || 0) === cp }"
+                    @click="poolMaxInflight = cp"
+                  >
+                    {{ cp === 0 ? t("common.unlimited") : cp }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Display Name & Monitor Site -->
             <div class="ka-switch-group">
               <div class="cfg-card-body">
                 <div class="ka-form-grid">
@@ -1284,10 +1318,6 @@ async function clickDeleteNode() {
                     <input v-model="poolDisplay" class="ka-input" type="text" :placeholder="t('poolModal.displayNamePh')" />
                   </div>
                   <div class="ka-field">
-                    <label>{{ t("poolModal.priorityLabel") }}</label>
-                    <input v-model.number="poolPriority" class="ka-input mono" type="number" min="1" max="9999" placeholder="100" />
-                  </div>
-                  <div class="ka-field full">
                     <label>{{ t("poolModal.siteLabel") }}</label>
                     <CustomSelect v-model="poolSite" :options="siteOpts" />
                   </div>
