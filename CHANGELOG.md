@@ -2,6 +2,13 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.1.14] - 2026-12-26
+
+### 修复 `relay-only` 自建池在 OpenAI / 异步桥接中误剥离 Gemini 扩展图像参数
+
+- **修复 `OpsState::is_commercial_relay_origin` 对 `relay-only` 上游渠道的误判**：将 `src/ops/mod.rs` 中的 `p.is_relay_upstream()` 修正为 `p.is_commercial_api_relay()`，与主上游解析及故障转移链语义保持一致（仅对 `new-api` / `sub2api` 商业中转渠道强制剥离非标准字段，不再误将注册为 `relay-only` 且路由开启自建池语义的本地池识别为商业中转）。
+- **修复 OpenAI `/v1/images/*`、`/v1/chat/completions` 与异步 `/async-image/submit` 桥接至 `relay-only` 自建池时的官方扩展功能透传**：完整恢复 `task: "SVG_LAYERING"`（`output_format: "svg"` 真矢量 `.svg` 交付）、`task: "UPSCALE"`（纯直超分）、`background: "TRANSPARENT"` 与 `outputMimeType` 透传，并新增 `e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_bridge` 端到端回归测试（100/100 测试通过）。
+
 ## [v0.1.13] - 2026-12-25
 
 ### 修复 `gemini_dual` 规则 `delivery_mode` 交付模式生效及路由编辑器交互精修
