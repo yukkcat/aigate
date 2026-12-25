@@ -1501,17 +1501,6 @@ async fn handle_banana_relay_inner(
         || sub_low.contains("/operations/")
         || sub_low.ends_with(":predictlongrunning");
 
-    if route_cfg.dual_protocol {
-        if is_gemini_endpoint {
-            route_cfg.force_base64 = true;
-            route_cfg.allow_text_modality_url = true;
-            route_cfg.force_url = false;
-        } else {
-            route_cfg.force_base64 = false;
-            route_cfg.force_url = !route_cfg.is_self_pool;
-        }
-    }
-
     // Gemini File API Passthrough (/upload/v1beta/files & /v1beta/files/*)
     if is_gemini_files {
         return crate::relay::video_adapter::handle_gemini_files_passthrough(
@@ -1535,6 +1524,30 @@ async fn handle_banana_relay_inner(
     let route_rule = state.cfg.resolve_route_rule(&route_cfg);
     if route_rule.compat.gemini_extended_config {
         route_cfg.is_self_pool = true;
+    }
+    let rule_delivery_mode = route_rule.compat.delivery_mode.trim().to_ascii_lowercase();
+    if rule_delivery_mode == "r2_url" {
+        route_cfg.force_url = true;
+        route_cfg.force_base64 = false;
+        route_cfg.keep_external_url = false;
+        route_cfg.allow_text_modality_url = true;
+    } else if rule_delivery_mode == "base64" {
+        route_cfg.force_base64 = true;
+        route_cfg.force_url = false;
+        route_cfg.keep_external_url = false;
+    } else if rule_delivery_mode == "passthrough" {
+        route_cfg.keep_external_url = true;
+        route_cfg.force_base64 = false;
+        route_cfg.force_url = false;
+    } else if route_cfg.dual_protocol {
+        if is_gemini_endpoint {
+            route_cfg.force_base64 = true;
+            route_cfg.allow_text_modality_url = true;
+            route_cfg.force_url = false;
+        } else {
+            route_cfg.force_base64 = false;
+            route_cfg.force_url = !route_cfg.is_self_pool;
+        }
     }
     let is_gemini_standard = route_rule.protocol.eq_ignore_ascii_case("gemini_standard")
         || route_rule.protocol.eq_ignore_ascii_case("gemini-standard");
@@ -1760,7 +1773,7 @@ async fn handle_banana_relay_inner(
         } else {
             rc.enable_reverse_fallback = false;
         }
-        if rc.dual_protocol && !is_gemini_endpoint {
+        if rc.dual_protocol && !is_gemini_endpoint && rule_delivery_mode != "r2_url" {
             rc.force_url = false;
         }
         if !cand.api_key.is_empty() {

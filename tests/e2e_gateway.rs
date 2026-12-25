@@ -12441,3 +12441,225 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn e2e_gemini_dual_rule_r2_url_forces_url_even_for_image_modality() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "aigate_r2_url_rule_{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let data_dir = tmp_dir.join("data");
+    let rules_dir = data_dir.join("rules");
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    std::fs::create_dir_all(data_dir.join("tasks")).unwrap();
+    std::fs::create_dir_all(data_dir.join("storage")).unwrap();
+
+    // Custom rule cloned from gemini-dual with delivery_mode = "r2_url"
+    std::fs::write(
+        rules_dir.join("gemini-dual-url.toml"),
+        r#"
+id = "gemini-dual-url"
+name = "Gemini Dual Forced R2 URL"
+protocol = "gemini_dual"
+
+[compat]
+upstream_input_media = "inline_base64"
+size_mode = "gemini_nested"
+fanout_multi_n = true
+bridge_chat_to_images = true
+delivery_mode = "r2_url"
+"#,
+    )
+    .unwrap();
+
+    // Mock upstream returning inlineData base64 PNG
+    let png_b64 = B64.encode(make_fake_png(1024, 1024));
+    let png_b64_up = png_b64.clone();
+    let up_app = Router::new().fallback(move || {
+        let img = png_b64_up.clone();
+        async move {
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "candidates": [{
+                        "content": {
+                            "role": "model",
+                            "parts": [{
+                                "inlineData": { "mimeType": "image/png", "data": img }
+                            }]
+                        },
+                        "finishReason": "STOP"
+                    }]
+                })),
+            )
+        }
+    });
+    let up_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let up_addr = up_l.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(up_l, up_app).await;
+    });
+
+    let gw_l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+    let up_origin = format!("http://{}", up_addr);
+
+    let routes = vec![RouteConfig {
+        id: "gem_url".into(),
+        label: "Gemini Forced URL".into(),
+        prefix: "/gem-url".into(),
+        kind: RouteKind::GeminiDual,
+        rule: "gemini-dual-url".into(),
+        primary_origin: up_origin.clone(),
+        primary_pools: Vec::new(),
+        oss_origin: String::new(),
+        fallback_origin: String::new(),
+        fallback_pools: Vec::new(),
+        fallback_chain: Vec::new(),
+        model_map: std::collections::BTreeMap::new(),
+        fallback_group: String::new(),
+        oai_fallback_group: String::new(),
+        direct_fallback_models: Vec::new(),
+        direct_fallback_sites: Vec::new(),
+        asset_proxy_prefix: String::new(),
+        async_model_prefixes: Vec::new(),
+        folder: "ent".into(),
+        is_self_pool: true,
+        dual_protocol: true,
+        force_base64: false,
+        force_url: false,
+        allow_text_modality_url: true,
+        keep_external_url: false,
+        inject_ratio_prompt: false,
+        keep_ext_fields: false,
+        enable_fallback: false,
+        size_intercept_enabled: false,
+        enable_reverse_fallback: false,
+        fallback_retries: None,
+        timeout_sec: None,
+        primary_max_inflight: 0,
+        circuit_breaker_enabled: false,
+        circuit_breaker_threshold: 5,
+        circuit_breaker_cooldown_sec: 1800,
+        circuit_breaker_status: Vec::new(),
+        model_resilience: Vec::new(),
+        metric_route_id: "gem_url".into(),
+        family: "banana".into(),
+        in_draw_group: false,
+        internal_alias: false,
+    }];
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_r2_url".into(),
+        ops_token: "r2_url_tok".into(),
+        internal_ops_key: "r2_url_int".into(),
+        tasks_dir: data_dir.join("tasks"),
+        data_dir: data_dir.clone(),
+        local_storage_dir: data_dir.join("storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: up_origin.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes,
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([up_origin]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls::default()),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    let http = Client::builder().no_proxy().build().unwrap();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // Client sends standard Gemini IMAGE modality (NO TEXT modality, NO delivery: "URI")
+    let resp: Value = http
+        .post(format!("{}/gem-url/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+        .header("x-goog-api-key", "sk-caller")
+        .json(&json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "a red apple" }] }],
+            "generationConfig": { "responseModalities": ["IMAGE"] }
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+
+    let parts = resp["candidates"][0]["content"]["parts"].as_array().unwrap();
+    assert!(
+        !parts.iter().any(|p| p.get("inlineData").is_some() || p.get("inline_data").is_some()),
+        "r2_url rule must NEVER emit inlineData even when client sent IMAGE modality: {:?}",
+        parts
+    );
+    let file_uri = parts
+        .iter()
+        .find_map(|p| p.get("file_data").and_then(|fd| fd.get("file_uri")).and_then(|v| v.as_str()))
+        .expect("r2_url rule must emit hosted file_data.file_uri");
+    assert!(file_uri.contains("/f/ent/"), "expected hosted URL in /f/ent/, got {}", file_uri);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

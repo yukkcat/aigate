@@ -324,11 +324,7 @@ function openAddChannelDirect() {
     store.settings.editingChannel = null;
     store.modals.channelEditor = true;
   };
-  if (!store.settings.loaded) {
-    loadSettingsCenter(true).then(launch);
-  } else {
-    launch();
-  }
+  loadSettingsCenter(true).then(launch);
 }
 
 function openEditChannelDirect(rc, idx) {
@@ -343,11 +339,7 @@ function openEditChannelDirect(rc, idx) {
       store.modals.channelEditor = true;
     }
   };
-  if (!store.settings.loaded) {
-    loadSettingsCenter(true).then(launch);
-  } else {
-    launch();
-  }
+  loadSettingsCenter(true).then(launch);
 }
 
 function copyPrefixUrl(prefix) {

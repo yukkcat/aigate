@@ -3414,7 +3414,7 @@ html[data-theme="light"] .up-view-glider {
 .mr-head,
 .mr-row {
   display: grid;
-  grid-template-columns: minmax(130px, 1.8fr) 74px 66px 76px 52px 28px;
+  grid-template-columns: minmax(120px, 1.65fr) 72px 66px 74px 86px 28px;
   gap: 6px;
   align-items: center;
 }
@@ -3426,6 +3426,9 @@ html[data-theme="light"] .up-view-glider {
 }
 .mr-cb-cell {
   display: flex; align-items: center; justify-content: center;
+}
+.mr-cb-cell .ka-sel-trigger {
+  height: 30px; padding: 0 8px 0 10px; font-size: 11.5px; gap: 4px;
 }
 @media (max-width: 640px) {
   .mr-head { display: none; }

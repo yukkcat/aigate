@@ -155,7 +155,7 @@ function makeChainStepUi(step = {}) {
     model_map_str: mapStr,
     self_pool_semantics: step.self_pool_semantics !== false,
     enabled: step.enabled !== false,
-    show_opts: Boolean(statusStr || abortStatusStr || retryKwStr || abortKwStr || mapStr || step.self_pool_semantics === false),
+    show_opts: false,
   };
 }
 
