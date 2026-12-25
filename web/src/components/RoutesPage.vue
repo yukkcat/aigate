@@ -1083,11 +1083,11 @@ function hasAnyErr(row) {
           </div>
           <table v-else class="dt-table up-table up-channels-table">
             <colgroup>
+              <col style="width:20%" />
               <col style="width:21%" />
-              <col style="width:22%" />
-              <col style="width:11%" />
-              <col style="width:18%" />
-              <col style="width:11%" />
+              <col style="width:15%" />
+              <col style="width:17%" />
+              <col style="width:10%" />
               <col style="width:17%" />
             </colgroup>
             <thead>
@@ -1162,11 +1162,14 @@ function hasAnyErr(row) {
                 </td>
                 <td class="mono">
                   <div class="up-cell-stack">
-                    <div class="up-name-row">
+                    <div class="up-calls-row">
                       <strong :class="{ 'up-muted': !(item.ch?.total || 0) }">{{ fmtNum(item.ch?.total || 0) }}</strong>
                       <span v-if="(item.ch?.inflight || 0) > 0" class="ka-badge ok up-tag">
                         <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(item.ch.inflight) }) }}
                       </span>
+                    </div>
+                    <div v-if="(item.ch?.avgSec || 0) > 0 || (item.ch?.primaryMaxInflight || 0) > 0" class="up-calls-row">
+                      <span v-if="(item.ch?.avgSec || 0) > 0" class="up-cell-sub">{{ item.ch.avgSec }}s</span>
                       <span
                         v-if="(item.ch?.primaryMaxInflight || 0) > 0"
                         class="ka-badge up-tag"
@@ -1175,7 +1178,6 @@ function hasAnyErr(row) {
                         {{ t("routes.primaryInflightBadge", { cur: item.ch.primaryInflight || 0, max: item.ch.primaryMaxInflight }) }}
                       </span>
                     </div>
-                    <span v-if="(item.ch?.avgSec || 0) > 0" class="up-cell-sub">{{ item.ch.avgSec }}s</span>
                   </div>
                 </td>
                 <td class="mono">
@@ -1607,10 +1609,10 @@ function hasAnyErr(row) {
           </div>
           <table v-else class="dt-table up-table up-nodes-table">
             <colgroup>
-              <col style="width:23%" />
               <col style="width:22%" />
-              <col style="width:11%" />
-              <col style="width:18%" />
+              <col style="width:21%" />
+              <col style="width:14%" />
+              <col style="width:17%" />
               <col style="width:13%" />
               <col style="width:13%" />
             </colgroup>
@@ -1728,7 +1730,7 @@ function hasAnyErr(row) {
                       <td class="mono">
                         <div class="up-cell-stack">
                           <template v-if="(n.total || 0) > 0 || (n.inflight || 0) > 0">
-                            <div class="up-name-row">
+                            <div class="up-calls-row">
                               <strong>{{ fmtNum(n.total || 0) }}</strong>
                               <span v-if="(n.inflight || 0) > 0" class="ka-badge ok up-tag">
                                 <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(n.inflight) }) }}
@@ -1742,7 +1744,7 @@ function hasAnyErr(row) {
                             </span>
                           </template>
                           <template v-else-if="pv && ((pv.cc.slotLimit || 0) > 0 || (pv.tr.total || 0) > 0)">
-                            <div class="up-name-row">
+                            <div class="up-calls-row">
                               <strong :class="{ 'up-muted': !(pv.tr.total || 0) }">{{ fmtNum(pv.tr.total || 0) }}</strong>
                               <span v-if="(pv.cc.inflight || 0) > 0" class="ka-badge info up-tag">
                                 <span class="tag-dot"></span>{{ t("pools.inflightTag", { n: fmtNum(pv.cc.inflight) }) }}
