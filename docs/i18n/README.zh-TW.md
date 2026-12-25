@@ -16,11 +16,11 @@
 [![Zero-DB](https://img.shields.io/badge/架構-零資料庫-10b981)](#核心能力與架構設計)
 [![Zero-Drop](https://img.shields.io/badge/熱更新-零掉單-3b82f6)](#零掉單熱更新-so_reuseport)
 [![i18n](https://img.shields.io/badge/多語言-9%20國-6366f1)](#介面預覽)
-[![Version v0.1.14](https://img.shields.io/badge/version-v0.1.14-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.14)
+[![Version v0.1.15](https://img.shields.io/badge/version-v0.1.15-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.1.15)
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](../../LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.14">v0.1.14 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.1.15">v0.1.15 Release</a>
   &nbsp;|&nbsp; <a href="../../CHANGELOG.md">更新日誌</a>
 </p>
 
@@ -134,7 +134,7 @@ docker compose pull && docker compose up -d
 
 ```bash
 docker compose pull
-CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.14 EXPECTED_VERSION=0.1.14 ./scripts/zero-drop-deploy.sh
+CONTAINER_NAME=aigate SERVICE_NAME=aigate AIGATE_IMAGE_TAG=v0.1.15 EXPECTED_VERSION=0.1.15 ./scripts/zero-drop-deploy.sh
 ```
 
 完整技術細節、TOML 規則開發與外掛接入請參閱 [简体中文文档](../../README.zh-CN.md) 或 [English Documentation](../../README.md)。基於 [Apache-2.0 License](../../LICENSE) 開源。
