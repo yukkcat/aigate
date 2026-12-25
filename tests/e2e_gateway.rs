@@ -426,6 +426,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         fallback_origin: if is_self && !rev_fb { String::new() } else if rev_fb { pri_origin.clone() } else { fb_origin.clone() },
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         fallback_group: grp.into(),
         oai_fallback_group: if dual { "画图分组".into() } else { String::new() },
         direct_fallback_models: df_models,
@@ -490,6 +491,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "gpt-image codex".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -536,6 +538,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "画图分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -582,6 +585,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "画图分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3300,6 +3304,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3346,6 +3351,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             fallback_origin: fb_origin.clone(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "oai-fb-grp".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3392,6 +3398,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3779,6 +3786,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "gpt-image ad".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3825,6 +3833,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "openai pass".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -4240,6 +4249,7 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             oss_origin: String::new(),
             fallback_group: "香蕉分组".into(),
             oai_fallback_group: String::new(),
@@ -4286,6 +4296,7 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             oss_origin: String::new(),
             fallback_group: "oai_group".into(),
             oai_fallback_group: String::new(),
@@ -4665,6 +4676,7 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         model_map: std::collections::BTreeMap::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         oss_origin: String::new(),
         fallback_group: "universal_img".into(),
         oai_fallback_group: String::new(),
@@ -5240,6 +5252,7 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         model_map: std::collections::BTreeMap::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         oss_origin: String::new(),
         fallback_group: "video_group".into(),
         oai_fallback_group: String::new(),
@@ -5552,6 +5565,7 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         fallback_group: "香蕉分组".into(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -5907,6 +5921,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "oai_f".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -5953,6 +5968,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: "gem_f".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -6353,6 +6369,7 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             oss_origin: String::new(),
@@ -6399,6 +6416,7 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
         model_map: std::collections::BTreeMap::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             oss_origin: String::new(),
@@ -6818,6 +6836,7 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -6864,6 +6883,7 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -10982,6 +11002,7 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -11268,6 +11289,7 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
                 model_map: HashMap::from([("gemini-nano-banana-3".into(), "nano-banana-3".into())]),
                 ..Default::default()
             }],
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -11320,6 +11342,7 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
                 self_pool_semantics: true,
                 ..Default::default()
             }],
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -11644,6 +11667,7 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -12152,6 +12176,7 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: vec![fb_step.clone()],
+            upstreams: Vec::new(),
             fallback_group: "香蕉分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -12198,6 +12223,7 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: vec![fb_step],
+            upstreams: Vec::new(),
             fallback_group: "oai".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -12575,6 +12601,7 @@ delivery_mode = "r2_url"
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         model_map: std::collections::BTreeMap::new(),
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
@@ -12797,6 +12824,7 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         fallback_origin: String::new(),
         fallback_pools: Vec::new(),
         fallback_chain: Vec::new(),
+        upstreams: Vec::new(),
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -13200,6 +13228,423 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
     }
     assert_eq!(hits_a.load(Ordering::Relaxed), 3, "round_robin over 6 requests must send 3 to Pool A");
     assert_eq!(hits_b.load(Ordering::Relaxed), 3, "round_robin over 6 requests must send 3 to Pool B");
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[tokio::test]
+async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap() {
+    use tokio::sync::Notify;
+
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_v020_unified_{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    let u1_hits = Arc::new(AtomicUsize::new(0));
+    let u2_hits = Arc::new(AtomicUsize::new(0));
+    let u3_hits = Arc::new(AtomicUsize::new(0));
+    let u1_mode = Arc::new(parking_lot::Mutex::new("ok".to_string()));
+    let u2_mode = Arc::new(parking_lot::Mutex::new("ok".to_string()));
+    let u1_entered = Arc::new(Notify::new());
+    let u1_release = Arc::new(Notify::new());
+    let u2_entered = Arc::new(Notify::new());
+    let u2_release = Arc::new(Notify::new());
+
+    let make_mock = |tag: &'static str,
+                     hits: Arc<AtomicUsize>,
+                     mode: Arc<parking_lot::Mutex<String>>,
+                     entered: Arc<Notify>,
+                     release: Arc<Notify>| {
+        Router::new()
+            .route(
+                "/v1/models",
+                get(|| async { Json(json!({ "data": [{ "id": "gpt-image-1" }, { "id": "sora-2" }] })) }),
+            )
+            .route(
+                "/v1/videos",
+                post({
+                    let h = hits.clone();
+                    let m = mode.clone();
+                    move || {
+                        let h = h.clone();
+                        let m = m.clone();
+                        async move {
+                            h.fetch_add(1, Ordering::Relaxed);
+                            let cur = m.lock().clone();
+                            if cur == "503" {
+                                return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "message": "video upstream 503" } }))).into_response();
+                            }
+                            Json(json!({ "id": format!("vid_{}", tag), "status": "queued" })).into_response()
+                        }
+                    }
+                }),
+            )
+            .fallback(move || {
+                let h = hits.clone();
+                let m = mode.clone();
+                let ent = entered.clone();
+                let rel = release.clone();
+                async move {
+                    h.fetch_add(1, Ordering::Relaxed);
+                    let cur = m.lock().clone();
+                    if cur == "hold" {
+                        ent.notify_one();
+                        rel.notified().await;
+                    } else if cur == "503" {
+                        return (StatusCode::SERVICE_UNAVAILABLE, Json(json!({ "error": { "message": format!("{} down", tag) } }))).into_response();
+                    }
+                    Json(json!({ "id": format!("resp_{}", tag), "upstream": tag })).into_response()
+                }
+            })
+    };
+
+    let l1 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_1 = format!("http://{}", l1.local_addr().unwrap());
+    let app1 = make_mock("u1", u1_hits.clone(), u1_mode.clone(), u1_entered.clone(), u1_release.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(l1, app1).await;
+    });
+    let l2 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_2 = format!("http://{}", l2.local_addr().unwrap());
+    let app2 = make_mock("u2", u2_hits.clone(), u2_mode.clone(), u2_entered.clone(), u2_release.clone());
+    tokio::spawn(async move {
+        let _ = axum::serve(l2, app2).await;
+    });
+    let l3 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_3 = format!("http://{}", l3.local_addr().unwrap());
+    let dummy_n = Arc::new(Notify::new());
+    let app3 = make_mock("u3", u3_hits.clone(), Arc::new(parking_lot::Mutex::new("ok".into())), dummy_n.clone(), dummy_n);
+    tokio::spawn(async move {
+        let _ = axum::serve(l3, app3).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::new(),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "test_v020".into(),
+        ops_token: "v020_tok".into(),
+        internal_ops_key: "v020_int".into(),
+        tasks_dir: data_dir.join("tasks"),
+        data_dir: data_dir.clone(),
+        local_storage_dir: data_dir.join("storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: orig_1.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: vec!["sk-fb-global".into()],
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes: Vec::new(),
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([orig_1.clone(), orig_2.clone(), orig_3.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls {
+            fallback_enabled: true,
+            ..RuntimeControls::default()
+        }),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // Register Pool Shared (pointing to U1) with global physical maxInflight = 1
+    let add_shared: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "v020_tok")
+        .json(&json!({
+            "action": "add",
+            "name": "Pool Shared U1",
+            "site": "shared",
+            "provider": "relay-only",
+            "origin": orig_1,
+            "authKey": "sk-u1",
+            "maxInflight": 1
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    let pid_shared = add_shared["pools"]
+        .as_array().unwrap()
+        .iter().find(|p| p["name"] == "Pool Shared U1").unwrap()["id"]
+        .as_str().unwrap().to_string();
+
+    // Configure 4 unified routes via POST /ops/settings
+    let save_res: Value = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "v020_tok")
+        .json(&json!({
+            "section": "routes",
+            "routes": [
+                {
+                    "id": "tier_cascade",
+                    "label": "3-Tier Cascade",
+                    "prefix": "/tier-cascade",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "enable_fallback": true,
+                    "circuit_breaker_threshold": 2,
+                    "circuit_breaker_cooldown_sec": 300,
+                    "upstreams": [
+                        { "id": "u_1", "priority": 1, "weight": 1, "origin": orig_1, "api_key": "sk-1", "label": "T1", "max_inflight": 1, "circuit_breaker_enabled": true, "enabled": true },
+                        { "id": "u_2", "priority": 2, "weight": 1, "origin": orig_2, "api_key": "sk-2", "label": "T2", "max_inflight": 1, "circuit_breaker_enabled": true, "enabled": true },
+                        { "id": "u_3", "priority": 3, "weight": 1, "origin": orig_3, "api_key": "sk-3", "label": "T3", "max_inflight": 0, "circuit_breaker_enabled": false, "enabled": true }
+                    ]
+                },
+                {
+                    "id": "same_tier_w",
+                    "label": "Same Tier 3:1",
+                    "prefix": "/same-tier-w",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "enable_fallback": true,
+                    "upstreams": [
+                        { "id": "w_1", "priority": 1, "weight": 3, "origin": orig_1, "api_key": "sk-1", "enabled": true },
+                        { "id": "w_2", "priority": 1, "weight": 1, "origin": orig_2, "api_key": "sk-2", "enabled": true }
+                    ]
+                },
+                {
+                    "id": "shared_a",
+                    "label": "Shared A",
+                    "prefix": "/shared-a",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "enable_fallback": true,
+                    "upstreams": [
+                        { "id": "sa_1", "priority": 1, "weight": 1, "pool_id": pid_shared, "enabled": true },
+                        { "id": "sa_2", "priority": 2, "weight": 1, "origin": orig_3, "api_key": "sk-3", "enabled": true }
+                    ]
+                },
+                {
+                    "id": "shared_b",
+                    "label": "Shared B",
+                    "prefix": "/shared-b",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "enable_fallback": true,
+                    "upstreams": [
+                        { "id": "sb_1", "priority": 1, "weight": 1, "pool_id": pid_shared, "enabled": true },
+                        { "id": "sb_2", "priority": 2, "weight": 1, "origin": orig_2, "api_key": "sk-2", "enabled": true }
+                    ]
+                },
+                {
+                    "id": "vid_unified",
+                    "label": "Video Unified",
+                    "prefix": "/vid-unified",
+                    "kind": "openai",
+                    "rule": "video-standard",
+                    "enable_fallback": true,
+                    "circuit_breaker_threshold": 1,
+                    "circuit_breaker_cooldown_sec": 300,
+                    "upstreams": [
+                        { "id": "v_1", "priority": 1, "weight": 1, "origin": orig_1, "api_key": "sk-1", "label": "Vid1", "circuit_breaker_enabled": true, "enabled": true },
+                        { "id": "v_2", "priority": 2, "weight": 1, "origin": orig_2, "api_key": "sk-2", "label": "Vid2", "circuit_breaker_enabled": false, "enabled": true }
+                    ]
+                }
+            ]
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(save_res["ok"], true, "save unified routes failed: {}", save_res);
+
+    // 1. 3-tier waterfall concurrency overflow: T1(1) -> T2(1) -> T3(unlimited)
+    *u1_mode.lock() = "hold".into();
+    *u2_mode.lock() = "hold".into();
+    let h_c1 = http.clone();
+    let b1 = gw_base.clone();
+    let req1 = tokio::spawn(async move {
+        h_c1.post(format!("{}/tier-cascade/v1/images/generations", b1))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gpt-image-1", "prompt": "r1" }))
+            .send().await.unwrap().json::<Value>().await.unwrap()
+    });
+    u1_entered.notified().await;
+
+    let h_c2 = http.clone();
+    let b2 = gw_base.clone();
+    let req2 = tokio::spawn(async move {
+        h_c2.post(format!("{}/tier-cascade/v1/images/generations", b2))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gpt-image-1", "prompt": "r2" }))
+            .send().await.unwrap().json::<Value>().await.unwrap()
+    });
+    u2_entered.notified().await;
+
+    // While T1 (cap 1) and T2 (cap 1) are both busy, Request 3 MUST spill directly to T3!
+    let r3: Value = http
+        .post(format!("{}/tier-cascade/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "r3" }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(r3["upstream"], "u3", "3rd concurrent request must overflow T1(1)+T2(1) into T3");
+    u1_release.notify_one();
+    u2_release.notify_one();
+    assert_eq!(req1.await.unwrap()["upstream"], "u1");
+    assert_eq!(req2.await.unwrap()["upstream"], "u2");
+
+    // 2. Same-priority weighted split 3:1 (ZERO lb_mode switch needed!)
+    *u1_mode.lock() = "ok".into();
+    *u2_mode.lock() = "ok".into();
+    u1_hits.store(0, Ordering::Relaxed);
+    u2_hits.store(0, Ordering::Relaxed);
+    for _ in 0..8 {
+        let r = http
+            .post(format!("{}/same-tier-w/v1/images/generations", gw_base))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gpt-image-1", "prompt": "w" }))
+            .send().await.unwrap();
+        assert_eq!(r.status(), 200);
+    }
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 6, "same-priority 3:1 weight must hit u1 6 times");
+    assert_eq!(u2_hits.load(Ordering::Relaxed), 2, "same-priority 3:1 weight must hit u2 2 times");
+
+    // 2b. Same-priority peer rescue: when u1 returns 503, u2 rescues seamlessly!
+    *u1_mode.lock() = "503".into();
+    *u2_mode.lock() = "ok".into();
+    let r_peer: Value = http
+        .post(format!("{}/same-tier-w/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "peer-rescue" }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(r_peer["upstream"], "u2", "same-priority peer u2 must rescue when u1 returns 503");
+
+    // 3. Independent Tier 1 & Tier 2 circuit breakers: after 2 failures both T1 and T2 open, 3rd hits T3 directly!
+    *u1_mode.lock() = "503".into();
+    *u2_mode.lock() = "503".into();
+    u1_hits.store(0, Ordering::Relaxed);
+    u2_hits.store(0, Ordering::Relaxed);
+    u3_hits.store(0, Ordering::Relaxed);
+    for _ in 0..2 {
+        let r: Value = http
+            .post(format!("{}/tier-cascade/v1/images/generations", gw_base))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gpt-image-1", "prompt": "trip" }))
+            .send().await.unwrap().json().await.unwrap();
+        assert_eq!(r["upstream"], "u3");
+    }
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 2);
+    assert_eq!(u2_hits.load(Ordering::Relaxed), 2);
+    assert_eq!(u3_hits.load(Ordering::Relaxed), 2);
+
+    // 3rd request MUST skip BOTH T1 and T2 cleanly!
+    let r_skip: Value = http
+        .post(format!("{}/tier-cascade/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "skip-both" }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(r_skip["upstream"], "u3");
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 2, "T1 breaker open -> must not hit u1");
+    assert_eq!(u2_hits.load(Ordering::Relaxed), 2, "T2 breaker open -> must not hit u2");
+    assert_eq!(u3_hits.load(Ordering::Relaxed), 3);
+
+    // 4. Global PoolConfigEntry.max_inflight=1 shared across /shared-a and /shared-b!
+    *u1_mode.lock() = "hold".into();
+    *u2_mode.lock() = "ok".into();
+    u1_hits.store(0, Ordering::Relaxed);
+    u2_hits.store(0, Ordering::Relaxed);
+    let h_sa = http.clone();
+    let b_sa = gw_base.clone();
+    let req_sa = tokio::spawn(async move {
+        h_sa.post(format!("{}/shared-a/v1/images/generations", b_sa))
+            .header("Authorization", "Bearer sk-user")
+            .json(&json!({ "model": "gpt-image-1", "prompt": "sa" }))
+            .send().await.unwrap().json::<Value>().await.unwrap()
+    });
+    u1_entered.notified().await;
+
+    // While /shared-a holds the single global slot on Pool Shared U1, /shared-b MUST immediately spill to u2!
+    let r_sb: Value = http
+        .post(format!("{}/shared-b/v1/images/generations", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "sb" }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(r_sb["upstream"], "u2", "global pool maxInflight=1 must spill /shared-b to u2");
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 1, "u1 must only receive /shared-a while capped");
+    u1_release.notify_one();
+    assert_eq!(req_sa.await.unwrap()["upstream"], "u1");
+
+    // 5. Async Video submit inherits unified circuit breaker!
+    *u1_mode.lock() = "503".into();
+    *u2_mode.lock() = "ok".into();
+    u1_hits.store(0, Ordering::Relaxed);
+    u2_hits.store(0, Ordering::Relaxed);
+    let v1 = http
+        .post(format!("{}/vid-unified/v1/videos", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "sora-2", "prompt": "sunset" }))
+        .send().await.unwrap();
+    assert_eq!(v1.status(), 200);
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 1);
+    assert_eq!(u2_hits.load(Ordering::Relaxed), 1);
+
+    let v2 = http
+        .post(format!("{}/vid-unified/v1/videos", gw_base))
+        .header("Authorization", "Bearer sk-user")
+        .json(&json!({ "model": "sora-2", "prompt": "sunrise" }))
+        .send().await.unwrap();
+    assert_eq!(v2.status(), 200);
+    assert_eq!(u1_hits.load(Ordering::Relaxed), 1, "Video route T1 breaker open -> must skip u1!");
+    assert_eq!(u2_hits.load(Ordering::Relaxed), 2);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

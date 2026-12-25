@@ -74,11 +74,280 @@ fn default_true_bool() -> bool {
     true
 }
 
+fn default_upstream_priority() -> u32 {
+    1
+}
+
+fn default_upstream_weight() -> u32 {
+    1
+}
+
 pub fn normalize_lb_mode(raw: &str) -> String {
     match raw.trim().to_ascii_lowercase().as_str() {
         "weighted" | "weight" => "weighted".into(),
         "round_robin" | "round-robin" | "rr" => "round_robin".into(),
         _ => String::new(),
+    }
+}
+
+pub(crate) fn matches_model_patterns(
+    models: &[String],
+    model_map: &HashMap<String, String>,
+    model_name: &str,
+    cfg: &AppConfig,
+    is_gemini_dual: bool,
+) -> bool {
+    if models.is_empty() {
+        return true;
+    }
+    let raw = model_name.trim().to_ascii_lowercase();
+    if raw.is_empty() {
+        return true;
+    }
+    let mut candidates = vec![
+        raw.clone(),
+        normalize_policy_model_key(model_name).to_ascii_lowercase(),
+    ];
+    if is_gemini_dual {
+        let typo = crate::relay::banana::normalize_banana_model_typo(model_name).to_ascii_lowercase();
+        candidates.push(typo.clone());
+        for k in [&candidates[1].clone(), &typo] {
+            if let Some(m1) = cfg.self_pool_model_map.get(k) {
+                candidates.push(m1.to_ascii_lowercase());
+            }
+            if let Some(m2) = cfg.gemini_primary_model_map.get(k) {
+                candidates.push(m2.to_ascii_lowercase());
+            }
+        }
+    }
+    for (mk, mv) in model_map {
+        if candidates.iter().any(|c| c.eq_ignore_ascii_case(mk.trim())) {
+            candidates.push(mv.trim().to_ascii_lowercase());
+        }
+    }
+    for pat_raw in models {
+        let pat = pat_raw.trim();
+        if pat.is_empty() {
+            continue;
+        }
+        if pat == "*" || candidates.iter().any(|c| crate::rules::wildcard_match_ci(pat, c)) {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn allows_trigger_filters(
+    retry_status: &[u16],
+    abort_status: &[u16],
+    retry_keywords: &[String],
+    abort_keywords: &[String],
+    status_code: Option<u16>,
+    reason_text: &str,
+) -> bool {
+    let lower_reason = if !reason_text.trim().is_empty()
+        && (!abort_keywords.is_empty() || !retry_keywords.is_empty())
+    {
+        reason_text.to_lowercase()
+    } else {
+        String::new()
+    };
+
+    if !abort_keywords.is_empty() && !lower_reason.is_empty() {
+        for kw in abort_keywords {
+            let k = kw.trim().to_lowercase();
+            if !k.is_empty() && lower_reason.contains(&k) {
+                return false;
+            }
+        }
+    }
+
+    if !retry_keywords.is_empty() && !lower_reason.is_empty() {
+        for kw in retry_keywords {
+            let k = kw.trim().to_lowercase();
+            if !k.is_empty() && lower_reason.contains(&k) {
+                return true;
+            }
+        }
+    }
+
+    if let Some(code) = status_code {
+        if abort_status.contains(&code) {
+            return false;
+        }
+        if !retry_status.is_empty() {
+            return retry_status.contains(&code);
+        }
+    }
+    true
+}
+
+pub(crate) fn explicitly_matches_trigger_filters(
+    enabled: bool,
+    is_empty: bool,
+    retry_status: &[u16],
+    abort_status: &[u16],
+    retry_keywords: &[String],
+    abort_keywords: &[String],
+    status_code: Option<u16>,
+    reason_text: &str,
+) -> bool {
+    if !enabled || is_empty {
+        return false;
+    }
+    if !allows_trigger_filters(
+        retry_status,
+        abort_status,
+        retry_keywords,
+        abort_keywords,
+        status_code,
+        reason_text,
+    ) {
+        return false;
+    }
+    if !retry_keywords.is_empty() && !reason_text.trim().is_empty() {
+        let low = reason_text.to_lowercase();
+        if retry_keywords.iter().any(|kw| {
+            let k = kw.trim().to_lowercase();
+            !k.is_empty() && low.contains(&k)
+        }) {
+            return true;
+        }
+    }
+    if let Some(code) = status_code {
+        if !retry_status.is_empty() && retry_status.contains(&code) {
+            return true;
+        }
+    }
+    false
+}
+
+/// One flat, symmetric upstream row in a route's unified dispatch table.
+/// Smaller `priority` runs first (`1 -> 2 -> 3`); entries sharing the same `priority`
+/// load-balance by `weight` (`1..=100`). Every row independently supports concurrency caps
+/// (`max_inflight`) and 3-state per-model circuit breaking (`circuit_breaker_enabled`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RouteUpstreamEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default = "default_upstream_priority")]
+    pub priority: u32,
+    #[serde(default = "default_upstream_weight")]
+    pub weight: u32,
+    #[serde(default)]
+    pub pool_id: String,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default)]
+    pub has_api_key: bool,
+    #[serde(default)]
+    pub label: String,
+    #[serde(default)]
+    pub max_inflight: usize,
+    #[serde(default)]
+    pub circuit_breaker_enabled: bool,
+    #[serde(default)]
+    pub circuit_breaker_threshold: u32,
+    #[serde(default)]
+    pub circuit_breaker_cooldown_sec: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub circuit_breaker_status: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub model_map: HashMap<String, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_status: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abort_status: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retry_keywords: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abort_keywords: Vec<String>,
+    #[serde(default = "default_true_bool")]
+    pub self_pool_semantics: bool,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+impl Default for RouteUpstreamEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            priority: default_upstream_priority(),
+            weight: default_upstream_weight(),
+            pool_id: String::new(),
+            origin: String::new(),
+            api_key: String::new(),
+            has_api_key: false,
+            label: String::new(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            circuit_breaker_threshold: 0,
+            circuit_breaker_cooldown_sec: 0,
+            circuit_breaker_status: Vec::new(),
+            models: Vec::new(),
+            model_map: HashMap::new(),
+            retry_status: Vec::new(),
+            abort_status: Vec::new(),
+            retry_keywords: Vec::new(),
+            abort_keywords: Vec::new(),
+            self_pool_semantics: true,
+            enabled: true,
+        }
+    }
+}
+
+impl RouteUpstreamEntry {
+    pub fn is_empty_target(&self) -> bool {
+        self.pool_id.trim().is_empty() && self.origin.trim().is_empty()
+    }
+
+    pub fn effective_priority(&self) -> u32 {
+        self.priority.clamp(1, 99)
+    }
+
+    pub fn effective_weight(&self) -> u32 {
+        self.weight.clamp(1, 100)
+    }
+
+    pub fn effective_id(&self, idx: usize) -> String {
+        let clean = self.id.trim();
+        if !clean.is_empty() {
+            clean.to_string()
+        } else {
+            format!("u_{}", idx + 1)
+        }
+    }
+
+    pub fn matches_model(&self, model_name: &str, cfg: &AppConfig, is_gemini_dual: bool) -> bool {
+        matches_model_patterns(&self.models, &self.model_map, model_name, cfg, is_gemini_dual)
+    }
+
+    pub fn allows_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
+        allows_trigger_filters(
+            &self.retry_status,
+            &self.abort_status,
+            &self.retry_keywords,
+            &self.abort_keywords,
+            status_code,
+            reason_text,
+        )
+    }
+
+    pub fn explicitly_matches_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
+        explicitly_matches_trigger_filters(
+            self.enabled,
+            self.is_empty_target(),
+            &self.retry_status,
+            &self.abort_status,
+            &self.retry_keywords,
+            &self.abort_keywords,
+            status_code,
+            reason_text,
+        )
     }
 }
 
@@ -147,44 +416,7 @@ impl FallbackChainStep {
     }
 
     pub fn matches_model(&self, model_name: &str, cfg: &AppConfig, is_gemini_dual: bool) -> bool {
-        if self.models.is_empty() {
-            return true;
-        }
-        let raw = model_name.trim().to_ascii_lowercase();
-        if raw.is_empty() {
-            return true;
-        }
-        let mut candidates = vec![
-            raw.clone(),
-            normalize_policy_model_key(model_name).to_ascii_lowercase(),
-        ];
-        if is_gemini_dual {
-            let typo = crate::relay::banana::normalize_banana_model_typo(model_name).to_ascii_lowercase();
-            candidates.push(typo.clone());
-            for k in [&candidates[1].clone(), &typo] {
-                if let Some(m1) = cfg.self_pool_model_map.get(k) {
-                    candidates.push(m1.to_ascii_lowercase());
-                }
-                if let Some(m2) = cfg.gemini_primary_model_map.get(k) {
-                    candidates.push(m2.to_ascii_lowercase());
-                }
-            }
-        }
-        for (mk, mv) in &self.model_map {
-            if candidates.iter().any(|c| c.eq_ignore_ascii_case(mk.trim())) {
-                candidates.push(mv.trim().to_ascii_lowercase());
-            }
-        }
-        for pat_raw in &self.models {
-            let pat = pat_raw.trim();
-            if pat.is_empty() {
-                continue;
-            }
-            if pat == "*" || candidates.iter().any(|c| crate::rules::wildcard_match_ci(pat, c)) {
-                return true;
-            }
-        }
-        false
+        matches_model_patterns(&self.models, &self.model_map, model_name, cfg, is_gemini_dual)
     }
 
     pub fn allows_trigger_status(&self, status_code: Option<u16>) -> bool {
@@ -193,67 +425,29 @@ impl FallbackChainStep {
 
     /// Evaluates per-step custom status & keyword trigger overrides (`abort_keywords` -> `retry_keywords` -> `abort_status` -> `retry_status`).
     pub fn allows_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
-        let lower_reason = if !reason_text.trim().is_empty()
-            && (!self.abort_keywords.is_empty() || !self.retry_keywords.is_empty())
-        {
-            reason_text.to_lowercase()
-        } else {
-            String::new()
-        };
-
-        if !self.abort_keywords.is_empty() && !lower_reason.is_empty() {
-            for kw in &self.abort_keywords {
-                let k = kw.trim().to_lowercase();
-                if !k.is_empty() && lower_reason.contains(&k) {
-                    return false;
-                }
-            }
-        }
-
-        if !self.retry_keywords.is_empty() && !lower_reason.is_empty() {
-            for kw in &self.retry_keywords {
-                let k = kw.trim().to_lowercase();
-                if !k.is_empty() && lower_reason.contains(&k) {
-                    return true;
-                }
-            }
-        }
-
-        if let Some(code) = status_code {
-            if self.abort_status.contains(&code) {
-                return false;
-            }
-            if !self.retry_status.is_empty() {
-                return self.retry_status.contains(&code);
-            }
-        }
-        true
+        allows_trigger_filters(
+            &self.retry_status,
+            &self.abort_status,
+            &self.retry_keywords,
+            &self.abort_keywords,
+            status_code,
+            reason_text,
+        )
     }
 
     /// Returns `true` when this step explicitly opts into retrying `(status_code, reason_text)` via a custom
     /// `retry_keywords` or `retry_status` override even if the route's base `FailoverRule` did not include it.
     pub fn explicitly_matches_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
-        if !self.enabled || self.is_empty_target() {
-            return false;
-        }
-        if !self.allows_trigger(status_code, reason_text) {
-            return false;
-        }
-        if !self.retry_keywords.is_empty() && !reason_text.trim().is_empty() {
-            let low = reason_text.to_lowercase();
-            if self.retry_keywords.iter().any(|kw| {
-                let k = kw.trim().to_lowercase();
-                !k.is_empty() && low.contains(&k)
-            }) {
-                return true;
-            }
-        }
-        if let Some(code) = status_code {
-            if !self.retry_status.is_empty() && self.retry_status.contains(&code) {
-                return true;
-            }
-        }
-        false
+        explicitly_matches_trigger_filters(
+            self.enabled,
+            self.is_empty_target(),
+            &self.retry_status,
+            &self.abort_status,
+            &self.retry_keywords,
+            &self.abort_keywords,
+            status_code,
+            reason_text,
+        )
     }
 
     pub fn resolve_mapped_model(&self, model_name: &str) -> Option<String> {
@@ -299,6 +493,8 @@ pub struct RouteConfig {
     pub fallback_pools: Vec<String>,
     #[serde(default)]
     pub fallback_chain: Vec<FallbackChainStep>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub upstreams: Vec<RouteUpstreamEntry>,
     #[serde(default)]
     pub fallback_group: String,
     #[serde(default)]
@@ -499,6 +695,14 @@ impl RouteConfig {
     }
 
     pub fn has_explicit_chain(&self) -> bool {
+        if !self.upstreams.is_empty() {
+            return self
+                .upstreams
+                .iter()
+                .filter(|u| u.enabled && !u.is_empty_target())
+                .count()
+                >= 2;
+        }
         self.fallback_chain
             .iter()
             .any(|s| s.enabled && !s.is_empty_target())
@@ -3898,6 +4102,7 @@ pub fn build_default_routes(
             fallback_origin: String::new(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3944,6 +4149,7 @@ pub fn build_default_routes(
             fallback_origin: fb_orig.into(),
             fallback_pools: Vec::new(),
             fallback_chain: Vec::new(),
+            upstreams: Vec::new(),
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),

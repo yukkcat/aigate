@@ -1287,8 +1287,8 @@ pub async fn handle_oai_relay(
     let mut primary_auth = auth.clone();
     let mut primary_pool_id = String::new();
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
-    if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some(resolved) = state.ops.select_best_primary_pool_for_route(route_cfg) {
+    if (!route_cfg.upstreams.is_empty() || !route_cfg.primary_pools.is_empty()) && !headers.contains_key("x-upstream-origin") {
+        if let Some(resolved) = state.ops.peek_primary_pool_for_route(route_cfg) {
             primary_pool_id = resolved.pool_id;
             default_primary_origin = resolved.origin;
             if !resolved.api_key.is_empty() {
@@ -2141,7 +2141,7 @@ pub async fn handle_oai_relay(
     let can_failover = !pinned_existing_video_task
         && cap_ok
         && route_cfg.enable_fallback
-        && !effective_chain.is_empty()
+        && (!effective_chain.is_empty() || route_cfg.has_explicit_chain())
         && state.cfg.controls.read().fallback_enabled;
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
@@ -2512,25 +2512,57 @@ pub async fn handle_oai_relay(
     let mut buffered_json_resp: Option<(StatusCode, String, String)> = None;
     let mut primary_net_err_reason = String::new();
     let mut primary_net_pub_err: Option<(StatusCode, &'static str)> = None;
-    let mut proactive_skip_reason: Option<crate::ops::circuit::PrimarySkipReason> = None;
-    let mut pri_guard_oai: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
+    let mut oai_plan: Option<crate::ops::dispatcher::UpstreamDispatchPlan> = None;
+    let mut pri_target_oai: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+    let mut proactive_skip_target: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+    let mut proactive_skip_tag: Option<&'static str> = None;
+    let mut primary_send_body = forward_body.clone();
 
-    if !pinned_existing_video_task && !routed_direct_to_backup {
+    if !pinned_existing_video_task && !routed_direct_to_backup && !headers.contains_key("x-upstream-origin") {
         let has_avail_fb = can_failover && !rule.failover.matches_excluded_model(&model_name);
-        match state.ops.breakers.enter_primary(route_cfg, &model_name, has_avail_fb) {
-            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
-                pri_guard_oai = Some(g);
+        let mut plan = state.ops.begin_upstream_dispatch(route_cfg, &model_name, has_avail_fb);
+        if !plan.entries().is_empty() {
+            if let Some(first_t) = plan.next_target(None, "", None, has_avail_fb) {
+                if first_t.is_top_tier && !plan.had_skip() {
+                    effective_upstream_origin = first_t.origin.clone();
+                    active_upstream_origin = first_t.origin.clone();
+                    effective_primary_auth = if !first_t.api_key.is_empty() {
+                        format!("Bearer {}", first_t.api_key)
+                    } else {
+                        auth.clone()
+                    };
+                    winning_auth = effective_primary_auth.clone();
+                    winning_pool_id = first_t.pool_id.clone().unwrap_or_default();
+                    if !first_t.model_map.is_empty() && forward_ct.to_ascii_lowercase().contains("application/json") {
+                        if let Some(mapped) = first_t
+                            .model_map
+                            .iter()
+                            .find(|(k, _)| k.trim().eq_ignore_ascii_case(model_name.trim()))
+                            .map(|(_, v)| v.trim())
+                            .filter(|v| !v.is_empty())
+                        {
+                            if let Ok(mut v) = serde_json::from_slice::<Value>(&primary_send_body) {
+                                if v.get("model").is_some() {
+                                    v["model"] = Value::String(mapped.to_string());
+                                    primary_send_body = Bytes::from(serde_json::to_vec(&v).unwrap_or_default());
+                                }
+                            }
+                        }
+                    }
+                    pri_target_oai = Some(first_t);
+                } else {
+                    proactive_skip_tag = plan.skipped_reasons().first().map(|r| r.as_tag()).or(Some("overflow"));
+                    proactive_skip_target = Some(first_t);
+                }
             }
-            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
-                proactive_skip_reason = Some(skip_reason);
-            }
+            oai_plan = Some(plan);
         }
     }
 
-    let mut upstream_resp_opt = if proactive_skip_reason.is_some() {
+    let mut upstream_resp_opt = if proactive_skip_target.is_some() {
         None
     } else {
-        match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, forward_body.clone(), routed_direct_to_backup).await {
+        match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, primary_send_body, routed_direct_to_backup).await {
             Ok(r) => Some(r),
             Err(e) => {
                 let (pub_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&e);
@@ -2539,20 +2571,16 @@ pub async fn handle_oai_relay(
                     &state.cfg.scrubber,
                     Some(&effective_upstream_origin),
                 );
-                if let Some(pg) = pri_guard_oai.take() {
-                    let ev_opt = if route_cfg.should_trip_circuit(&rule.failover, pub_st.as_u16(), &net_reason, &model_name) {
-                        pg.record_failure(
-                            route_cfg.effective_cb_threshold(),
-                            route_cfg.effective_cb_cooldown_sec(),
-                            pub_st.as_u16(),
-                            &net_reason,
-                        )
-                    } else {
-                        pg.record_neutral()
-                    };
-                    if let Some(ev) = ev_opt {
-                        state.ops.push_event(ev.kind, &ev.summary);
-                    }
+                if let Some(pt) = pri_target_oai.take() {
+                    pt.finish_circuit_guard(
+                        &state.ops,
+                        site,
+                        pub_st.as_u16(),
+                        &rule,
+                        &net_reason,
+                        &net_reason,
+                        &model_name,
+                    );
                 }
                 if !can_failover || rule.failover.matches_excluded_model(&model_name) {
                     return build_oai_net_error_response(&e);
@@ -2574,10 +2602,8 @@ pub async fn handle_oai_relay(
             .to_string();
 
         if st.is_success() && ct.to_ascii_lowercase().contains("event-stream") {
-            if let Some(pg) = pri_guard_oai.take() {
-                if let Some(ev) = pg.record_success() {
-                    state.ops.push_event(ev.kind, &ev.summary);
-                }
+            if let Some(pt) = pri_target_oai.take() {
+                pt.finish_circuit_guard(&state.ops, site, st.as_u16(), &rule, "", "ok", &model_name);
             }
             return crate::relay::finalize_response(
                 Response::builder()
@@ -2600,10 +2626,10 @@ pub async fn handle_oai_relay(
             let fail_code = emb_err.as_ref().map(|(c, _)| *c).unwrap_or(st.as_u16());
             let is_failed = !st.is_success() || emb_err.is_some();
 
-            if let Some(pg) = pri_guard_oai.take() {
-                let ev_opt = if !is_failed {
-                    pg.record_success()
-                } else if route_cfg.should_trip_circuit(&rule.failover, fail_code, &txt, &model_name)
+            if let Some(pt) = pri_target_oai.take() {
+                if !is_failed {
+                    pt.finish_circuit_guard(&state.ops, site, st.as_u16(), &rule, "", "ok", &model_name);
+                } else if pt.should_trip_circuit(fail_code, &rule, &txt, &model_name)
                     || crate::config::detect_upstream_ops_fault(fail_code, &txt).is_some()
                 {
                     let cb_reason = crate::ops::format_upstream_error_reason(
@@ -2612,17 +2638,11 @@ pub async fn handle_oai_relay(
                         &state.cfg.scrubber,
                         Some(&effective_upstream_origin),
                     );
-                    pg.record_failure(
-                        route_cfg.effective_cb_threshold(),
-                        route_cfg.effective_cb_cooldown_sec(),
-                        fail_code,
-                        &cb_reason,
-                    )
-                } else {
-                    pg.record_neutral()
-                };
-                if let Some(ev) = ev_opt {
-                    state.ops.push_event(ev.kind, &ev.summary);
+                    if let Some(ev) = pt.lease.record_failure(fail_code, &cb_reason) {
+                        state.ops.push_event_for_site(site, ev.kind, &ev.summary);
+                    }
+                } else if let Some(ev) = pt.lease.record_neutral() {
+                    state.ops.push_event_for_site(site, ev.kind, &ev.summary);
                 }
             }
 
@@ -2632,11 +2652,8 @@ pub async fn handle_oai_relay(
                 buffered_json_resp = Some((st, ct, txt));
             }
         } else {
-            if let Some(pg) = pri_guard_oai.take() {
-                let ev_opt = if st.is_success() { pg.record_success() } else { pg.record_neutral() };
-                if let Some(ev) = ev_opt {
-                    state.ops.push_event(ev.kind, &ev.summary);
-                }
+            if let Some(pt) = pri_target_oai.take() {
+                pt.finish_circuit_guard(&state.ops, site, st.as_u16(), &rule, "", "ok", &model_name);
             }
             if solidify_video_content
                 && st.is_success()
@@ -2711,31 +2728,40 @@ pub async fn handle_oai_relay(
         !st.is_success()
             && st.as_u16() != 451
             && !rule.failover.matches_abort_keyword(txt)
-            && effective_chain
-                .iter()
-                .any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &reason_preview))
-    });
-    let is_proactive_skip = proactive_skip_reason.is_some();
-    let any_step_accepts = effective_chain
-        .iter()
-        .any(|s| s.enabled && !s.is_empty_target() && (is_proactive_skip || s.allows_trigger(trigger_status, &reason_preview)));
-
-    let need_fb_attempt = can_failover
-        && any_step_accepts
-        && (is_proactive_skip
-            || buffered_json_resp.is_none()
-            || step_explicit
-            || buffered_json_resp
+            && oai_plan
                 .as_ref()
-                .map_or(false, |(st, _, txt)| {
-                    !st.is_success()
-                        && (rule.failover.should_retry_on_error(st.as_u16(), txt, &model_name)
-                            || crate::config::detect_upstream_ops_fault(st.as_u16(), txt).is_some())
-                }));
+                .map_or_else(
+                    || effective_chain.iter().any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &reason_preview)),
+                    |p| p.any_lower_tier_explicitly_matches(Some(st.as_u16()), &reason_preview),
+                )
+    });
+    let is_proactive_skip = proactive_skip_target.is_some();
+    let any_step_accepts = is_proactive_skip
+        || oai_plan.as_ref().map_or_else(
+            || {
+                effective_chain
+                    .iter()
+                    .any(|s| s.enabled && !s.is_empty_target() && s.allows_trigger(trigger_status, &reason_preview))
+            },
+            |p| p.any_lower_tier_accepts(trigger_status, &reason_preview),
+        );
+
+    let need_fb_attempt = is_proactive_skip
+        || (can_failover
+            && any_step_accepts
+            && (buffered_json_resp.is_none()
+                || step_explicit
+                || buffered_json_resp
+                    .as_ref()
+                    .map_or(false, |(st, _, txt)| {
+                        !st.is_success()
+                            && (rule.failover.should_retry_on_error(st.as_u16(), txt, &model_name)
+                                || crate::config::detect_upstream_ops_fault(st.as_u16(), txt).is_some())
+                    })));
 
     if need_fb_attempt {
-        let reason = if let Some(ref sr) = proactive_skip_reason {
-            sr.as_tag().to_string()
+        let reason = if let Some(tag) = proactive_skip_tag {
+            tag.to_string()
         } else {
             reason_preview
         };
@@ -2752,100 +2778,46 @@ pub async fn handle_oai_relay(
                 state.ops.record_upstream_failover_out(&effective_upstream_origin);
             }
             let fb_start = now_unix_ms();
-            let mut tried = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
-            let eff_trim = effective_upstream_origin.trim().trim_end_matches('/').to_string();
-            if !eff_trim.is_empty() && !tried.iter().any(|x| x.eq_ignore_ascii_case(&eff_trim)) {
-                tried.push(eff_trim);
-            }
             let mut prev_key: Option<String> = None;
             let mut rescued = false;
             let mut safety_451 = false;
+            let mut active_plan = oai_plan.take().unwrap_or_else(|| {
+                let mut p = state.ops.begin_upstream_dispatch(route_cfg, &model_name, true);
+                p.mark_origin_tried(&upstream_origin);
+                p.mark_origin_tried(&effective_upstream_origin);
+                p
+            });
             let max_attempts = route_cfg
                 .effective_fallback_retries(rule.failover.max_retries)
-                .max(effective_chain.len().min(5))
-                .clamp(1, 6);
-            let mut step_cursor = 0usize;
-            let mut allow_fast_retry = true;
+                .max(active_plan.entries().len().min(6))
+                .clamp(1, 8);
             let mut last_fb_outcome = String::from("no_matching_pool");
+            let mut cascade_status = if is_proactive_skip { None } else { trigger_status };
+            let mut cascade_reason = if is_proactive_skip { String::new() } else { reason.clone() };
 
-            for attempt_idx in 0..max_attempts {
+            for _attempt_idx in 0..max_attempts {
                 if now_unix_ms() >= oai_deadline_ms - 5_000 {
                     if last_fb_outcome == "no_matching_pool" {
                         last_fb_outcome = "deadline_exceeded".into();
                     }
                     break;
                 }
-                let mut candidate: Option<crate::ops::ResolvedFallbackCandidate> = None;
-
-                while step_cursor < effective_chain.len() {
-                    let step = &effective_chain[step_cursor];
-                    if !is_proactive_skip && !step.allows_trigger(trigger_status, &reason) {
-                        step_cursor += 1;
-                        continue;
-                    }
-                    if let Some(cand) = state.ops.resolve_step_candidate(
-                        step,
-                        &tried,
-                        &model_name,
-                        false,
-                        prev_key.as_deref(),
-                    ) {
-                        if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                            prev_key = Some(cand.api_key.clone());
-                        }
-                        tried.push(cand.origin.clone());
-                        if step.pools.len() <= 1 {
-                            step_cursor += 1;
-                        }
-                        candidate = Some(cand);
-                        break;
-                    }
-                    step_cursor += 1;
-                }
-
-                if candidate.is_none()
-                    && allow_fast_retry
-                    && attempt_idx > 0
-                    && (now_unix_ms() - fb_start) < 30_000
-                    && (now_unix_ms() - oai_start_ms) < 45_000
-                {
-                    let only_pri = vec![upstream_origin.trim().trim_end_matches('/').to_string()];
-                    for step in &effective_chain {
-                        if !is_proactive_skip && !step.allows_trigger(trigger_status, &reason) {
-                            continue;
-                        }
-                        if let Some(cand) = state.ops.resolve_step_candidate(
-                            step,
-                            &only_pri,
-                            &model_name,
-                            false,
-                            prev_key.as_deref(),
-                        ) {
-                            if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                                prev_key = Some(cand.api_key.clone());
-                            }
-                            candidate = Some(cand);
-                            break;
-                        }
-                    }
-                }
+                let candidate = proactive_skip_target.take().or_else(|| {
+                    active_plan.next_target(cascade_status, &cascade_reason, prev_key.as_deref(), true)
+                });
 
                 let Some(cand) = candidate else {
                     break;
                 };
                 let cand_pool_id = cand.pool_id.clone().unwrap_or_default();
-                let cand_orig = cand.origin;
+                let cand_orig = cand.origin.clone();
                 let mut cand_used_global_fb = false;
                 let cand_auth = if cand.api_key.is_empty() {
                     auth.clone()
                 } else {
                     if cand_pool_id.is_empty() {
-                        let matches_step_key = effective_chain.iter().any(|s| {
-                            s.enabled
-                                && s.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(&cand_orig)
-                                && s.api_key.trim() == cand.api_key.trim()
-                        });
-                        if !matches_step_key {
+                        prev_key = Some(cand.api_key.clone());
+                        if cand.entry.api_key.trim() != cand.api_key.trim() {
                             cand_used_global_fb = true;
                         }
                     }
@@ -2879,6 +2851,7 @@ pub async fn handle_oai_relay(
                             .unwrap_or("application/json")
                             .to_string();
                         if fb_st.is_success() && fb_ct.to_ascii_lowercase().contains("event-stream") {
+                            cand.finish_circuit_guard(&state.ops, site, fb_st.as_u16(), &rule, "", "ok", &model_name);
                             if !is_proactive_skip {
                                 let dur = (now_unix_ms() - fb_start).max(0) as u64;
                                 state
@@ -2895,6 +2868,7 @@ pub async fn handle_oai_relay(
                             );
                         }
                         if fb_st.is_success() && !fb_ct.to_ascii_lowercase().contains("json") {
+                            cand.finish_circuit_guard(&state.ops, site, fb_st.as_u16(), &rule, "", "ok", &model_name);
                             if !is_proactive_skip {
                                 let dur = (now_unix_ms() - fb_start).max(0) as u64;
                                 state
@@ -2919,6 +2893,7 @@ pub async fn handle_oai_relay(
                             None
                         };
                         if fb_st.is_success() && emb_err.is_none() {
+                            cand.finish_circuit_guard(&state.ops, site, fb_st.as_u16(), &rule, "", "ok", &model_name);
                             active_upstream_origin = cand_orig;
                             winning_auth = cand_auth;
                             winning_pool_id = cand_pool_id;
@@ -2939,30 +2914,53 @@ pub async fn handle_oai_relay(
                             &state.cfg.scrubber,
                             Some(&cand_orig),
                         );
+                        cand.finish_circuit_guard(
+                            &state.ops,
+                            site,
+                            code,
+                            &rule,
+                            &fb_txt,
+                            &last_fb_outcome,
+                            &model_name,
+                        );
                         if code == 451 {
                             active_upstream_origin = cand_orig;
                             buffered_json_resp = Some((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, fb_ct, fb_txt));
                             safety_451 = true;
                             break;
                         }
-                        let has_more_hops = step_cursor < effective_chain.len();
                         let is_hard_abort_kw = rule.failover.matches_abort_keyword(&fb_txt);
                         let should_continue_same_hop =
-                            rule.failover.should_retry_on_error(code, &fb_txt, &model_name);
-                        allow_fast_retry = should_continue_same_hop;
+                            rule.failover.should_retry_on_error(code, &fb_txt, &model_name)
+                                || crate::config::detect_upstream_ops_fault(code, &fb_txt).is_some();
+                        cascade_status = Some(code);
+                        cascade_reason = last_fb_outcome.clone();
+                        let has_more_hops = active_plan.any_lower_tier_accepts(cascade_status, &cascade_reason);
                         if is_hard_abort_kw || (!should_continue_same_hop && !has_more_hops) {
                             break;
                         }
                     }
                     Err(e) => {
+                        let (pub_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&e);
                         if is_proactive_skip {
-                            primary_net_pub_err = Some(crate::relay::classify_reqwest_transport_error(&e));
+                            primary_net_pub_err = Some((pub_st, pub_msg));
                         }
                         last_fb_outcome = crate::ops::format_reqwest_error_reason(
                             &e,
                             &state.cfg.scrubber,
                             Some(&cand_orig),
                         );
+                        cand.finish_circuit_guard(
+                            &state.ops,
+                            site,
+                            pub_st.as_u16(),
+                            &rule,
+                            &last_fb_outcome,
+                            &last_fb_outcome,
+                            &model_name,
+                        );
+                        cascade_status = Some(pub_st.as_u16());
+                        cascade_reason = last_fb_outcome.clone();
                     }
                 }
             }

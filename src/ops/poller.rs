@@ -181,6 +181,8 @@ pub struct PoolConfigEntry {
     pub api_user_id: String,
     #[serde(default = "default_pool_priority")]
     pub priority: i32,
+    #[serde(default, alias = "maxInflight")]
+    pub max_inflight: usize,
     #[serde(default, alias = "allowed_models")]
     pub allowed_models: Vec<String>,
     #[serde(default, alias = "model_map")]
@@ -407,6 +409,8 @@ pub struct PoolSnapshot {
     #[serde(default = "default_pool_priority")]
     pub priority: i32,
     #[serde(default)]
+    pub max_inflight: usize,
+    #[serde(default)]
     pub allowed_models: Vec<String>,
     #[serde(default)]
     pub model_map: HashMap<String, String>,
@@ -443,6 +447,7 @@ impl PoolSnapshot {
             has_relay_key: !cfg.relay_key.is_empty(),
             api_user_id: cfg.api_user_id.clone(),
             priority: cfg.priority,
+            max_inflight: cfg.max_inflight,
             allowed_models: cfg.allowed_models.clone(),
             model_map: cfg.model_map.clone(),
             low_balance_usd: cfg.low_balance_usd,
@@ -561,6 +566,7 @@ pub async fn poll_single_pool(http: &Client, entry: &PoolConfigEntry, prev: Opti
                 cached.name = entry.name.clone();
                 cached.site = entry.site.clone();
                 cached.priority = entry.priority;
+                cached.max_inflight = entry.max_inflight;
                 cached.has_auth_key = !entry.auth_key.is_empty();
                 cached.has_relay_key = !entry.relay_key.is_empty();
                 cached.api_user_id = entry.api_user_id.clone();
@@ -612,6 +618,7 @@ pub async fn poll_single_pool(http: &Client, entry: &PoolConfigEntry, prev: Opti
             base.enabled = true;
             base.has_auth_key = !entry.auth_key.is_empty();
             base.priority = entry.priority;
+            base.max_inflight = entry.max_inflight;
             base.allowed_models = entry.allowed_models.clone();
             base.model_map = entry.model_map.clone();
             base.low_balance_usd = if is_bal_prov { entry.low_balance_usd } else { 0.0 };
@@ -771,6 +778,7 @@ fn make_relay_snapshot(
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
+        max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
         low_balance_usd: entry.low_balance_usd,
@@ -1798,6 +1806,7 @@ async fn poll_custom_json_pool(http: &Client, entry: &PoolConfigEntry) -> Result
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
+        max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
         low_balance_usd: entry.low_balance_usd,
@@ -2082,6 +2091,7 @@ async fn poll_standard_json_pool(http: &Client, entry: &PoolConfigEntry) -> Resu
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
+        max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
         low_balance_usd: 0.0,
@@ -2216,6 +2226,7 @@ async fn poll_gpt2api_pool(http: &Client, entry: &PoolConfigEntry, prev: Option<
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
         priority: entry.priority,
+        max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
         low_balance_usd: 0.0,

@@ -55,7 +55,7 @@ fn is_upstream_schema_compat_error(status: u16, err_txt: &str) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn finish_primary_circuit_guard(
     ops: &crate::ops::OpsState,
-    guard: &mut Option<crate::ops::circuit::PrimaryLeaseGuard>,
+    guard: &mut Option<crate::ops::dispatcher::ResolvedUpstreamTarget>,
     route_cfg: &RouteConfig,
     failover_rule: &crate::rules::FailoverRule,
     is_success: bool,
@@ -66,20 +66,20 @@ fn finish_primary_circuit_guard(
     summary_text: &str,
     model_hint: &str,
 ) {
-    if let Some(pg) = guard.take() {
-        let ev_opt = if is_success {
-            pg.record_success()
-        } else if !shrank
-            && (force_failure || route_cfg.should_trip_circuit(failover_rule, status, trip_text, model_hint))
-        {
-            pg.record_failure(
-                route_cfg.effective_cb_threshold(),
-                route_cfg.effective_cb_cooldown_sec(),
-                status,
-                summary_text,
-            )
+    if let Some(t) = guard.take() {
+        let should_trip = if !t.lease.cb_enabled() {
+            false
+        } else if !t.lease.cb_status().is_empty() {
+            t.lease.cb_status().contains(&status)
         } else {
-            pg.record_neutral()
+            force_failure || route_cfg.should_trip_circuit(failover_rule, status, trip_text, model_hint)
+        };
+        let ev_opt = if is_success {
+            t.lease.record_success()
+        } else if !shrank && should_trip {
+            t.lease.record_failure(status, summary_text)
+        } else {
+            t.lease.record_neutral()
         };
         if let Some(ev) = ev_opt {
             ops.push_event(ev.kind, &ev.summary);
@@ -1515,8 +1515,8 @@ async fn handle_banana_relay_inner(
         .unwrap_or_default();
     let mut primary_pool_key_override: Option<String> = None;
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
-    if !route_cfg.primary_pools.is_empty() && !headers.contains_key("x-upstream-origin") {
-        if let Some(resolved) = state.ops.select_best_primary_pool_for_route(&route_cfg) {
+    if (!route_cfg.upstreams.is_empty() || !route_cfg.primary_pools.is_empty()) && !headers.contains_key("x-upstream-origin") {
+        if let Some(resolved) = state.ops.peek_primary_pool_for_route(&route_cfg) {
             active_pool_id = resolved.pool_id;
             route_cfg.primary_origin = resolved.origin;
             if !resolved.api_key.is_empty() {
@@ -1925,6 +1925,9 @@ async fn handle_banana_relay_inner(
             state.ops.effective_fallback_chain(rc)
         };
         if chain.is_empty() {
+            if !is_shrink && rc.enable_fallback && rc.has_explicit_chain() {
+                return (true, grp);
+            }
             return (false, grp);
         }
         if rc.enable_reverse_fallback {
@@ -1968,7 +1971,7 @@ async fn handle_banana_relay_inner(
         rem
     };
 
-    // Helper closure to walk the route's unified ordered fallback chain (#1 -> #2 -> #3 ...)
+    // Helper closure to walk the route's unified upstream dispatch table (priority 1 -> 2 -> 3 ...)
     let rev_fb_key_cl = reverse_fb_key.clone();
     let caller_orig_key_cl = caller_orig_key.clone();
     let dispatch_fallback_chain = |reason: &str,
@@ -1980,7 +1983,9 @@ async fn handle_banana_relay_inner(
                                    orig_body: Bytes,
                                    base_rc: RouteConfig,
                                    is_shrink: bool,
-                                   proactive_skip: bool| {
+                                   proactive_skip: bool,
+                                   preleased_target: Option<crate::ops::dispatcher::ResolvedUpstreamTarget>,
+                                   existing_plan: Option<crate::ops::dispatcher::UpstreamDispatchPlan>| {
         let st_cl = state.clone();
         let reason_s = reason.to_string();
         let m_s = m_hint.to_string();
@@ -1996,12 +2001,29 @@ async fn handle_banana_relay_inner(
             }
         });
         async move {
-            let chain = if is_shrink {
-                st_cl.ops.configured_fallback_chain(&base_rc)
-            } else {
-                st_cl.ops.effective_fallback_chain(&base_rc)
-            };
-            let raw_trigger_status = if proactive_skip {
+            let allow_cascade = is_shrink || base_rc.enable_fallback || base_rc.enable_reverse_fallback;
+            let mut preleased = preleased_target;
+            let mut plan = existing_plan.unwrap_or_else(|| {
+                let mut p = st_cl.ops.begin_upstream_dispatch(&base_rc, &m_s, allow_cascade);
+                let base_pri_trim = base_rc.primary_origin.trim().trim_end_matches('/');
+                if !base_pri_trim.is_empty() {
+                    p.mark_origin_tried(base_pri_trim);
+                }
+                if is_shrink {
+                    let top_p = p.top_priority();
+                    let top_ids: Vec<String> = p
+                        .entries()
+                        .iter()
+                        .filter(|e| e.effective_priority() == top_p)
+                        .map(|e| e.id.clone())
+                        .collect();
+                    for id in top_ids {
+                        p.mark_entry_tried(&id);
+                    }
+                }
+                p
+            });
+            let raw_trigger_status = if proactive_skip || is_shrink {
                 None
             } else {
                 extract_http_status_from_reason(&reason_s)
@@ -2010,12 +2032,10 @@ async fn handle_banana_relay_inner(
                 Some(st) if is_upstream_schema_compat_error(st, &reason_s) => None,
                 other => other,
             };
-            let any_step_accepts = chain.iter().any(|s| {
-                s.enabled
-                    && !s.is_empty_target()
-                    && (proactive_skip || is_shrink || s.allows_trigger(trigger_status, &reason_s))
-            });
-            if chain.is_empty() || !any_step_accepts {
+            let trigger_reason_eff = if proactive_skip || is_shrink { "" } else { reason_s.as_str() };
+            let any_step_accepts = preleased.is_some()
+                || plan.any_lower_tier_accepts(trigger_status, trigger_reason_eff);
+            if !any_step_accepts {
                 return None;
             }
             let _lease_opt = if proactive_skip {
@@ -2035,86 +2055,31 @@ async fn handle_banana_relay_inner(
             } else {
                 base_rc.effective_fallback_retries(rule_max_retries)
             };
-            let max_attempts = base_retries.max(chain.len().min(5)).clamp(1, 6);
+            let max_attempts = base_retries.max(plan.entries().len().min(6)).clamp(1, 8);
             let mut prev_key: Option<String> = None;
-            let base_primary_trimmed = base_rc.primary_origin.trim().trim_end_matches('/').to_string();
-            let mut tried_origins: Vec<String> = Vec::new();
-            if !base_primary_trimmed.is_empty() {
-                tried_origins.push(base_primary_trimmed.clone());
-            }
-            let mut step_cursor = 0usize;
-            let mut allow_fast_retry = true;
             let mut last_fb_outcome = String::from("no_matching_pool");
             let mut last_proactive_err_resp: Option<Response> = None;
+            let mut cascade_status = trigger_status;
+            let mut cascade_reason = trigger_reason_eff.to_string();
 
-            for attempt_idx in 0..max_attempts {
+            for _attempt_idx in 0..max_attempts {
                 if now_unix_ms() >= req_deadline_ms - 5_000 {
                     if last_fb_outcome == "no_matching_pool" {
                         last_fb_outcome = "deadline_exceeded".into();
                     }
                     break;
                 }
-                let mut picked: Option<crate::ops::ResolvedFallbackCandidate> = None;
-
-                while step_cursor < chain.len() {
-                    let step = &chain[step_cursor];
-                    if !proactive_skip && !is_shrink && !step.allows_trigger(trigger_status, &reason_s) {
-                        step_cursor += 1;
-                        continue;
+                let mut picked = preleased.take().or_else(|| {
+                    plan.next_target(cascade_status, &cascade_reason, prev_key.as_deref(), true)
+                });
+                if let Some(ref mut cand) = picked {
+                    if !cand.self_pool_semantics && cand.api_key.is_empty() && !cand.is_top_tier {
+                        if let Some(rk) = rev_key_opt.clone() {
+                            cand.api_key = rk;
+                        }
                     }
-                    if let Some(mut cand) = st_cl
-                        .ops
-                        .resolve_step_candidate(step, &tried_origins, &m_s, true, prev_key.as_deref())
-                    {
-                        if !cand.self_pool_semantics && cand.api_key.is_empty() {
-                            if let Some(rk) = rev_key_opt.clone() {
-                                cand.api_key = rk;
-                            } else {
-                                step_cursor += 1;
-                                continue;
-                            }
-                        }
-                        if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                            prev_key = Some(cand.api_key.clone());
-                        }
-                        tried_origins.push(cand.origin.clone());
-                        if step.pools.len() <= 1 {
-                            step_cursor += 1;
-                        }
-                        picked = Some(cand);
-                        break;
-                    }
-                    step_cursor += 1;
-                }
-
-                // Optional fast retry across matching chain steps only within first 45s total wall-clock
-                if picked.is_none()
-                    && allow_fast_retry
-                    && attempt_idx > 0
-                    && (now_unix_ms() - fb_start) < 30_000
-                    && (now_unix_ms() - relay_start_ms) < 45_000
-                {
-                    let only_pri = if base_primary_trimmed.is_empty() {
-                        Vec::new()
-                    } else {
-                        vec![base_primary_trimmed.clone()]
-                    };
-                    for step in &chain {
-                        if (!proactive_skip && !is_shrink && !step.allows_trigger(trigger_status, &reason_s))
-                            || !step.self_pool_semantics
-                        {
-                            continue;
-                        }
-                        if let Some(cand) = st_cl
-                            .ops
-                            .resolve_step_candidate(step, &only_pri, &m_s, true, prev_key.as_deref())
-                        {
-                            if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                                prev_key = Some(cand.api_key.clone());
-                            }
-                            picked = Some(cand);
-                            break;
-                        }
+                    if cand.pool_id.is_none() && !cand.api_key.is_empty() {
+                        prev_key = Some(cand.api_key.clone());
                     }
                 }
 
@@ -2151,7 +2116,7 @@ async fn handle_banana_relay_inner(
                 if let Ok(hv) = HeaderValue::from_str(&req_deadline_ms.to_string()) {
                     fb_headers.insert("x-aigate-deadline-ms", hv);
                 }
-                if step_cursor >= chain.len() {
+                if !plan.any_lower_tier_accepts(cascade_status, &cascade_reason) {
                     fb_headers.insert("x-aigate-last-hop", HeaderValue::from_static("1"));
                 }
                 if !cand.api_key.is_empty() {
@@ -2161,8 +2126,13 @@ async fn handle_banana_relay_inner(
                     if let Ok(hv) = HeaderValue::from_str(&cand.api_key) {
                         fb_headers.insert("x-goog-api-key", hv);
                     }
-                } else if let Some(orig_auth) = orig_headers.get(header::AUTHORIZATION) {
-                    fb_headers.insert(header::AUTHORIZATION, orig_auth.clone());
+                } else {
+                    if let Some(orig_auth) = orig_headers.get(header::AUTHORIZATION) {
+                        fb_headers.insert(header::AUTHORIZATION, orig_auth.clone());
+                    }
+                    if let Some(orig_gk) = orig_headers.get("x-goog-api-key") {
+                        fb_headers.insert("x-goog-api-key", orig_gk.clone());
+                    }
                 }
                 if !cand.model_map.is_empty() {
                     if let Ok(mm_str) = serde_json::to_string(&cand.model_map) {
@@ -2183,13 +2153,16 @@ async fn handle_banana_relay_inner(
                     .unwrap_or_else(|_| Request::new(Body::empty()));
 
                 let mut fb_rc = base_rc.clone();
-                fb_rc.primary_origin = cand.origin;
+                fb_rc.primary_origin = cand.origin.clone();
                 fb_rc.is_self_pool = cand.self_pool_semantics;
                 fb_rc.enable_fallback = false;
                 fb_rc.enable_reverse_fallback = false;
                 fb_rc.primary_pools.clear();
                 fb_rc.fallback_pools.clear();
                 fb_rc.fallback_chain.clear();
+                fb_rc.upstreams.clear();
+                fb_rc.primary_max_inflight = 0;
+                fb_rc.circuit_breaker_enabled = false;
 
                 let metric_tag = if !cand.self_pool_semantics { "banana_url" } else { "banana_as" };
                 let mut dummy_tracker = st_cl.ops.begin_request(&site_s, metric_tag);
@@ -2199,6 +2172,7 @@ async fn handle_banana_relay_inner(
                 dummy_tracker.complete(if is_safety_block { 451 } else { code });
 
                 if is_safety_block {
+                    cand.finish_circuit_guard(&st_cl.ops, &site_s, 451, &base_rule, "", "safety", &m_s);
                     if !proactive_skip {
                         let dur = (now_unix_ms() - fb_start).max(0) as u64;
                         let detail = format!("http_{}", code);
@@ -2208,6 +2182,7 @@ async fn handle_banana_relay_inner(
                     return Some(fb_resp);
                 }
                 if (200..300).contains(&code) {
+                    cand.finish_circuit_guard(&st_cl.ops, &site_s, code, &base_rule, "", "ok", &m_s);
                     let _ = min_edge;
                     if !proactive_skip {
                         let dur = (now_unix_ms() - fb_start).max(0) as u64;
@@ -2239,12 +2214,23 @@ async fn handle_banana_relay_inner(
                     &st_cl.cfg.scrubber,
                     None,
                 );
-                let has_more_hops = step_cursor < chain.len();
+                cand.finish_circuit_guard(
+                    &st_cl.ops,
+                    &site_s,
+                    code,
+                    &base_rule,
+                    &fb_body_snippet,
+                    &last_fb_outcome,
+                    &m_s,
+                );
+                cascade_status = Some(code);
+                cascade_reason = last_fb_outcome.clone();
+                let has_more_hops = plan.any_lower_tier_accepts(cascade_status, &cascade_reason);
                 let is_hard_abort_kw = base_rule.failover.matches_abort_keyword(&fb_body_snippet);
                 let should_continue_same_hop =
                     base_rule.failover.should_retry_on_error(code, &fb_body_snippet, &m_s)
-                        || is_upstream_schema_compat_error(code, &fb_body_snippet);
-                allow_fast_retry = should_continue_same_hop;
+                        || is_upstream_schema_compat_error(code, &fb_body_snippet)
+                        || crate::config::detect_upstream_ops_fault(code, &fb_body_snippet).is_some();
                 if is_hard_abort_kw || (!should_continue_same_hop && !has_more_hops) {
                     break;
                 }
@@ -2279,6 +2265,8 @@ async fn handle_banana_relay_inner(
             base_rc,
             is_shrink,
             false,
+            None,
+            None,
         )
     };
 
@@ -2488,15 +2476,16 @@ async fn handle_banana_relay_inner(
                         let allow_fanout = state.cfg.active_image_batch_fanout()
                             && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
                         let (can_fb_img, fb_grp_img) = check_fallback_allowed(&model_hint, &route_cfg, false);
-                        let mut pri_guard_img: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
-                        if !is_internal_fallback && pinned_op_sub_path.is_none() {
-                            match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_img) {
-                                crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
-                                    pri_guard_img = Some(g);
-                                }
-                                crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                        let mut pri_guard_img: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+                        if !is_internal_fallback && pinned_op_sub_path.is_none() && !headers.contains_key("x-upstream-origin") {
+                            let mut plan_img = state.ops.begin_upstream_dispatch(&route_cfg, &model_hint, can_fb_img);
+                            if let Some(first_t) = plan_img.next_target(None, "", None, can_fb_img) {
+                                if first_t.is_top_tier && !plan_img.had_skip() && first_t.origin.eq_ignore_ascii_case(&upstream_origin) {
+                                    pri_guard_img = Some(first_t);
+                                } else {
+                                    let skip_tag = plan_img.skipped_reasons().first().map(|r| r.as_tag()).unwrap_or("routed");
                                     if let Some(fb_resp) = dispatch_fallback_chain(
-                                        skip_reason.as_tag(),
+                                        skip_tag,
                                         &model_hint,
                                         &fb_grp_img,
                                         min_required_long_edge,
@@ -2506,6 +2495,8 @@ async fn handle_banana_relay_inner(
                                         route_cfg.clone(),
                                         false,
                                         true,
+                                        Some(first_t),
+                                        Some(plan_img),
                                     )
                                     .await
                                     {
@@ -2897,15 +2888,16 @@ async fn handle_banana_relay_inner(
                     let allow_fanout = state.cfg.active_image_batch_fanout()
                         && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
                     let (can_fb_chat, fb_grp_chat) = check_fallback_allowed(&model_hint, &route_cfg, false);
-                    let mut pri_guard_chat: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
-                    if !is_internal_fallback && pinned_op_sub_path.is_none() {
-                        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_chat) {
-                            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
-                                pri_guard_chat = Some(g);
-                            }
-                            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                    let mut pri_guard_chat: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+                    if !is_internal_fallback && pinned_op_sub_path.is_none() && !headers.contains_key("x-upstream-origin") {
+                        let mut plan_chat = state.ops.begin_upstream_dispatch(&route_cfg, &model_hint, can_fb_chat);
+                        if let Some(first_t) = plan_chat.next_target(None, "", None, can_fb_chat) {
+                            if first_t.is_top_tier && !plan_chat.had_skip() && first_t.origin.eq_ignore_ascii_case(&upstream_origin) {
+                                pri_guard_chat = Some(first_t);
+                            } else {
+                                let skip_tag = plan_chat.skipped_reasons().first().map(|r| r.as_tag()).unwrap_or("routed");
                                 if let Some(fb_resp) = dispatch_fallback_chain(
-                                    skip_reason.as_tag(),
+                                    skip_tag,
                                     &model_hint,
                                     &fb_grp_chat,
                                     min_required_long_edge,
@@ -2915,6 +2907,8 @@ async fn handle_banana_relay_inner(
                                     route_cfg.clone(),
                                     false,
                                     true,
+                                    Some(first_t),
+                                    Some(plan_chat),
                                 )
                                 .await
                                 {
@@ -3197,15 +3191,16 @@ async fn handle_banana_relay_inner(
                     let allow_fanout = state.cfg.active_image_batch_fanout()
                         && state.cfg.resolve_route_rule(&route_cfg).compat.fanout_multi_n;
                     let (can_fb_mp, fb_grp_mp) = check_fallback_allowed(&model_hint, &route_cfg, false);
-                    let mut pri_guard_mp: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
-                    if !is_internal_fallback && pinned_op_sub_path.is_none() {
-                        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_fb_mp) {
-                            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
-                                pri_guard_mp = Some(g);
-                            }
-                            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+                    let mut pri_guard_mp: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+                    if !is_internal_fallback && pinned_op_sub_path.is_none() && !headers.contains_key("x-upstream-origin") {
+                        let mut plan_mp = state.ops.begin_upstream_dispatch(&route_cfg, &model_hint, can_fb_mp);
+                        if let Some(first_t) = plan_mp.next_target(None, "", None, can_fb_mp) {
+                            if first_t.is_top_tier && !plan_mp.had_skip() && first_t.origin.eq_ignore_ascii_case(&upstream_origin) {
+                                pri_guard_mp = Some(first_t);
+                            } else {
+                                let skip_tag = plan_mp.skipped_reasons().first().map(|r| r.as_tag()).unwrap_or("routed");
                                 if let Some(fb_resp) = dispatch_fallback_chain(
-                                    skip_reason.as_tag(),
+                                    skip_tag,
                                     &model_hint,
                                     &fb_grp_mp,
                                     min_required_long_edge,
@@ -3215,6 +3210,8 @@ async fn handle_banana_relay_inner(
                                     route_cfg.clone(),
                                     false,
                                     true,
+                                    Some(first_t),
+                                    Some(plan_mp),
                                 )
                                 .await
                                 {
@@ -3428,15 +3425,16 @@ async fn handle_banana_relay_inner(
 
     let (can_attempt_fallback, fb_group_key) = check_fallback_allowed(&model_hint, &route_cfg, false);
     let (can_shrink_fallback, _) = check_fallback_allowed(&model_hint, &route_cfg, true);
-    let mut pri_guard_direct: Option<crate::ops::circuit::PrimaryLeaseGuard> = None;
-    if !is_internal_fallback && pinned_op_sub_path.is_none() {
-        match state.ops.breakers.enter_primary(&route_cfg, &model_hint, can_attempt_fallback) {
-            crate::ops::circuit::PrimaryDispatchDecision::AllowPrimary(g) => {
-                pri_guard_direct = Some(g);
-            }
-            crate::ops::circuit::PrimaryDispatchDecision::SkipToFallback(skip_reason) => {
+    let mut pri_guard_direct: Option<crate::ops::dispatcher::ResolvedUpstreamTarget> = None;
+    if !is_internal_fallback && pinned_op_sub_path.is_none() && !headers.contains_key("x-upstream-origin") {
+        let mut plan_dir = state.ops.begin_upstream_dispatch(&route_cfg, &model_hint, can_attempt_fallback);
+        if let Some(first_t) = plan_dir.next_target(None, "", None, can_attempt_fallback) {
+            if first_t.is_top_tier && !plan_dir.had_skip() && first_t.origin.eq_ignore_ascii_case(&upstream_origin) {
+                pri_guard_direct = Some(first_t);
+            } else {
+                let skip_tag = plan_dir.skipped_reasons().first().map(|r| r.as_tag()).unwrap_or("routed");
                 if let Some(fb_resp) = dispatch_fallback_chain(
-                    skip_reason.as_tag(),
+                    skip_tag,
                     &model_hint,
                     &fb_group_key,
                     min_required_long_edge,
@@ -3446,6 +3444,8 @@ async fn handle_banana_relay_inner(
                     route_cfg.clone(),
                     false,
                     true,
+                    Some(first_t),
+                    Some(plan_dir),
                 )
                 .await
                 {

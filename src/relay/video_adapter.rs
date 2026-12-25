@@ -1349,11 +1349,251 @@ where
         }
     };
 
-    let pri_raw_key = strip_bearer_prefix(primary_bearer);
-    let (pri_path, pri_ct, pri_body) = build_attempt(mapped_primary_model);
-    let primary_fail_reason: String;
+    let mut primary_fail_reason = String::new();
     let mut primary_err_resp: Option<(StatusCode, String)> = None;
     let mut primary_ops_fault = false;
+
+    if !headers.contains_key("x-upstream-origin") {
+        let mut plan = state
+            .ops
+            .begin_upstream_dispatch(route_cfg, mapped_primary_model, can_failover);
+        if !plan.entries().is_empty() {
+            let max_attempts = route_cfg
+                .effective_fallback_retries(rule.failover.max_retries)
+                .max(plan.entries().len().min(6))
+                .clamp(1, 8);
+            let mut prev_key: Option<String> = None;
+            let mut trigger_status: Option<u16> = None;
+            let mut trigger_reason = String::new();
+            let mut fb_lease: Option<crate::ops::FallbackLeaseGuard> = None;
+            let mut fb_start_ms: Option<i64> = None;
+            let mut last_fb_outcome = String::from("no_matching_pool");
+            let mut safety_451 = false;
+            let mut first_attempt_origin = String::new();
+
+            for _ in 0..max_attempts {
+                let allow_lower = plan.attempt_count() == 0 || can_failover;
+                let Some(target) = plan.next_target(trigger_status, &trigger_reason, prev_key.as_deref(), allow_lower) else {
+                    break;
+                };
+                let is_primary_attempt = target.is_top_tier && !plan.had_skip() && plan.attempt_count() == 1;
+                let is_error_cascade = !is_primary_attempt && trigger_status.is_some() || !trigger_reason.is_empty();
+                if is_error_cascade && fb_lease.is_none() {
+                    let Ok(lease) = state.ops.try_acquire_fallback_lease(site, fb_grp, mapped_primary_model) else {
+                        break;
+                    };
+                    if !first_attempt_origin.is_empty() {
+                        state.ops.record_upstream_failover_out(&first_attempt_origin);
+                    }
+                    fb_lease = Some(lease);
+                    fb_start_ms = Some(now_unix_ms());
+                }
+                if first_attempt_origin.is_empty() {
+                    first_attempt_origin = target.origin.clone();
+                }
+
+                let cand_pool_id = target.pool_id.clone().unwrap_or_default();
+                let mut used_global_fb_key = false;
+                let (cand_bearer, cand_raw_k) = if !target.api_key.trim().is_empty() {
+                    let k = target.api_key.trim().to_string();
+                    if cand_pool_id.is_empty() {
+                        prev_key = Some(k.clone());
+                        if target.entry.api_key.trim() != k {
+                            used_global_fb_key = true;
+                        }
+                    }
+                    (format!("Bearer {}", k), k)
+                } else {
+                    (caller_bearer.to_string(), strip_bearer_prefix(caller_bearer))
+                };
+
+                let step_model = target
+                    .model_map
+                    .iter()
+                    .find(|(k, _)| {
+                        k.trim().eq_ignore_ascii_case(base_model)
+                            || k.trim().eq_ignore_ascii_case(mapped_primary_model)
+                    })
+                    .map(|(_, v)| v.trim().to_string())
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or_else(|| mapped_primary_model.to_string());
+
+                let (hop_path, hop_ct, hop_body) = build_attempt(&step_model);
+                let hop_origin = target.origin.clone();
+                match send_one(&hop_origin, &cand_bearer, &cand_raw_k, &hop_path, &hop_ct, hop_body, !is_primary_attempt).await {
+                    Ok(r) => {
+                        let st = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+                        let txt = r.text().await.unwrap_or_default();
+                        let emb_err = if st.is_success() {
+                            serde_json::from_str::<Value>(&txt)
+                                .ok()
+                                .and_then(|v| extract_embedded_upstream_error(&v))
+                        } else {
+                            None
+                        };
+                        if st.is_success() && emb_err.is_none() {
+                            target.finish_circuit_guard(&state.ops, site, st.as_u16(), rule, "", "ok", &step_model);
+                            if let Some(fb_s) = fb_start_ms {
+                                let dur = (now_unix_ms() - fb_s).max(0) as u64;
+                                state.ops.record_fallback_end_with_detail(
+                                    site,
+                                    fb_grp,
+                                    mapped_primary_model,
+                                    &primary_fail_reason,
+                                    "ok",
+                                    true,
+                                    false,
+                                    dur,
+                                );
+                                state.ops.record_channel_fallback_outcome(&route_cfg.prefix, true, false);
+                            }
+                            return Ok(WinningVideoSubmit {
+                                raw_text: txt,
+                                origin: hop_origin.trim().trim_end_matches('/').to_string(),
+                                bearer_auth: cand_bearer,
+                                raw_key: cand_raw_k,
+                                pool_id: cand_pool_id,
+                                used_fallback_key: used_global_fb_key,
+                                effective_model: step_model,
+                            });
+                        }
+                        let code = emb_err.map(|(c, _)| c).unwrap_or(st.as_u16());
+                        let eff_st = StatusCode::from_u16(code).unwrap_or(StatusCode::BAD_GATEWAY);
+                        let ops_fault = if let Some(fault) = crate::config::detect_upstream_ops_fault(code, &txt) {
+                            if is_primary_attempt || primary_err_resp.is_none() {
+                                primary_ops_fault = true;
+                            }
+                            state.ops.spawn_upstream_ops_fault_alert(
+                                site,
+                                &route_cfg.label,
+                                &step_model,
+                                code,
+                                fault,
+                                &txt,
+                            );
+                            true
+                        } else {
+                            false
+                        };
+                        let err_reason = crate::ops::format_upstream_error_reason(
+                            code,
+                            &txt,
+                            &state.cfg.scrubber,
+                            Some(&hop_origin),
+                        );
+                        target.finish_circuit_guard(
+                            &state.ops,
+                            site,
+                            code,
+                            rule,
+                            &txt,
+                            &err_reason,
+                            &step_model,
+                        );
+                        if primary_err_resp.is_none() || is_primary_attempt {
+                            primary_fail_reason = err_reason.clone();
+                            primary_err_resp = Some((eff_st, txt.clone()));
+                        } else {
+                            last_fb_outcome = err_reason.clone();
+                        }
+                        if code == 451 {
+                            primary_err_resp = Some((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, txt));
+                            safety_451 = true;
+                            break;
+                        }
+                        let step_explicit = !rule.failover.matches_abort_keyword(&txt)
+                            && plan.any_lower_tier_explicitly_matches(Some(code), &err_reason);
+                        let should_retry = can_failover
+                            && (ops_fault
+                                || step_explicit
+                                || rule.failover.should_retry_on_error(code, &txt, &step_model));
+                        if !should_retry {
+                            break;
+                        }
+                        trigger_status = Some(code);
+                        trigger_reason = err_reason;
+                    }
+                    Err(e) => {
+                        let (pub_st, _) = crate::relay::classify_reqwest_transport_error(&e);
+                        let err_reason =
+                            crate::ops::format_reqwest_error_reason(&e, &state.cfg.scrubber, Some(&hop_origin));
+                        target.finish_circuit_guard(
+                            &state.ops,
+                            site,
+                            pub_st.as_u16(),
+                            rule,
+                            &err_reason,
+                            &err_reason,
+                            &step_model,
+                        );
+                        if primary_fail_reason.is_empty() || is_primary_attempt {
+                            primary_fail_reason = err_reason.clone();
+                        } else {
+                            last_fb_outcome = err_reason.clone();
+                        }
+                        if !can_failover {
+                            break;
+                        }
+                        trigger_status = Some(pub_st.as_u16());
+                        trigger_reason = err_reason;
+                    }
+                }
+            }
+
+            if let Some(fb_s) = fb_start_ms {
+                let dur = (now_unix_ms() - fb_s).max(0) as u64;
+                state.ops.record_fallback_end_with_detail(
+                    site,
+                    fb_grp,
+                    mapped_primary_model,
+                    &primary_fail_reason,
+                    &last_fb_outcome,
+                    false,
+                    safety_451,
+                    dur,
+                );
+                state
+                    .ops
+                    .record_channel_fallback_outcome(&route_cfg.prefix, false, safety_451);
+            }
+
+            if primary_ops_fault {
+                return Err(if gemini_err_style {
+                    gemini_json_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Upstream service temporarily busy, please retry shortly",
+                        "UNAVAILABLE",
+                    )
+                } else {
+                    json_error(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Upstream service temporarily busy, please retry shortly",
+                        "server_error",
+                    )
+                });
+            }
+            if let Some((st, txt)) = primary_err_resp {
+                if st.as_u16() == 451 {
+                    let gcfg = &state.cfg.active_content_guard().config;
+                    return Err(crate::moderation::build_upstream_safety_response(gemini_err_style, gcfg));
+                }
+                let scrubbed = state.cfg.scrubber.scrub(&txt, None);
+                return Err(if gemini_err_style {
+                    gemini_json_error(st, &scrubbed, "INTERNAL")
+                } else {
+                    json_error(st, &scrubbed, "upstream_error")
+                });
+            }
+            return Err(if gemini_err_style {
+                gemini_json_error(StatusCode::BAD_GATEWAY, &primary_fail_reason, "UNAVAILABLE")
+            } else {
+                json_error(StatusCode::BAD_GATEWAY, &primary_fail_reason, "api_error")
+            });
+        }
+    }
+
+    let pri_raw_key = strip_bearer_prefix(primary_bearer);
+    let (pri_path, pri_ct, pri_body) = build_attempt(mapped_primary_model);
 
     match send_one(
         primary_origin,
