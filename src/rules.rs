@@ -17,6 +17,7 @@ const EXAMPLE_OPENAI_EXTENDED: &str = include_str!("../examples/rules/openai-ext
 const EXAMPLE_PROMPT_RATIO_INJECT: &str = include_str!("../examples/rules/prompt-ratio-inject.toml");
 const EXAMPLE_VIDEO_ASYNC_ADAPTER: &str = include_str!("../examples/rules/video-async-adapter.toml");
 const EXAMPLE_IMAGE_ASYNC_ADAPTER: &str = include_str!("../examples/rules/image-async-adapter.toml");
+const EXAMPLE_GEMINI_EXTENDED_POOL: &str = include_str!("../examples/rules/gemini-extended-pool.toml");
 
 pub fn wildcard_match_ci(pattern: &str, candidate: &str) -> bool {
     let p = pattern.trim().to_ascii_lowercase();
@@ -78,6 +79,28 @@ pub fn legacy_custom_rule_template(id: &str) -> Option<RuleDef> {
     parsed.id = clean.to_string();
     parsed.builtin = false;
     Some(parsed)
+}
+
+/// Returns curated non-standard protocol adapter templates bundled from `examples/rules/*.toml`
+/// for one-click initialization in the Rule Editor UI without polluting active `data/rules/`.
+pub fn example_rule_templates() -> Vec<RuleDef> {
+    let specs = [
+        EXAMPLE_JSON_URL_SINGLE_MULTI,
+        EXAMPLE_JSON_URL_OBJ_ARRAY,
+        EXAMPLE_OPENAI_EXTENDED,
+        EXAMPLE_PROMPT_RATIO_INJECT,
+        EXAMPLE_GEMINI_EXTENDED_POOL,
+        EXAMPLE_IMAGE_ASYNC_ADAPTER,
+        EXAMPLE_VIDEO_ASYNC_ADAPTER,
+    ];
+    let mut out = Vec::with_capacity(specs.len());
+    for raw in specs {
+        if let Ok(mut parsed) = toml::from_str::<RuleDef>(raw) {
+            parsed.builtin = false;
+            out.push(parsed);
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1606,5 +1629,16 @@ mod tests {
         assert!(!reg["openai-standard"].compat.bridge_chat_to_images);
         assert!(!reg["gemini-standard"].compat.bridge_chat_to_images);
         assert!(!reg["video-standard"].compat.bridge_chat_to_images);
+    }
+
+    #[test]
+    fn test_example_rule_templates_parse_cleanly() {
+        let templates = example_rule_templates();
+        assert_eq!(templates.len(), 7);
+        for tpl in &templates {
+            assert!(!tpl.builtin);
+            assert!(is_valid_rule_id(&tpl.id), "invalid template id: {}", tpl.id);
+            assert!(!tpl.name.trim().is_empty());
+        }
     }
 }

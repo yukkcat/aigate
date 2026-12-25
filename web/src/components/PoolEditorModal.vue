@@ -12,15 +12,15 @@ const editId = ref("");
 const activeTab = ref("connection"); // "connection" | "models" | "advanced"
 const poolBaseline = ref("");
 const channelArchetype = ref("api"); // "api" | "pool"
+const enableBalanceMonitor = ref(false);
+const balancePlatform = ref("new-api"); // "new-api" | "sub2api"
 const poolName = ref("");
 const poolSite = ref("shared");
-const poolProvider = ref("new-api");
 const poolDisplay = ref("");
 const poolOrigin = ref("");
 const bizKey = ref("");
 const sysToken = ref("");
 const apiUserId = ref("");
-const useSysToken = ref(false);
 const existingUsesSysToken = ref(false);
 const statusKey = ref("");
 const poolMaxInflight = ref(0);
@@ -32,12 +32,15 @@ const hasExistingBizKey = ref(false);
 const hasExistingSysToken = ref(false);
 const hasExistingStatusKey = ref(false);
 const hasExistingRelayKey = ref(false);
-const showDisplayOpts = ref(false);
-const showRelayFields = ref(false);
 const showCustomAdv = ref(false);
 const submitting = ref(false);
 const poolEnabled = ref(true);
 const confirmDeleteArmed = ref(false);
+
+const poolProvider = computed(() => {
+  if (channelArchetype.value === "pool") return "pool";
+  return enableBalanceMonitor.value ? balancePlatform.value : "relay-only";
+});
 
 // Visual 2-column Model Map Editor + Live Fetch Models
 const modelMapMode = ref("visual"); // "visual" | "text"
@@ -84,10 +87,9 @@ const archetypeOpts = computed(() => [
   { value: "pool", label: t("poolModal.archPool") },
 ]);
 
-const apiProviderOpts = computed(() => [
-  { value: "new-api", label: t("poolModal.provNewApi") },
-  { value: "sub2api", label: t("poolModal.provSub2Api") },
-  { value: "relay-only", label: t("poolModal.provRelayOnly") },
+const balancePlatformOpts = computed(() => [
+  { value: "new-api", label: t("poolModal.balancePlatNewApi") },
+  { value: "sub2api", label: t("poolModal.balancePlatSub2Api") },
 ]);
 
 const modelMapModeOpts = computed(() => [
@@ -112,14 +114,6 @@ const toneOpts = computed(() => [
 const mappingPresets = computed(() => {
   const list = store.settings.data?.poolMappingPresets;
   return Array.isArray(list) ? list : [];
-});
-
-watch(channelArchetype, (next) => {
-  if (next === "pool") {
-    poolProvider.value = "pool";
-  } else if (poolProvider.value === "pool") {
-    poolProvider.value = "new-api";
-  }
 });
 
 function makeModelMapRow(from = "", to = "") {
@@ -419,8 +413,9 @@ watch(
       poolName.value = p.name || "";
       poolSite.value = p.site || "shared";
       const uiProv = normalizeUiProvider(p.provider);
-      poolProvider.value = uiProv;
       channelArchetype.value = uiProv === "pool" ? "pool" : "api";
+      enableBalanceMonitor.value = uiProv === "new-api" || uiProv === "sub2api";
+      balancePlatform.value = uiProv === "sub2api" ? "sub2api" : "new-api";
       poolDisplay.value = p.originDisplay || "";
       poolOrigin.value = p.origin || "";
       bizKey.value = "";
@@ -431,7 +426,6 @@ watch(
 
       const usesSys = uiProv === "new-api" && Boolean(apiUserId.value);
       existingUsesSysToken.value = usesSys;
-      useSysToken.value = usesSys;
       if (uiProv === "new-api") {
         hasExistingBizKey.value = usesSys ? Boolean(p.hasRelayKey) : Boolean(p.hasAuthKey);
         hasExistingSysToken.value = usesSys ? Boolean(p.hasAuthKey) : false;
@@ -456,8 +450,6 @@ watch(
       modelMapRows.value = modelMapObjToRows(mmObj);
       modelMapText.value = modelMapObjToText(mmObj);
       relayOrigin.value = p.relayOrigin || "";
-      showRelayFields.value = Boolean(p.relayOrigin || p.hasRelayKey);
-      showDisplayOpts.value = Boolean((p.originDisplay && p.originDisplay.trim()) || poolMaxInflight.value > 0);
       const cm = p.customMapping || {};
       useCustomMapping.value = hasSavedCustomMapping(cm) || p.provider === "custom-json";
       loadMappingIntoVisual(cm);
@@ -469,9 +461,10 @@ watch(
       confirmDeleteArmed.value = false;
       poolName.value = (p && p.name) || "";
       poolSite.value = (p && p.site) || "shared";
-      const uiProv = p && p.provider ? normalizeUiProvider(p.provider) : "new-api";
-      poolProvider.value = uiProv;
+      const uiProv = p && p.provider ? normalizeUiProvider(p.provider) : "relay-only";
       channelArchetype.value = uiProv === "pool" ? "pool" : "api";
+      enableBalanceMonitor.value = uiProv === "new-api" || uiProv === "sub2api";
+      balancePlatform.value = uiProv === "sub2api" ? "sub2api" : "new-api";
       poolDisplay.value = (p && p.originDisplay) || "";
       poolOrigin.value = (p && p.origin) || "";
       bizKey.value = "";
@@ -479,7 +472,6 @@ watch(
       statusKey.value = "";
       apiUserId.value = (p && p.apiUserId) || "";
       existingUsesSysToken.value = false;
-      useSysToken.value = Boolean(apiUserId.value);
       poolMaxInflight.value = (p && Number.isFinite(Number(p.maxInflight)) && Number(p.maxInflight) > 0) ? Math.min(10000, Math.floor(Number(p.maxInflight))) : 0;
       lowBalanceUsd.value = (p && Number.isFinite(Number(p.lowBalanceUsd))) ? Number(p.lowBalanceUsd) : 10;
       allowedModelsText.value = "";
@@ -491,8 +483,6 @@ watch(
       hasExistingSysToken.value = false;
       hasExistingStatusKey.value = false;
       hasExistingRelayKey.value = false;
-      showDisplayOpts.value = false;
-      showRelayFields.value = false;
       useCustomMapping.value = false;
       loadMappingIntoVisual({});
       syncVisualToJsonText();
@@ -506,6 +496,8 @@ watch(
 function snapshotPoolForm() {
   return JSON.stringify({
     channelArchetype: channelArchetype.value,
+    enableBalanceMonitor: enableBalanceMonitor.value,
+    balancePlatform: balancePlatform.value,
     poolName: poolName.value,
     poolSite: poolSite.value,
     poolProvider: poolProvider.value,
@@ -514,7 +506,6 @@ function snapshotPoolForm() {
     bizKey: bizKey.value,
     sysToken: sysToken.value,
     apiUserId: apiUserId.value,
-    useSysToken: useSysToken.value,
     statusKey: statusKey.value,
     poolMaxInflight: poolMaxInflight.value,
     lowBalanceUsd: lowBalanceUsd.value,
@@ -533,22 +524,47 @@ function snapshotPoolForm() {
 
 const isDirty = computed(() => Boolean(poolBaseline.value) && snapshotPoolForm() !== poolBaseline.value);
 
+const hasNonEmptyNewDraft = computed(() => Boolean(
+  poolName.value.trim()
+  || poolOrigin.value.trim()
+  || bizKey.value.trim()
+  || sysToken.value.trim()
+  || apiUserId.value.trim()
+  || statusKey.value.trim()
+  || relayOrigin.value.trim()
+  || relayKey.value.trim()
+  || allowedModelsText.value.trim()
+  || modelMapCount.value > 0
+  || Number(poolMaxInflight.value || 0) > 0
+  || poolDisplay.value.trim()
+  || (isUnifiedPool.value && useCustomMapping.value)
+));
+
+const hasUnsavedChanges = computed(() => (isEdit.value ? isDirty.value : hasNonEmptyNewDraft.value));
+
 watch(
-  () => [store.modals.poolEditor, isDirty.value],
+  () => [store.modals.poolEditor, hasUnsavedChanges.value],
   ([open, dirty]) => {
     store.modalDirty.poolEditor = Boolean(open && dirty);
   },
   { immediate: true }
 );
 
-const poolTabOptions = computed(() => [
-  { value: "connection", label: t("poolModal.tabConnection") },
-  { value: "models", label: t("poolModal.tabModels"), count: modelMapCount.value || "" },
-  { value: "advanced", label: t("poolModal.tabAdvanced") },
-]);
+const poolTabOptions = computed(() => {
+  const advCnt = [
+    Number(poolMaxInflight.value || 0) > 0,
+    Boolean(poolDisplay.value.trim()),
+    Boolean(poolSite.value && poolSite.value !== "shared"),
+  ].filter(Boolean).length;
+  return [
+    { value: "connection", label: t("poolModal.tabConnection") },
+    { value: "models", label: t("poolModal.tabModels"), count: modelMapCount.value || "" },
+    { value: "advanced", label: t("poolModal.tabAdvanced"), count: advCnt || "" },
+  ];
+});
 
 function onPoolBackdropClick() {
-  if (isDirty.value) {
+  if (hasUnsavedChanges.value) {
     toast(t("common.unsavedBackdropHint"), "warn");
     return;
   }
@@ -585,7 +601,8 @@ async function fetchUpstreamModelsNow() {
     return;
   }
   const candidateBiz = isUnifiedPool.value ? relayKey.value.trim() : bizKey.value.trim();
-  const candidateAuth = isUnifiedPool.value ? statusKey.value.trim() : (useSysToken.value ? sysToken.value.trim() : bizKey.value.trim());
+  const hasDualSys = poolProvider.value === "new-api" && (Boolean(sysToken.value.trim()) || Boolean(apiUserId.value.trim()));
+  const candidateAuth = isUnifiedPool.value ? statusKey.value.trim() : (hasDualSys ? sysToken.value.trim() : bizKey.value.trim());
   if (hasInvalidKeyChars(candidateBiz) || hasInvalidKeyChars(candidateAuth)) {
     toast(t("poolModal.errKeyInvalid"), "warn");
     return;
@@ -698,23 +715,32 @@ async function submit() {
     toast(t("poolModal.errOriginRequired"), "warn");
     return;
   }
+  const hasSysTokenInput = Boolean(sysToken.value.trim());
+  const hasUserIdInput = Boolean(apiUserId.value.trim());
+  const wantsSysToken = poolProvider.value === "new-api" && (hasSysTokenInput || hasUserIdInput);
+
   if (
     (isRelayUpstream.value && bizKeyInvalid.value)
-    || (poolProvider.value === "new-api" && useSysToken.value && sysTokenInvalid.value)
+    || (poolProvider.value === "new-api" && sysTokenInvalid.value)
     || (isUnifiedPool.value && (statusKeyInvalid.value || relayKeyInvalid.value))
   ) {
-    activeTab.value = (isUnifiedPool.value && relayKeyInvalid.value) ? "advanced" : "connection";
+    activeTab.value = "connection";
     toast(t("poolModal.errKeyInvalid"), "warn");
     return;
   }
-  if (poolProvider.value === "new-api" && useSysToken.value && !apiUserId.value.trim()) {
+  if (poolProvider.value === "new-api" && hasSysTokenInput && !hasUserIdInput) {
     activeTab.value = "connection";
     toast(t("poolModal.errUserIdRequired"), "warn");
     return;
   }
+  if (poolProvider.value === "new-api" && hasUserIdInput && !hasSysTokenInput && !hasExistingSysToken.value) {
+    activeTab.value = "connection";
+    toast(t("poolModal.errSysTokenRequired"), "warn");
+    return;
+  }
   const customMapping = resolveEffectiveCustomMapping();
   if (customMapping === undefined) {
-    activeTab.value = "advanced";
+    activeTab.value = "connection";
     toast(mappingJsonError.value || t("poolModal.errFixJsonFirst"), "warn");
     return;
   }
@@ -734,7 +760,7 @@ async function submit() {
   let clearSystemToken = false;
 
   if (poolProvider.value === "new-api") {
-    if (useSysToken.value) {
+    if (wantsSysToken) {
       outAuthKey = sysToken.value.trim();
       outRelayKey = bizKey.value.trim();
       outApiUserId = apiUserId.value.trim();
@@ -750,6 +776,9 @@ async function submit() {
     outAuthKey = bizKey.value.trim();
     outRelayKey = "";
     outApiUserId = "";
+    if (isEdit.value && existingUsesSysToken.value) {
+      clearSystemToken = true;
+    }
   } else {
     outAuthKey = statusKey.value.trim();
     outRelayKey = relayKey.value.trim();
@@ -785,13 +814,6 @@ async function submit() {
   }
 }
 
-async function toggleEnabledNow(ev) {
-  if (!isEdit.value || !editId.value) return;
-  const nextVal = Boolean(ev.target.checked);
-  poolEnabled.value = nextVal;
-  await postPoolAction({ action: "toggle", id: editId.value, enabled: nextVal }, nextVal ? t("poolModal.enabledToast") : t("poolModal.disabledToast"));
-}
-
 async function clickDeleteNode() {
   if (!isEdit.value || !editId.value) return;
   if (!confirmDeleteArmed.value) {
@@ -815,7 +837,7 @@ async function clickDeleteNode() {
       <header class="ka-modal-head">
         <div class="ka-modal-head-left">
           <strong class="ka-modal-title">{{ isEdit ? t("poolModal.titleEdit") : t("poolModal.titleAdd") }}</strong>
-          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+          <span v-if="isEdit && isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
             <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
           </span>
         </div>
@@ -840,22 +862,17 @@ async function clickDeleteNode() {
             </div>
 
             <div class="cfg-endpoint-banner">
-              <template v-if="poolProvider === 'new-api'">{{ t("poolModal.hintNewApi") }}</template>
-              <template v-else-if="poolProvider === 'sub2api'">{{ t("poolModal.hintSub2Api") }}</template>
-              <template v-else-if="poolProvider === 'relay-only'">{{ t("poolModal.hintRelayOnly") }}</template>
+              <template v-if="isRelayUpstream">{{ t("poolModal.hintApiChannel") }}</template>
               <template v-else>{{ t("poolModal.hintSelfPool") }}</template>
             </div>
 
+            <!-- PRIMARY CONNECTION & KEY CARD -->
             <div class="ka-switch-group">
               <div class="cfg-card-body">
                 <div class="ka-form-grid">
-                  <div class="ka-field" :class="{ full: isUnifiedPool }">
+                  <div class="ka-field full">
                     <label>{{ t("poolModal.nameLabel") }}</label>
                     <input v-model="poolName" class="ka-input" type="text" :placeholder="t('poolModal.namePh')" />
-                  </div>
-                  <div v-if="!isUnifiedPool" class="ka-field">
-                    <label>{{ t("poolModal.providerLabel") }}</label>
-                    <CustomSelect v-model="poolProvider" :options="apiProviderOpts" />
                   </div>
                   <div class="ka-field full">
                     <label>{{ isRelayUpstream ? t("poolModal.apiOriginLabel") : t("poolModal.statusOriginLabel") }}</label>
@@ -867,9 +884,9 @@ async function clickDeleteNode() {
                     />
                   </div>
 
-                  <!-- API Relay Channel: Always-visible Business Inference Key -->
+                  <!-- API Relay Channel: Business Inference Key -->
                   <template v-if="isRelayUpstream">
-                    <div class="ka-field" :class="{ full: !isBalanceProvider }">
+                    <div class="ka-field full">
                       <div class="ka-field-head">
                         <label>{{ t("poolModal.bizApiKeyLabel") }}</label>
                         <span v-if="hasExistingBizKey" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
@@ -885,10 +902,6 @@ async function clickDeleteNode() {
                         <span>{{ t("poolModal.keyInvalidWarn") }}</span>
                         <button type="button" class="ka-btn xs" @click="bizKey = sanitizeKeyValue(bizKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
                       </div>
-                    </div>
-                    <div v-if="isBalanceProvider" class="ka-field">
-                      <label>{{ t("poolModal.lowBalLabel") }}</label>
-                      <input v-model.number="lowBalanceUsd" class="ka-input mono" type="number" min="0" step="1" placeholder="10" />
                     </div>
                   </template>
 
@@ -916,171 +929,98 @@ async function clickDeleteNode() {
               </div>
             </div>
 
-            <!-- New-API Optional Separate Account Balance Monitoring -->
-            <div v-if="poolProvider === 'new-api'" class="ka-switch-group">
+            <!-- API RELAY: OPTIONAL BALANCE MONITORING (DECOUPLED FROM RELAY) -->
+            <div v-if="isRelayUpstream" class="ka-switch-group">
               <label class="ka-switch-card">
                 <div class="ka-switch-info">
                   <strong style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <span>{{ t("poolModal.sysTokenCardTitle") }}</span>
-                    <span v-if="hasExistingSysToken && useSysToken" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+                    <span>{{ t("poolModal.balanceCardTitle") }}</span>
+                    <span v-if="enableBalanceMonitor" class="ka-badge info mono" style="height:18px;padding:0 6px;font-size:10px">
+                      {{ balancePlatform === "sub2api" ? t("poolModal.balancePlatSub2Api") : t("poolModal.balancePlatNewApi") }}
+                    </span>
                   </strong>
-                  <small>{{ t("poolModal.sysTokenCardDesc") }}</small>
+                  <small>{{ t("poolModal.balanceCardDesc") }}</small>
                 </div>
-                <input v-model="useSysToken" type="checkbox" class="ka-toggle" />
+                <input v-model="enableBalanceMonitor" type="checkbox" class="ka-toggle" />
               </label>
-              <div v-if="useSysToken" class="cfg-card-body cfg-divider">
-                <div class="ka-form-grid" style="gap:8px">
+              <div v-if="enableBalanceMonitor" class="cfg-card-body cfg-divider">
+                <div class="ka-form-grid" style="gap:10px">
                   <div class="ka-field">
-                    <label>{{ t("poolModal.sysTokenLabel") }}</label>
+                    <label>{{ t("poolModal.balancePlatformLabel") }}</label>
+                    <SegmentedTabs v-model="balancePlatform" :options="balancePlatformOpts" size="sm" block />
+                  </div>
+                  <div class="ka-field">
+                    <label>{{ t("poolModal.lowBalLabel") }}</label>
+                    <input v-model.number="lowBalanceUsd" class="ka-input mono" type="number" min="0" step="1" placeholder="10" />
+                  </div>
+                  <template v-if="balancePlatform === 'new-api'">
+                    <div class="ka-field full" style="font-size:11.5px;color:var(--st-text-3);padding-top:4px;border-top:1px dashed var(--st-border)">
+                      {{ t("poolModal.sysTokenInlineHint") }}
+                    </div>
+                    <div class="ka-field">
+                      <div class="ka-field-head">
+                        <label>{{ t("poolModal.sysTokenOptLabel") }}</label>
+                        <span v-if="hasExistingSysToken" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+                      </div>
+                      <input
+                        v-model="sysToken"
+                        class="ka-input mono"
+                        type="password"
+                        autocomplete="new-password"
+                        :placeholder="hasExistingSysToken ? t('settings.feishuWebhookConfigured') : t('poolModal.sysTokenPh')"
+                      />
+                      <div v-if="sysTokenInvalid" class="key-warn-bar">
+                        <span>{{ t("poolModal.keyInvalidWarn") }}</span>
+                        <button type="button" class="ka-btn xs" @click="sysToken = sanitizeKeyValue(sysToken)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                      </div>
+                    </div>
+                    <div class="ka-field">
+                      <label>{{ t("poolModal.userIdOptLabel") }}</label>
+                      <input
+                        v-model="apiUserId"
+                        class="ka-input mono"
+                        type="text"
+                        :placeholder="t('poolModal.userIdPh')"
+                      />
+                    </div>
+                  </template>
+                </div>
+              </div>
+            </div>
+
+            <!-- SELF-HOSTED POOL: SEPARATE BUSINESS RELAY ORIGIN & KEY (DIRECTLY ON TAB 1) -->
+            <div v-if="isUnifiedPool" class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div style="font-size:12px;font-weight:580;color:var(--st-text-2);margin-bottom:8px">
+                  {{ t("poolModal.poolRelaySectionTitle") }}
+                </div>
+                <div class="ka-form-grid">
+                  <div class="ka-field full">
+                    <label>{{ t("poolModal.poolRelayOriginLabel") }}</label>
+                    <input v-model="relayOrigin" class="ka-input mono" type="text" :placeholder="t('poolModal.poolRelayOriginPh')" />
+                  </div>
+                  <div class="ka-field full">
+                    <div class="ka-field-head">
+                      <label>{{ t("poolModal.poolRelayKeyLabel") }}</label>
+                      <span v-if="hasExistingRelayKey" class="ka-badge ok" style="height:18px;padding:0 6px;font-size:10px">{{ t("poolModal.keyConfiguredTag") }}</span>
+                    </div>
                     <input
-                      v-model="sysToken"
+                      v-model="relayKey"
                       class="ka-input mono"
                       type="password"
                       autocomplete="new-password"
-                      :placeholder="hasExistingSysToken ? t('settings.feishuWebhookConfigured') : t('poolModal.sysTokenPh')"
+                      :placeholder="hasExistingRelayKey ? t('settings.feishuWebhookConfigured') : t('poolModal.poolRelayKeyPh')"
                     />
-                    <div v-if="sysTokenInvalid" class="key-warn-bar">
+                    <div v-if="relayKeyInvalid" class="key-warn-bar">
                       <span>{{ t("poolModal.keyInvalidWarn") }}</span>
-                      <button type="button" class="ka-btn xs" @click="sysToken = sanitizeKeyValue(sysToken)">{{ t("poolModal.cleanKeyBtn") }}</button>
+                      <button type="button" class="ka-btn xs" @click="relayKey = sanitizeKeyValue(relayKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
                     </div>
                   </div>
-                  <div class="ka-field">
-                    <label>{{ t("poolModal.userIdLabel") }}</label>
-                    <input
-                      v-model="apiUserId"
-                      class="ka-input mono"
-                      type="text"
-                      :placeholder="t('poolModal.userIdPh')"
-                    />
-                  </div>
                 </div>
               </div>
             </div>
 
-            <!-- Atomic Enable Toggle (Submitted together with Save button) -->
-            <div v-if="isEdit" class="ka-switch-group">
-              <label class="ka-switch-card">
-                <div class="ka-switch-info">
-                  <strong>{{ t("poolModal.enableNodeTitle") }}</strong>
-                  <small>{{ t("poolModal.enableNodeDesc") }}</small>
-                </div>
-                <input v-model="poolEnabled" type="checkbox" class="ka-toggle" />
-              </label>
-            </div>
-          </div>
-
-          <!-- TAB 2: MODEL ALIAS MAPPING & ALLOWLIST -->
-          <div v-else-if="activeTab === 'models'" class="cfg-pane">
-            <div class="mm-editor-box">
-              <div class="fb-chain-topbar">
-                <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
-                  <span style="font-size:12px;color:var(--st-text);font-weight:580;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                    <span>{{ t("poolModal.modelMapTitle") }}</span>
-                    <span v-if="modelMapCount > 0" class="ka-badge info mono" style="height:18px;padding:0 6px;font-size:10px">{{ modelMapCount }}</span>
-                  </span>
-                  <span style="font-size:11px;color:var(--st-text-3)">{{ t("poolModal.modelMapSub") }}</span>
-                </div>
-                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-                  <button type="button" class="ka-btn xs" :disabled="fetchingModels" @click="fetchUpstreamModelsNow">
-                    {{ fetchingModels ? t("poolModal.fetchingModelsBtn") : t("poolModal.fetchModelsBtn") }}
-                  </button>
-                  <SegmentedTabs v-model="modelMapMode" :options="modelMapModeOpts" size="xs" />
-                </div>
-              </div>
-
-              <div v-if="fetchedModels.length" class="mm-fetched-strip">
-                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
-                  <span class="ka-badge ok" style="height:20px;padding:0 7px;font-size:10.5px">
-                    <span class="tag-dot"></span>{{ t("poolModal.fetchedCountBadge", { n: fetchedModels.length }) }}
-                  </span>
-                  <button type="button" class="ka-btn xs" @click="showFetchedList = !showFetchedList">
-                    {{ showFetchedList ? t("common.collapse") : t("poolModal.showFetchedBtn") }}
-                  </button>
-                </div>
-                <div v-if="showFetchedList" class="mm-fetched-chips">
-                  <button
-                    v-for="mid in fetchedModels.slice(0, 60)"
-                    :key="mid"
-                    type="button"
-                    class="choice-chip is-compact mono"
-                    :title="t('poolModal.clickToFillModelTip')"
-                    @click="applyFetchedModelChip(mid)"
-                  >
-                    {{ mid }}
-                  </button>
-                  <span v-if="fetchedModels.length > 60" style="font-size:11px;color:var(--st-text-3);align-self:center">
-                    +{{ fetchedModels.length - 60 }}
-                  </span>
-                </div>
-              </div>
-
-              <datalist :id="'upstream-models-dl-' + (editId || 'new')">
-                <option v-for="mid in fetchedModels" :key="mid" :value="mid" />
-              </datalist>
-
-              <template v-if="modelMapMode === 'visual'">
-                <div v-if="modelMapRows.length" class="mm-table-list">
-                  <div class="mm-head-row">
-                    <span>{{ t("poolModal.mmColFrom") }}</span>
-                    <span></span>
-                    <span>{{ t("poolModal.mmColTo") }}</span>
-                    <span></span>
-                  </div>
-                  <div v-for="(row, rIdx) in modelMapRows" :key="row._k" class="mm-row">
-                    <input
-                      v-model="row.from"
-                      class="ka-input mono"
-                      type="text"
-                      :placeholder="t('poolModal.mmFromPh')"
-                    />
-                    <span class="mm-arrow mono">-></span>
-                    <input
-                      v-model="row.to"
-                      class="ka-input mono"
-                      type="text"
-                      :list="'upstream-models-dl-' + (editId || 'new')"
-                      :placeholder="t('poolModal.mmToPh')"
-                    />
-                    <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeModelMapRow(rIdx)">×</button>
-                  </div>
-                </div>
-                <div v-else style="font-size:11.5px;color:var(--st-text-3);padding:4px 2px">
-                  {{ t("poolModal.mmEmptyHint") }}
-                </div>
-                <div>
-                  <button type="button" class="ka-btn xs" @click="addModelMapRow('')">{{ t("poolModal.addMappingRowBtn") }}</button>
-                </div>
-              </template>
-
-              <template v-else>
-                <textarea
-                  v-model="modelMapText"
-                  class="ka-input mono"
-                  rows="5"
-                  spellcheck="false"
-                  :placeholder="t('poolModal.modelMapPh')"
-                ></textarea>
-              </template>
-            </div>
-
-            <div class="ka-switch-group">
-              <div class="cfg-card-body">
-                <div class="ka-field full">
-                  <label>{{ t("poolModal.allowedModelsLabel") }}</label>
-                  <input
-                    v-model="allowedModelsText"
-                    class="ka-input mono"
-                    type="text"
-                    :placeholder="t('poolModal.allowedModelsPh')"
-                  />
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <!-- TAB 3: PROBE, CUSTOM MAPPING & DISPLAY OPTIONS -->
-          <div v-else class="cfg-pane">
-            <!-- Unified Self-Hosted Pool: Custom Mapping & Live Probe Preview -->
+            <!-- SELF-HOSTED POOL: CUSTOM RENDERING MAPPING & LIVE PROBE PREVIEW (DIRECTLY ON TAB 1) -->
             <div v-if="isUnifiedPool" class="ka-switch-group">
               <div class="ka-switch-card">
                 <div class="ka-switch-info">
@@ -1249,32 +1189,129 @@ async function clickDeleteNode() {
               </div>
             </div>
 
-            <!-- Self-Hosted Pool Separate Relay Origin & Key -->
-            <div v-if="isUnifiedPool" class="ka-switch-group">
-              <div class="cfg-card-body">
-                <div class="ka-form-grid">
-                  <div class="ka-field full">
-                    <label>{{ t("poolModal.relayOriginLabel") }}</label>
-                    <input v-model="relayOrigin" class="ka-input mono" type="text" placeholder="http://127.0.0.1:3001" />
+            <!-- Atomic Enable Toggle (Submitted together with Save button) -->
+            <div v-if="isEdit" class="ka-switch-group">
+              <label class="ka-switch-card">
+                <div class="ka-switch-info">
+                  <strong>{{ t("poolModal.enableNodeTitle") }}</strong>
+                  <small>{{ t("poolModal.enableNodeDesc") }}</small>
+                </div>
+                <input v-model="poolEnabled" type="checkbox" class="ka-toggle" />
+              </label>
+            </div>
+          </div>
+
+          <!-- TAB 2: MODEL ALIAS MAPPING & ALLOWLIST -->
+          <div v-else-if="activeTab === 'models'" class="cfg-pane">
+            <div class="mm-editor-box">
+              <div class="fb-chain-topbar">
+                <div style="display:flex;flex-direction:column;gap:2px;min-width:0">
+                  <span style="font-size:12px;color:var(--st-text);font-weight:580;display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                    <span>{{ t("poolModal.modelMapTitle") }}</span>
+                    <span v-if="modelMapCount > 0" class="ka-badge info mono" style="height:18px;padding:0 6px;font-size:10px">{{ modelMapCount }}</span>
+                  </span>
+                  <span style="font-size:11px;color:var(--st-text-3)">{{ t("poolModal.modelMapSub") }}</span>
+                </div>
+                <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+                  <button type="button" class="ka-btn xs" :disabled="fetchingModels" @click="fetchUpstreamModelsNow">
+                    {{ fetchingModels ? t("poolModal.fetchingModelsBtn") : t("poolModal.fetchModelsBtn") }}
+                  </button>
+                  <SegmentedTabs v-model="modelMapMode" :options="modelMapModeOpts" size="xs" />
+                </div>
+              </div>
+
+              <div v-if="fetchedModels.length" class="mm-fetched-strip">
+                <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap">
+                  <span class="ka-badge ok" style="height:20px;padding:0 7px;font-size:10.5px">
+                    <span class="tag-dot"></span>{{ t("poolModal.fetchedCountBadge", { n: fetchedModels.length }) }}
+                  </span>
+                  <button type="button" class="ka-btn xs" @click="showFetchedList = !showFetchedList">
+                    {{ showFetchedList ? t("common.collapse") : t("poolModal.showFetchedBtn") }}
+                  </button>
+                </div>
+                <div v-if="showFetchedList" class="mm-fetched-chips">
+                  <button
+                    v-for="mid in fetchedModels.slice(0, 60)"
+                    :key="mid"
+                    type="button"
+                    class="choice-chip is-compact mono"
+                    :title="t('poolModal.clickToFillModelTip')"
+                    @click="applyFetchedModelChip(mid)"
+                  >
+                    {{ mid }}
+                  </button>
+                  <span v-if="fetchedModels.length > 60" style="font-size:11px;color:var(--st-text-3);align-self:center">
+                    +{{ fetchedModels.length - 60 }}
+                  </span>
+                </div>
+              </div>
+
+              <datalist :id="'upstream-models-dl-' + (editId || 'new')">
+                <option v-for="mid in fetchedModels" :key="mid" :value="mid" />
+              </datalist>
+
+              <template v-if="modelMapMode === 'visual'">
+                <div v-if="modelMapRows.length" class="mm-table-list">
+                  <div class="mm-head-row">
+                    <span>{{ t("poolModal.mmColFrom") }}</span>
+                    <span></span>
+                    <span>{{ t("poolModal.mmColTo") }}</span>
+                    <span></span>
                   </div>
-                  <div class="ka-field full">
-                    <label>{{ t("poolModal.relayKeyLabel") }}</label>
+                  <div v-for="(row, rIdx) in modelMapRows" :key="row._k" class="mm-row">
                     <input
-                      v-model="relayKey"
+                      v-model="row.from"
                       class="ka-input mono"
-                      type="password"
-                      autocomplete="new-password"
-                      :placeholder="hasExistingRelayKey ? t('settings.feishuWebhookConfigured') : 'sk-...'"
+                      type="text"
+                      :placeholder="t('poolModal.mmFromPh')"
                     />
-                    <div v-if="relayKeyInvalid" class="key-warn-bar">
-                      <span>{{ t("poolModal.keyInvalidWarn") }}</span>
-                      <button type="button" class="ka-btn xs" @click="relayKey = sanitizeKeyValue(relayKey)">{{ t("poolModal.cleanKeyBtn") }}</button>
-                    </div>
+                    <span class="mm-arrow mono">-></span>
+                    <input
+                      v-model="row.to"
+                      class="ka-input mono"
+                      type="text"
+                      :list="'upstream-models-dl-' + (editId || 'new')"
+                      :placeholder="t('poolModal.mmToPh')"
+                    />
+                    <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeModelMapRow(rIdx)">×</button>
                   </div>
+                </div>
+                <div v-else style="font-size:11.5px;color:var(--st-text-3);padding:4px 2px">
+                  {{ t("poolModal.mmEmptyHint") }}
+                </div>
+                <div>
+                  <button type="button" class="ka-btn xs" @click="addModelMapRow('')">{{ t("poolModal.addMappingRowBtn") }}</button>
+                </div>
+              </template>
+
+              <template v-else>
+                <textarea
+                  v-model="modelMapText"
+                  class="ka-input mono"
+                  rows="5"
+                  spellcheck="false"
+                  :placeholder="t('poolModal.modelMapPh')"
+                ></textarea>
+              </template>
+            </div>
+
+            <div class="ka-switch-group">
+              <div class="cfg-card-body">
+                <div class="ka-field full">
+                  <label>{{ t("poolModal.allowedModelsLabel") }}</label>
+                  <input
+                    v-model="allowedModelsText"
+                    class="ka-input mono"
+                    type="text"
+                    :placeholder="t('poolModal.allowedModelsPh')"
+                  />
                 </div>
               </div>
             </div>
+          </div>
 
+          <!-- TAB 3: ADVANCED OPTIONS (CONCURRENCY CAP & DISPLAY) -->
+          <div v-else class="cfg-pane">
             <!-- Global Physical Concurrency Hard Cap -->
             <div class="ka-switch-group">
               <div class="cfg-compact-block">

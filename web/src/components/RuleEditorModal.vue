@@ -71,16 +71,29 @@ const builtinTemplates = computed(() => {
   return list.filter((r) => r && r.builtin);
 });
 
+const exampleTemplates = computed(() => {
+  const list = Array.isArray(store.settings.data?.ruleTemplates) ? store.settings.data.ruleTemplates : [];
+  return list.filter((r) => r && r.id);
+});
+
+const allCloneTemplates = computed(() => [
+  ...builtinTemplates.value.map((r) => ({ ...r, _tplKind: "builtin" })),
+  ...exampleTemplates.value.map((r) => ({ ...r, _tplKind: "example" })),
+]);
+
 const templateSelectOptions = computed(() =>
-  builtinTemplates.value.map((rl) => ({
+  allCloneTemplates.value.map((rl) => ({
     value: rl.id,
     label: formatRuleName(rl),
-    badges: [{ text: rl.id, tone: "muted" }],
+    badges: [
+      { text: rl._tplKind === "builtin" ? t("ruleModal.tplTagBuiltin") : t("ruleModal.tplTagExample"), tone: rl._tplKind === "builtin" ? "ok" : "info" },
+      { text: rl.id, tone: "muted" },
+    ],
   }))
 );
 
 function onPickTemplateId(rid) {
-  const found = builtinTemplates.value.find((rl) => rl.id === rid);
+  const found = allCloneTemplates.value.find((rl) => rl.id === rid);
   if (found) applyBuiltinTemplate(found);
 }
 
@@ -223,7 +236,7 @@ function loadFromRuleObj(r, cloneAsNew) {
   const va = r.video_async || {};
   const f = r.failover || {};
   isEditExisting.value = !r.builtin && !cloneAsNew;
-  activeTplKey.value = r.builtin ? r.id : "";
+  activeTplKey.value = (r.builtin || r._tplKind === "example") ? r.id : "";
   const hasDeclMedia = Boolean(
     (c.single_image_field && c.single_image_field.trim())
     || (c.multi_image_field && c.multi_image_field.trim())
@@ -232,10 +245,12 @@ function loadFromRuleObj(r, cloneAsNew) {
   const legacySingle = !hasDeclMedia && String(c.json_url_field || "").toLowerCase() === "image";
   const legacyObjArr = !hasDeclMedia && !legacySingle && String(c.upstream_input_media || "").toLowerCase() === "json_url";
   const baseName = formatRuleName(r) || r.id;
+  const isExampleTpl = r._tplKind === "example";
+  const defaultNewId = isExampleTpl ? r.id : `${r.id}-custom`;
 
   form.value = {
-    id: isEditExisting.value ? r.id : `${r.id}-custom`,
-    name: isEditExisting.value ? (r.name || r.id) : t("ruleModal.customSuffix", { name: baseName }),
+    id: isEditExisting.value ? r.id : defaultNewId,
+    name: isEditExisting.value ? (r.name || r.id) : (isExampleTpl ? baseName : t("ruleModal.customSuffix", { name: baseName })),
     description: isEditExisting.value ? (r.description || "") : formatRuleDesc(r, r.description || ""),
     protocol: normalizeRuleProtocol(r),
     upstream_input_media: c.upstream_input_media || "multipart",
@@ -294,12 +309,13 @@ function loadFromRuleObj(r, cloneAsNew) {
     exclude_models: Array.isArray(f.exclude_models) ? f.exclude_models.join(", ") : "",
     max_retries: Number.isInteger(f.max_retries) && f.max_retries >= 1 ? Math.min(f.max_retries, 5) : 2,
   };
-  isBuiltinRule.value = Boolean(!cloneMode && ruleObj.builtin);
+  isBuiltinRule.value = Boolean(!cloneAsNew && r.builtin);
 }
 
 function applyBuiltinTemplate(ruleObj) {
   if (!ruleObj) return;
   loadFromRuleObj(ruleObj, true);
+  ruleBaseline.value = JSON.stringify(form.value);
 }
 
 function pickInitialBuiltinRule(pref) {
@@ -497,7 +513,7 @@ async function submit() {
         <div class="ka-modal-head-left">
           <strong class="ka-modal-title">{{ isEditExisting ? t("ruleModal.titleEdit") : t("ruleModal.titleAdd") }}</strong>
           <span v-if="form.id" class="ka-badge mono" style="height:20px;padding:0 7px;font-size:10.5px">{{ form.id }}</span>
-          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+          <span v-if="isEditExisting && isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
             <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
           </span>
         </div>
@@ -516,7 +532,7 @@ async function submit() {
         <div class="ka-modal-body-scroll">
           <!-- TAB 1: PROTOCOL & BEHAVIOR SWITCHES -->
           <div v-if="activeTab === 'general'" class="cfg-pane">
-            <div v-if="!isEditExisting && builtinTemplates.length" class="ka-switch-group">
+            <div v-if="!isEditExisting && allCloneTemplates.length" class="ka-switch-group">
               <div class="cfg-compact-block">
                 <div class="cfg-inline-row" style="gap:12px">
                   <span style="font-size:12px;color:var(--st-text-2);font-weight:580;white-space:nowrap">{{ t("ruleModal.templateLabel") }}</span>

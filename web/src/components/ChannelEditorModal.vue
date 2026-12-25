@@ -590,8 +590,18 @@ watch(
 
 const isDirty = computed(() => Boolean(formBaseline.value) && JSON.stringify(form.value) !== formBaseline.value);
 
+const hasNonEmptyNewDraft = computed(() => {
+  const f = form.value;
+  if (!f) return false;
+  if (String(f.label || "").trim()) return true;
+  if (Array.isArray(f.upstreams) && f.upstreams.some((u) => u && (String(u.pool_id || "").trim() || String(u.origin || "").trim() || String(u.api_key || "").trim()))) return true;
+  return false;
+});
+
+const hasUnsavedChanges = computed(() => (isEdit.value ? isDirty.value : hasNonEmptyNewDraft.value));
+
 watch(
-  () => [store.modals.channelEditor, isDirty.value],
+  () => [store.modals.channelEditor, hasUnsavedChanges.value],
   ([open, dirty]) => {
     store.modalDirty.channelEditor = Boolean(open && dirty);
   },
@@ -617,7 +627,7 @@ const editorTabOptions = computed(() => {
 });
 
 function onBackdropClick() {
-  if (isDirty.value) {
+  if (hasUnsavedChanges.value) {
     toast(t("common.unsavedBackdropHint"), "warn");
     return;
   }
@@ -820,7 +830,7 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
         <div class="ka-modal-head-left">
           <strong class="ka-modal-title">{{ isEdit ? t("channelModal.titleEdit") : t("channelModal.titleAdd") }}</strong>
           <span v-if="form.prefix" class="ka-badge mono" style="height:20px;padding:0 7px;font-size:10.5px">{{ form.prefix }}</span>
-          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+          <span v-if="isEdit && isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
             <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
           </span>
         </div>

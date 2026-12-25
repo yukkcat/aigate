@@ -2351,6 +2351,7 @@ impl OpsState {
             "discoveredModels": model_items,
             "routes": visible_routes,
             "availableRules": rules_json,
+            "ruleTemplates": crate::rules::example_rule_templates(),
             "poolMappingPresets": pool_mapping_presets_json(),
             "pools": pools_json,
             "monitorSites": monitor_sites_json,
@@ -3432,7 +3433,7 @@ impl OpsState {
                     };
                     let next_uid = payload.get("apiUserId").and_then(|v| v.as_str()).map(|s| s.trim().to_string());
 
-                    if clear_sys_tok && cur.provider == "new-api" {
+                    if clear_sys_tok {
                         if !next_ak.is_empty() {
                             cur.auth_key = next_ak;
                         } else if !next_rk.is_empty() {

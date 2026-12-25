@@ -55,8 +55,14 @@ watch(() => [store.modals.siteEditor, store.settings.editingSite], ([isOpen, s])
 
 const isDirty = computed(() => Boolean(siteBaseline.value) && snapshotSiteForm() !== siteBaseline.value);
 
+const hasNonEmptyNewDraft = computed(() => Boolean(
+  siteName.value.trim() || siteOrigin.value.trim() || siteToken.value.trim()
+));
+
+const hasUnsavedChanges = computed(() => (editId.value ? isDirty.value : hasNonEmptyNewDraft.value));
+
 watch(
-  () => [store.modals.siteEditor, isDirty.value],
+  () => [store.modals.siteEditor, hasUnsavedChanges.value],
   ([open, dirty]) => {
     store.modalDirty.siteEditor = Boolean(open && dirty);
   },
@@ -64,7 +70,7 @@ watch(
 );
 
 function onSiteBackdropClick() {
-  if (isDirty.value) {
+  if (hasUnsavedChanges.value) {
     toast(t("common.unsavedBackdropHint"), "warn");
     return;
   }
@@ -103,7 +109,7 @@ async function submit() {
       <header class="ka-modal-head">
         <div class="ka-modal-head-left">
           <strong class="ka-modal-title">{{ editId ? t("siteModal.titleEdit") : t("siteModal.titleAdd") }}</strong>
-          <span v-if="isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
+          <span v-if="editId && isDirty" class="ka-badge warn" style="height:20px;padding:0 8px;font-size:10.5px">
             <span class="tag-dot"></span>{{ t("common.unsavedChanges") }}
           </span>
         </div>
