@@ -4,6 +4,7 @@ import CustomSelect from "./CustomSelect.vue";
 import SegmentedTabs from "./SegmentedTabs.vue";
 import { store, buildUrl, toast, postPoolAction } from "../state/store";
 import { fmtNum } from "../utils/format";
+import { hasInvalidKeyChars, sanitizeKeyValue, parseModelMapStr as modelMapTextToObj } from "../utils/form";
 import { t } from "../i18n";
 
 const isEdit = ref(false);
@@ -72,20 +73,6 @@ const customMetrics = ref([]);
 const previewing = ref(false);
 const previewRes = ref(null);
 const showRawJson = ref(false);
-
-const INVALID_KEY_RE = /[^\x21-\x7e]/;
-
-function hasInvalidKeyChars(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return false;
-  return INVALID_KEY_RE.test(trimmed);
-}
-
-function sanitizeKeyValue(raw) {
-  let s = String(raw || "").trim();
-  s = s.replace(/^bearer\s+/i, "");
-  return s.replace(/[^\x21-\x7e]+/g, "");
-}
 
 const bizKeyInvalid = computed(() => hasInvalidKeyChars(bizKey.value));
 const sysTokenInvalid = computed(() => hasInvalidKeyChars(sysToken.value));
@@ -156,19 +143,6 @@ function modelMapRowsToObj(rows) {
     const k = String(r.from || "").trim();
     const v = String(r.to || "").trim();
     if (k && v) out[k] = v;
-  }
-  return out;
-}
-
-function modelMapTextToObj(raw) {
-  const out = {};
-  for (const seg of String(raw || "").split(/[,;\n，；]+/)) {
-    const trimmed = seg.trim();
-    if (!trimmed) continue;
-    const m = trimmed.match(/^(.+?)\s*(?:->|=|:)\s*(.+)$/);
-    if (m && m[1].trim() && m[2].trim()) {
-      out[m[1].trim()] = m[2].trim();
-    }
   }
   return out;
 }

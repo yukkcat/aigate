@@ -1089,6 +1089,45 @@ textarea.ka-input {
   opacity: 1;
   background: rgba(52, 211, 153, 0.18);
 }
+.route-chip-weight {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.16);
+  border: 1px solid rgba(16, 185, 129, 0.34);
+  color: var(--st-text);
+}
+.route-chip-weight-x {
+  font-size: 10px;
+  color: var(--st-ok);
+  opacity: 0.85;
+  line-height: 1;
+}
+.route-chip-weight-input {
+  width: 28px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--st-text);
+  font-size: 10.5px;
+  font-weight: 600;
+  text-align: center;
+  outline: none;
+  -moz-appearance: textfield;
+}
+.route-chip-weight-input::-webkit-outer-spin-button,
+.route-chip-weight-input::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+html[data-theme="light"] .route-chip-weight {
+  background: rgba(16, 185, 129, 0.1);
+  border-color: rgba(16, 185, 129, 0.32);
+}
 .ka-sel-arrow { color: var(--st-text-3); flex-shrink: 0; display: inline-flex; transition: transform 0.16s ease; }
 .ka-sel-trigger.is-open .ka-sel-arrow { transform: rotate(180deg); color: var(--st-text); }
 .ka-sel-popover {
@@ -3403,6 +3442,36 @@ html[data-theme="light"] .up-view-glider {
 }
 .ka-tabs-cnt.is-warn {
   background: var(--st-warn-soft); color: var(--st-warn); border: 1px solid rgba(245, 158, 11, 0.36);
+}
+.lb-mode-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.lb-mode-label {
+  font-size: 11px;
+  color: var(--st-text-2);
+  font-weight: 550;
+}
+.step-adv-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 15px;
+  height: 15px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--st-ok-soft);
+  color: var(--st-ok);
+  font-size: 10px;
+  font-weight: 620;
+  line-height: 1;
+}
+.ka-btn.xs.is-has-adv {
+  border-color: rgba(16, 185, 129, 0.36);
+  color: var(--st-text);
 }
 .lb-hint-line {
   font-size: 11px; color: var(--st-text-3);

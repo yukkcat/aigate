@@ -4,6 +4,15 @@ import CustomSelect from "./CustomSelect.vue";
 import SegmentedTabs from "./SegmentedTabs.vue";
 import { store, toast, postSettingsSection, openRuleEditorModal } from "../state/store";
 import { formatRuleName, formatRuleDesc } from "../utils/format";
+import {
+  hasInvalidKeyChars,
+  sanitizeKeyValue,
+  serializeModelMap,
+  parseModelMapStr,
+  parseStatusListStr,
+  normalizeLbMode,
+  clampPoolWeight,
+} from "../utils/form";
 import { t } from "../i18n";
 
 const isEdit = ref(false);
@@ -11,15 +20,6 @@ const editIdx = ref(-1);
 const activeTab = ref("basic"); // "basic" | "resilience" | "advanced"
 const saving = ref(false);
 const formBaseline = ref("");
-
-const INVALID_KEY_RE = /[^\x21-\x7e]/;
-function hasInvalidKeyChars(raw) {
-  const s = String(raw || "").trim();
-  return Boolean(s && INVALID_KEY_RE.test(s));
-}
-function sanitizeKeyValue(raw) {
-  return String(raw || "").trim().replace(/^bearer\s+/i, "").replace(/[^\x21-\x7e]+/g, "");
-}
 
 const form = ref({
   id: "",
@@ -30,6 +30,8 @@ const form = ref({
   rule: "openai-image",
   primary_mode: "origin", // "pools" | "origin"
   primary_pools: [],
+  primary_lb_mode: "slot", // "slot" | "weighted" | "round_robin"
+  primary_pool_weights: {},
   primary_origin: "",
   fallback_origin: "",
   fallback_pools: [],
@@ -60,6 +62,91 @@ const stepModeOptions = computed(() => [
   { value: "pools", label: t("channelModal.modeBindPool") },
   { value: "origin", label: t("channelModal.modeCustomKey") },
 ]);
+
+const lbModeOptions = computed(() => [
+  { value: "slot", label: t("channelModal.lbModeSlot") },
+  { value: "weighted", label: t("channelModal.lbModeWeighted") },
+  { value: "round_robin", label: t("channelModal.lbModeRr") },
+]);
+
+function sanitizePoolWeightsObj(raw, poolIds) {
+  const out = {};
+  if (!raw || typeof raw !== "object") return out;
+  const allow = new Set((poolIds || []).filter(Boolean));
+  for (const [k, v] of Object.entries(raw)) {
+    const pid = String(k || "").trim();
+    if (!pid || (allow.size > 0 && !allow.has(pid))) continue;
+    out[pid] = clampPoolWeight(v);
+  }
+  return out;
+}
+
+function getPoolWeight(weightsObj, pid) {
+  return clampPoolWeight(weightsObj?.[pid] ?? 1);
+}
+
+function onPoolWeightInput(weightsObj, pid, ev) {
+  const raw = Number(ev?.target?.value);
+  if (Number.isFinite(raw) && raw >= 1) {
+    weightsObj[pid] = clampPoolWeight(raw);
+  }
+}
+
+function onPoolWeightBlur(weightsObj, pid, ev) {
+  const clamped = clampPoolWeight(ev?.target?.value);
+  weightsObj[pid] = clamped;
+  if (ev?.target) ev.target.value = String(clamped);
+}
+
+function buildPoolWeightsPayload(poolIds, lbMode, weightsObj) {
+  if (lbMode !== "weighted" || !Array.isArray(poolIds) || poolIds.length < 2) return {};
+  const out = {};
+  for (const pid of poolIds) {
+    if (!pid) continue;
+    out[pid] = getPoolWeight(weightsObj, pid);
+  }
+  return out;
+}
+
+function formatWeightRatio(poolIds, weightsObj) {
+  const ids = Array.isArray(poolIds) ? poolIds.filter(Boolean) : [];
+  if (ids.length < 2) return "";
+  return ids.map((pid) => String(getPoolWeight(weightsObj, pid))).join(":");
+}
+
+function lbHintText(lbMode, poolIds, weightsObj) {
+  if (lbMode === "weighted") {
+    return t("channelModal.lbWeightedHint", { ratio: formatWeightRatio(poolIds, weightsObj) });
+  }
+  if (lbMode === "round_robin") {
+    return t("channelModal.lbRrHint");
+  }
+  return t("channelModal.sameTierLbHint");
+}
+
+function lbSummaryTag(lbMode, poolIds, weightsObj) {
+  if (!Array.isArray(poolIds) || poolIds.length < 2) return "";
+  if (lbMode === "weighted") {
+    return `${t("channelModal.lbModeWeighted")} ${formatWeightRatio(poolIds, weightsObj)}`;
+  }
+  if (lbMode === "round_robin") {
+    return t("channelModal.lbModeRr");
+  }
+  return "";
+}
+
+function stepAdvancedCount(st) {
+  if (!st) return 0;
+  let n = 0;
+  if (String(st.retry_status_str || "").trim()) n += 1;
+  if (String(st.abort_status_str || "").trim()) n += 1;
+  if (String(st.retry_keywords_str || "").trim()) n += 1;
+  if (String(st.abort_keywords_str || "").trim()) n += 1;
+  if (String(st.label || "").trim()) n += 1;
+  if (String(st.model_map_str || "").trim()) n += 1;
+  if (form.value.kind === "gemini_dual" && st.self_pool_semantics === false) n += 1;
+  return n;
+}
 
 const mrCbModeOptions = computed(() => [
   { value: "inherit", label: t("channelModal.mrCbInherit") },
@@ -97,38 +184,6 @@ const routeTimeoutPresets = computed(() => [
   { val: 1200, label: "20m" },
 ]);
 
-function serializeModelMap(mm) {
-  if (!mm || typeof mm !== "object") return "";
-  return Object.entries(mm)
-    .filter(([k, v]) => k && v)
-    .map(([k, v]) => `${k}=${v}`)
-    .join(", ");
-}
-
-function parseModelMapStr(raw) {
-  const out = {};
-  for (const seg of String(raw || "").split(/[,;\n，；]+/)) {
-    const tSeg = seg.trim();
-    if (!tSeg) continue;
-    const m = tSeg.match(/^(.+?)\s*(?:->|=|:)\s*(.+)$/);
-    if (m && m[1].trim() && m[2].trim()) {
-      out[m[1].trim()] = m[2].trim();
-    }
-  }
-  return out;
-}
-
-function parseStatusListStr(raw) {
-  const out = [];
-  for (const seg of String(raw || "").split(/[,;\s，；]+/)) {
-    const n = Math.floor(Number(seg.trim()));
-    if (Number.isFinite(n) && n >= 400 && n <= 599 && !out.includes(n)) {
-      out.push(n);
-    }
-  }
-  return out;
-}
-
 function makeChainStepUi(step = {}) {
   const pools = Array.isArray(step.pools) ? step.pools.filter(Boolean) : [];
   const origin = String(step.origin || "").trim();
@@ -143,6 +198,8 @@ function makeChainStepUi(step = {}) {
     _key: "st_" + Math.random().toString(36).slice(2, 9),
     mode,
     pools: [...pools],
+    lb_mode: normalizeLbMode(step.lb_mode),
+    pool_weights: sanitizePoolWeightsObj(step.pool_weights, pools),
     origin,
     api_key: "",
     has_api_key: Boolean(step.has_api_key),
@@ -210,15 +267,23 @@ function moveChainStep(idx, delta) {
 
 function toggleStepPool(step, poolId) {
   const set = new Set(step.pools || []);
-  if (set.has(poolId)) set.delete(poolId);
-  else set.add(poolId);
+  if (set.has(poolId)) {
+    set.delete(poolId);
+    if (step.pool_weights) delete step.pool_weights[poolId];
+  } else {
+    set.add(poolId);
+  }
   step.pools = Array.from(set);
 }
 
 function togglePrimaryPool(poolId) {
   const set = new Set(form.value.primary_pools || []);
-  if (set.has(poolId)) set.delete(poolId);
-  else set.add(poolId);
+  if (set.has(poolId)) {
+    set.delete(poolId);
+    if (form.value.primary_pool_weights) delete form.value.primary_pool_weights[poolId];
+  } else {
+    set.add(poolId);
+  }
   form.value.primary_pools = Array.from(set);
 }
 
@@ -424,8 +489,16 @@ const poolSelectOptions = computed(() =>
   })
 );
 
+const poolByIdMap = computed(() => {
+  const m = new Map();
+  for (const p of availablePools.value) {
+    if (p && p.id) m.set(p.id, p);
+  }
+  return m;
+});
+
 function resolvePoolById(pid) {
-  return availablePools.value.find((p) => p.id === pid) || { id: pid, name: pid, provider: "" };
+  return poolByIdMap.value.get(pid) || { id: pid, name: pid, provider: "" };
 }
 
 const primaryInheritance = computed(() =>
@@ -441,6 +514,7 @@ const effectiveChainSummary = computed(() => {
       tier: t("pools.modeShortPrimary"),
       name: inh.label,
       meta: [
+        lbSummaryTag(form.value.primary_lb_mode, form.value.primary_pools, form.value.primary_pool_weights),
         inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.passthroughKeyShort"),
         inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
         routeMapCnt > 0 ? t("channelModal.routeMapOverrideShort", { n: routeMapCnt }) : "",
@@ -471,6 +545,7 @@ const effectiveChainSummary = computed(() => {
         tier: `#${stepIdx}`,
         name: st.label.trim() || inh.label,
         meta: [
+          lbSummaryTag(st.lb_mode, st.pools, st.pool_weights),
           inh.hasKey ? t("channelModal.inheritKeyShort") : t("channelModal.globalKeyShort"),
           inh.mapCount > 0 ? t("channelModal.inheritMapShort", { n: inh.mapCount }) : "",
           stepMapCnt > 0 ? t("channelModal.stepMapOverrideShort", { n: stepMapCnt }) : "",
@@ -538,8 +613,9 @@ function onProtocolChange(nextMode) {
 
 watch(
   () => [store.modals.channelEditor, store.settings.editingChannel, store.settings.editingChannelIdx],
-  ([open, ch, idx]) => {
+  ([open, ch, idx], prev) => {
     if (!open) return;
+    const wasOpen = Boolean(prev && prev[0]);
     saving.value = false;
     if (ch && idx >= 0) {
       isEdit.value = true;
@@ -568,6 +644,8 @@ watch(
         rule: normalizeLegacyRuleId(ch.rule) || defaultRuleForProtoMode(pMode),
         primary_mode: primaryMode,
         primary_pools: [...pPools],
+        primary_lb_mode: normalizeLbMode(ch.primary_lb_mode),
+        primary_pool_weights: sanitizePoolWeightsObj(ch.primary_pool_weights, pPools),
         primary_origin: pOrigin,
         fallback_origin: ch.fallback_origin || "",
         fallback_pools: Array.isArray(ch.fallback_pools) ? [...ch.fallback_pools] : [],
@@ -600,6 +678,8 @@ watch(
         rule: "openai-image",
         primary_mode: availablePools.value.length > 0 ? "pools" : "origin",
         primary_pools: [],
+        primary_lb_mode: "slot",
+        primary_pool_weights: {},
         primary_origin: "",
         fallback_origin: "",
         fallback_pools: [],
@@ -621,7 +701,9 @@ watch(
         model_map_str: "",
       };
     }
-    activeTab.value = "basic";
+    if (!wasOpen) {
+      activeTab.value = "basic";
+    }
     formBaseline.value = JSON.stringify(form.value);
   },
   { immediate: true }
@@ -743,8 +825,11 @@ async function submit() {
         .split(/[,;\n，；]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const stepLbMode = pools.length >= 2 && st.lb_mode !== "slot" ? st.lb_mode : "";
       return {
         pools,
+        lb_mode: stepLbMode,
+        pool_weights: buildPoolWeightsPayload(pools, st.lb_mode, st.pool_weights),
         origin,
         api_key: isPools ? "" : String(st.api_key || "").trim(),
         has_api_key: isPools ? false : Boolean(st.has_api_key || String(st.api_key || "").trim()),
@@ -792,6 +877,8 @@ async function submit() {
     kind: resolvedKind,
     rule: form.value.rule || defaultRuleForProtoMode(form.value.protoMode),
     primary_pools: primaryPools,
+    primary_lb_mode: primaryPools.length >= 2 && form.value.primary_lb_mode !== "slot" ? form.value.primary_lb_mode : "",
+    primary_pool_weights: buildPoolWeightsPayload(primaryPools, form.value.primary_lb_mode, form.value.primary_pool_weights),
     primary_origin: primaryOrigin,
     fallback_origin: "",
     fallback_pools: [],
@@ -948,6 +1035,10 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                       :placeholder="t('channelModal.selectPrimaryPoolsPh')"
                     />
                     <template v-if="form.primary_pools && form.primary_pools.length >= 2">
+                      <div class="lb-mode-row">
+                        <span class="lb-mode-label">{{ t("channelModal.lbModeLabel") }}</span>
+                        <SegmentedTabs v-model="form.primary_lb_mode" :options="lbModeOptions" size="xs" />
+                      </div>
                       <div class="route-selected-chips">
                         <span
                           v-for="pid in form.primary_pools"
@@ -956,10 +1047,23 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                         >
                           <span>{{ resolvePoolById(pid).name }}</span>
                           <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
+                          <span v-if="form.primary_lb_mode === 'weighted'" class="route-chip-weight" :title="t('channelModal.weightShort')">
+                            <span class="route-chip-weight-x">×</span>
+                            <input
+                              type="number"
+                              min="1"
+                              max="100"
+                              class="route-chip-weight-input mono"
+                              :value="getPoolWeight(form.primary_pool_weights, pid)"
+                              @input="onPoolWeightInput(form.primary_pool_weights, pid, $event)"
+                              @blur="onPoolWeightBlur(form.primary_pool_weights, pid, $event)"
+                              @click.stop
+                            />
+                          </span>
                           <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="togglePrimaryPool(pid)">×</button>
                         </span>
                       </div>
-                      <div class="lb-hint-line">{{ t("channelModal.sameTierLbHint") }}</div>
+                      <div class="lb-hint-line">{{ lbHintText(form.primary_lb_mode, form.primary_pools, form.primary_pool_weights) }}</div>
                     </template>
                     <div v-if="primaryInheritance" class="inherit-pill">
                       <span class="ka-badge" :class="primaryInheritance.hasKey ? 'ok' : 'info'" style="height:18px;padding:0 6px;font-size:10px">
@@ -1011,8 +1115,14 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                         <div class="fb-chain-acts">
                           <button type="button" class="ka-btn xs" :disabled="sIdx === 0" :title="t('common.moveUp')" @click="moveChainStep(sIdx, -1)">↑</button>
                           <button type="button" class="ka-btn xs" :disabled="sIdx === form.fallback_chain.length - 1" :title="t('common.moveDown')" @click="moveChainStep(sIdx, 1)">↓</button>
-                          <button type="button" class="ka-btn xs" @click="st.show_opts = !st.show_opts">
-                            {{ st.show_opts ? t("common.collapse") : (st.mode === 'pools' ? t("channelModal.overrideBtn") : t("common.advanced")) }}
+                          <button
+                            type="button"
+                            class="ka-btn xs"
+                            :class="{ 'is-has-adv': !st.show_opts && stepAdvancedCount(st) > 0 }"
+                            @click="st.show_opts = !st.show_opts"
+                          >
+                            <span>{{ st.show_opts ? t("common.collapse") : t("common.advanced") }}</span>
+                            <span v-if="!st.show_opts && stepAdvancedCount(st) > 0" class="step-adv-badge mono">{{ stepAdvancedCount(st) }}</span>
                           </button>
                           <input v-model="st.enabled" type="checkbox" class="ka-toggle" :title="t('channelModal.toggleTierTip')" />
                           <button type="button" class="ka-btn xs danger" :title="t('common.remove')" @click="removeChainStep(sIdx)">×</button>
@@ -1031,6 +1141,10 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                             :placeholder="t('channelModal.selectPoolsPh')"
                           />
                           <template v-if="st.pools && st.pools.length >= 2">
+                            <div class="lb-mode-row">
+                              <span class="lb-mode-label">{{ t("channelModal.lbModeLabel") }}</span>
+                              <SegmentedTabs v-model="st.lb_mode" :options="lbModeOptions" size="xs" />
+                            </div>
                             <div class="route-selected-chips">
                               <span
                                 v-for="pid in st.pools"
@@ -1039,10 +1153,23 @@ const gatewayOrigin = typeof window !== "undefined" && window.location?.origin
                               >
                                 <span>{{ resolvePoolById(pid).name }}</span>
                                 <span v-if="poolProviderTag(resolvePoolById(pid))" class="fb-chain-tag">{{ poolProviderTag(resolvePoolById(pid)) }}</span>
+                                <span v-if="st.lb_mode === 'weighted'" class="route-chip-weight" :title="t('channelModal.weightShort')">
+                                  <span class="route-chip-weight-x">×</span>
+                                  <input
+                                    type="number"
+                                    min="1"
+                                    max="100"
+                                    class="route-chip-weight-input mono"
+                                    :value="getPoolWeight(st.pool_weights, pid)"
+                                    @input="onPoolWeightInput(st.pool_weights, pid, $event)"
+                                    @blur="onPoolWeightBlur(st.pool_weights, pid, $event)"
+                                    @click.stop
+                                  />
+                                </span>
                                 <button type="button" class="route-sel-chip-x" :title="t('common.remove')" @click="toggleStepPool(st, pid)">×</button>
                               </span>
                             </div>
-                            <div class="lb-hint-line">{{ t("channelModal.sameTierLbHint") }}</div>
+                            <div class="lb-hint-line">{{ lbHintText(st.lb_mode, st.pools, st.pool_weights) }}</div>
                           </template>
                           <template v-for="inh in [describePoolInheritance(st.pools)]" :key="st._key + '_inh'">
                             <div v-if="inh" class="inherit-pill">

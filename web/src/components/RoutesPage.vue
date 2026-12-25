@@ -318,27 +318,62 @@ function routeStatusBadge(item) {
   return { text: t("pools.idleState"), cls: "" };
 }
 
+let channelModalSyncSeq = 0;
+
 function openAddChannelDirect() {
   const launch = () => {
     store.settings.editingChannelIdx = -1;
     store.settings.editingChannel = null;
     store.modals.channelEditor = true;
   };
-  loadSettingsCenter(true).then(launch);
+  if (store.settings.loaded) {
+    launch();
+    loadSettingsCenter(true);
+  } else {
+    loadSettingsCenter(true).then(launch);
+  }
 }
 
 function openEditChannelDirect(rc, idx) {
-  const launch = () => {
+  const resolveTarget = () => {
     const list = Array.isArray(store.settings.draftRoutes) ? store.settings.draftRoutes : [];
     const targetIdx = idx >= 0 && idx < list.length && list[idx]?.prefix === rc?.prefix
       ? idx
-      : list.findIndex((r) => r && r.prefix === rc?.prefix);
-    if (targetIdx >= 0) {
-      store.settings.editingChannelIdx = targetIdx;
-      store.settings.editingChannel = JSON.parse(JSON.stringify(list[targetIdx]));
-      store.modals.channelEditor = true;
-    }
+      : list.findIndex((r) => r && ((rc?.prefix && r.prefix === rc.prefix) || (rc?.id && r.id === rc.id)));
+    return targetIdx >= 0 ? { idx: targetIdx, route: list[targetIdx] } : null;
   };
+  const launch = () => {
+    const found = resolveTarget();
+    if (!found) return null;
+    const snap = JSON.stringify(found.route);
+    store.settings.editingChannelIdx = found.idx;
+    store.settings.editingChannel = JSON.parse(snap);
+    store.modals.channelEditor = true;
+    return snap;
+  };
+  if (store.settings.loaded) {
+    const openSnap = launch();
+    if (openSnap !== null) {
+      const seq = ++channelModalSyncSeq;
+      const targetPrefix = rc?.prefix || "";
+      const targetId = rc?.id || "";
+      loadSettingsCenter(true).then(() => {
+        if (seq !== channelModalSyncSeq || !store.modals.channelEditor) return;
+        const list = Array.isArray(store.settings.draftRoutes) ? store.settings.draftRoutes : [];
+        const freshIdx = list.findIndex((r) => r && ((targetPrefix && r.prefix === targetPrefix) || (targetId && r.id === targetId)));
+        if (freshIdx < 0) return;
+        const freshSnap = JSON.stringify(list[freshIdx]);
+        if (freshSnap === openSnap) return;
+        if (!store.modalDirty.channelEditor) {
+          store.settings.editingChannelIdx = freshIdx;
+          store.settings.editingChannel = JSON.parse(freshSnap);
+        } else {
+          toast(t("channelModal.bgRefreshConflictWarn"), "warn");
+        }
+      });
+      return;
+    }
+  }
   loadSettingsCenter(true).then(launch);
 }
 
