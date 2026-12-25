@@ -82,14 +82,6 @@ fn default_upstream_weight() -> u32 {
     1
 }
 
-pub fn normalize_lb_mode(raw: &str) -> String {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "weighted" | "weight" => "weighted".into(),
-        "round_robin" | "round-robin" | "rr" => "round_robin".into(),
-        _ => String::new(),
-    }
-}
-
 pub(crate) fn matches_model_patterns(
     models: &[String],
     model_map: &HashMap<String, String>,
@@ -351,119 +343,6 @@ impl RouteUpstreamEntry {
     }
 }
 
-/// One ordered tier in a channel's multi-tier failover chain (`#1 -> #2 -> #3 ...`).
-/// Within a single step, multiple `pools` load-balance by `lb_mode` (`slot` / `weighted` / `round_robin`);
-/// across consecutive steps, the gateway cascades strictly in declared order.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct FallbackChainStep {
-    #[serde(default)]
-    pub pools: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub lb_mode: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub pool_weights: BTreeMap<String, u32>,
-    #[serde(default)]
-    pub origin: String,
-    #[serde(default)]
-    pub api_key: String,
-    #[serde(default)]
-    pub has_api_key: bool,
-    #[serde(default)]
-    pub label: String,
-    #[serde(default)]
-    pub models: Vec<String>,
-    #[serde(default)]
-    pub model_map: HashMap<String, String>,
-    #[serde(default)]
-    pub retry_status: Vec<u16>,
-    #[serde(default)]
-    pub abort_status: Vec<u16>,
-    #[serde(default)]
-    pub retry_keywords: Vec<String>,
-    #[serde(default)]
-    pub abort_keywords: Vec<String>,
-    #[serde(default = "default_true_bool")]
-    pub self_pool_semantics: bool,
-    #[serde(default = "default_true_bool")]
-    pub enabled: bool,
-}
-
-impl Default for FallbackChainStep {
-    fn default() -> Self {
-        Self {
-            pools: Vec::new(),
-            lb_mode: String::new(),
-            pool_weights: BTreeMap::new(),
-            origin: String::new(),
-            api_key: String::new(),
-            has_api_key: false,
-            label: String::new(),
-            models: Vec::new(),
-            model_map: HashMap::new(),
-            retry_status: Vec::new(),
-            abort_status: Vec::new(),
-            retry_keywords: Vec::new(),
-            abort_keywords: Vec::new(),
-            self_pool_semantics: true,
-            enabled: true,
-        }
-    }
-}
-
-impl FallbackChainStep {
-    pub fn is_empty_target(&self) -> bool {
-        self.pools.iter().all(|p| p.trim().is_empty()) && self.origin.trim().is_empty()
-    }
-
-    pub fn matches_model(&self, model_name: &str, cfg: &AppConfig, is_gemini_dual: bool) -> bool {
-        matches_model_patterns(&self.models, &self.model_map, model_name, cfg, is_gemini_dual)
-    }
-
-    pub fn allows_trigger_status(&self, status_code: Option<u16>) -> bool {
-        self.allows_trigger(status_code, "")
-    }
-
-    /// Evaluates per-step custom status & keyword trigger overrides (`abort_keywords` -> `retry_keywords` -> `abort_status` -> `retry_status`).
-    pub fn allows_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
-        allows_trigger_filters(
-            &self.retry_status,
-            &self.abort_status,
-            &self.retry_keywords,
-            &self.abort_keywords,
-            status_code,
-            reason_text,
-        )
-    }
-
-    /// Returns `true` when this step explicitly opts into retrying `(status_code, reason_text)` via a custom
-    /// `retry_keywords` or `retry_status` override even if the route's base `FailoverRule` did not include it.
-    pub fn explicitly_matches_trigger(&self, status_code: Option<u16>, reason_text: &str) -> bool {
-        explicitly_matches_trigger_filters(
-            self.enabled,
-            self.is_empty_target(),
-            &self.retry_status,
-            &self.abort_status,
-            &self.retry_keywords,
-            &self.abort_keywords,
-            status_code,
-            reason_text,
-        )
-    }
-
-    pub fn resolve_mapped_model(&self, model_name: &str) -> Option<String> {
-        let raw = model_name.trim();
-        if raw.is_empty() || self.model_map.is_empty() {
-            return None;
-        }
-        for (k, v) in &self.model_map {
-            if k.trim().eq_ignore_ascii_case(raw) && !v.trim().is_empty() {
-                return Some(v.trim().to_string());
-            }
-        }
-        None
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RouteConfig {
     #[serde(default)]
@@ -475,25 +354,11 @@ pub struct RouteConfig {
     pub kind: RouteKind,
     #[serde(default)]
     pub rule: String,
-    #[serde(default)]
-    pub primary_origin: String,
-    #[serde(default)]
-    pub primary_pools: Vec<String>,
-    #[serde(default, skip_serializing_if = "String::is_empty")]
-    pub primary_lb_mode: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub primary_pool_weights: BTreeMap<String, u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub model_map: BTreeMap<String, String>,
     #[serde(default)]
     pub oss_origin: String,
     #[serde(default)]
-    pub fallback_origin: String,
-    #[serde(default)]
-    pub fallback_pools: Vec<String>,
-    #[serde(default)]
-    pub fallback_chain: Vec<FallbackChainStep>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstreams: Vec<RouteUpstreamEntry>,
     #[serde(default)]
     pub fallback_group: String,
@@ -535,10 +400,6 @@ pub struct RouteConfig {
     pub fallback_retries: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_sec: Option<u64>,
-    #[serde(default)]
-    pub primary_max_inflight: usize,
-    #[serde(default)]
-    pub circuit_breaker_enabled: bool,
     #[serde(default = "default_circuit_breaker_threshold")]
     pub circuit_breaker_threshold: u32,
     #[serde(default = "default_circuit_breaker_cooldown_sec")]
@@ -562,7 +423,7 @@ pub struct RouteModelResilienceRule {
     #[serde(default)]
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub primary_max_inflight: Option<usize>,
+    pub max_inflight: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub circuit_breaker_enabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,11 +434,10 @@ pub struct RouteModelResilienceRule {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EffectiveModelResilience {
-    /// Optional per-model inflight cap (`Some(0)` = explicitly unlimited / exempt from route cap;
-    /// `Some(n)` with `n > 0` = per-model cap; `None` = inherit route-wide cap only).
+    /// Optional per-model inflight cap (`Some(0)` = explicitly unlimited / exempt from entry cap;
+    /// `Some(n)` with `n > 0` = per-model cap; `None` = inherit entry cap only).
     pub model_max_inflight: Option<usize>,
-    pub route_max_inflight: usize,
-    pub circuit_breaker_enabled: bool,
+    pub circuit_breaker_enabled: Option<bool>,
     pub threshold: u32,
     pub cooldown_sec: u64,
 }
@@ -599,14 +459,22 @@ impl RouteConfig {
         }
     }
 
-    /// Resolves effective concurrency spillover and circuit-breaker parameters for `model`.
+    pub fn first_origin(&self) -> &str {
+        self.upstreams
+            .iter()
+            .filter(|u| u.enabled && !u.origin.trim().is_empty())
+            .min_by_key(|u| u.effective_priority())
+            .map(|u| u.origin.trim())
+            .unwrap_or("")
+    }
+
+    /// Resolves effective per-model concurrency and circuit-breaker overrides for `model`.
     /// First matching rule in `model_resilience` (exact or `*` wildcard, case-insensitive) wins;
-    /// omitted fields inherit the route-level defaults.
+    /// omitted fields inherit the upstream row and route defaults.
     pub fn resolve_model_resilience(&self, model: &str) -> EffectiveModelResilience {
         let mut out = EffectiveModelResilience {
             model_max_inflight: None,
-            route_max_inflight: self.primary_max_inflight.min(2000),
-            circuit_breaker_enabled: self.circuit_breaker_enabled,
+            circuit_breaker_enabled: None,
             threshold: self.effective_cb_threshold(),
             cooldown_sec: self.effective_cb_cooldown_sec(),
         };
@@ -619,11 +487,11 @@ impl RouteConfig {
             .iter()
             .find(|r| !r.model.trim().is_empty() && crate::rules::wildcard_match_ci(&r.model, clean))
         {
-            if let Some(cap) = rule.primary_max_inflight {
+            if let Some(cap) = rule.max_inflight {
                 out.model_max_inflight = Some(cap.min(2000));
             }
             if let Some(en) = rule.circuit_breaker_enabled {
-                out.circuit_breaker_enabled = en;
+                out.circuit_breaker_enabled = Some(en);
             }
             if let Some(th) = rule.circuit_breaker_threshold.filter(|&v| v >= 1) {
                 out.threshold = th.clamp(1, 50);
@@ -633,32 +501,6 @@ impl RouteConfig {
             }
         }
         out
-    }
-
-    /// Evaluates whether a primary upstream failure should count toward tripping this route's
-    /// circuit breaker. When `circuit_breaker_status` is empty (default), inherits the route's
-    /// bound `FailoverRule` (`retry_status` / `abort_status` / keywords) as a single source of truth.
-    pub fn should_trip_circuit(
-        &self,
-        failover: &crate::rules::FailoverRule,
-        status: u16,
-        body: &str,
-        model: &str,
-    ) -> bool {
-        if !self.resolve_model_resilience(model).circuit_breaker_enabled {
-            return false;
-        }
-        if !self.circuit_breaker_status.is_empty() {
-            if status == 0 {
-                return self.circuit_breaker_status.contains(&504) || self.circuit_breaker_status.contains(&502);
-            }
-            return self.circuit_breaker_status.contains(&status);
-        }
-        if status == 0 {
-            return failover.should_retry_on_error(504, body, model)
-                || failover.should_retry_on_error(502, body, model);
-        }
-        failover.should_retry_on_error(status, body, model)
     }
 
     pub fn matches_direct_fallback_model(&self, model_name: &str, site: &str) -> bool {
@@ -695,24 +537,15 @@ impl RouteConfig {
     }
 
     pub fn has_explicit_chain(&self) -> bool {
-        if !self.upstreams.is_empty() {
-            return self
-                .upstreams
-                .iter()
-                .filter(|u| u.enabled && !u.is_empty_target())
-                .count()
-                >= 2;
-        }
-        self.fallback_chain
+        self.upstreams
             .iter()
-            .any(|s| s.enabled && !s.is_empty_target())
+            .filter(|u| u.enabled && !u.is_empty_target())
+            .count()
+            >= 2
     }
 
     pub fn has_failover_target(&self) -> bool {
-        self.has_explicit_chain()
-            || (!self.is_self_pool && (self.enable_fallback || !self.fallback_origin.trim().is_empty()))
-            || !self.fallback_pools.is_empty()
-            || self.enable_reverse_fallback
+        self.has_explicit_chain() || self.enable_reverse_fallback
     }
 }
 
@@ -1948,15 +1781,13 @@ fn collect_route_and_disk_pool_origins(
     scrub_list: &mut Vec<String>,
 ) {
     for r in routes {
-        for orig in [&r.primary_origin, &r.fallback_origin, &r.oss_origin] {
-            let clean = trim_slash(orig);
-            if !clean.is_empty() {
-                allowed.insert(clean.clone());
-                scrub_list.push(clean);
-            }
+        let oss = trim_slash(&r.oss_origin);
+        if !oss.is_empty() {
+            allowed.insert(oss.clone());
+            scrub_list.push(oss);
         }
-        for step in &r.fallback_chain {
-            let clean = trim_slash(&step.origin);
+        for u in &r.upstreams {
+            let clean = trim_slash(&u.origin);
             if !clean.is_empty() {
                 allowed.insert(clean.clone());
                 scrub_list.push(clean);
@@ -4086,6 +3917,27 @@ pub fn build_default_routes(
     };
     let fb_orig = fallback_origin.trim();
 
+    let mut gem_upstreams = vec![RouteUpstreamEntry {
+        id: "u_1".into(),
+        priority: 1,
+        weight: 1,
+        origin: gem_orig.into(),
+        self_pool_semantics: false,
+        enabled: true,
+        ..Default::default()
+    }];
+    if !fb_orig.is_empty() {
+        gem_upstreams.push(RouteUpstreamEntry {
+            id: "u_2".into(),
+            priority: 2,
+            weight: 1,
+            origin: fb_orig.into(),
+            self_pool_semantics: true,
+            enabled: true,
+            ..Default::default()
+        });
+    }
+
     vec![
         RouteConfig {
             id: "openai_main".into(),
@@ -4093,16 +3945,17 @@ pub fn build_default_routes(
             prefix: "/openai".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-image".into(),
-            primary_origin: oai_orig.into(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: oai_orig.into(),
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -4123,8 +3976,6 @@ pub fn build_default_routes(
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: default_circuit_breaker_threshold(),
             circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
             circuit_breaker_status: Vec::new(),
@@ -4140,16 +3991,9 @@ pub fn build_default_routes(
             prefix: "/gemini".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: gem_orig.into(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: fb_orig.into(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: gem_upstreams,
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -4170,8 +4014,6 @@ pub fn build_default_routes(
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: default_circuit_breaker_threshold(),
             circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
             circuit_breaker_status: Vec::new(),

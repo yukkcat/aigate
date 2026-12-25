@@ -41,13 +41,6 @@ export function parseStatusListStr(raw) {
   return out;
 }
 
-export function normalizeLbMode(raw) {
-  const clean = String(raw || "").trim().toLowerCase().replace(/-/g, "_");
-  if (clean === "weighted" || clean === "weight") return "weighted";
-  if (clean === "round_robin" || clean === "rr" || clean === "roundrobin") return "round_robin";
-  return "slot";
-}
-
 export function clampPoolWeight(val) {
   const n = Math.floor(Number(val));
   if (!Number.isFinite(n) || n < 1) return 1;

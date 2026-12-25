@@ -19,10 +19,6 @@ fn default_pool_provider() -> String {
     "standard-json".to_string()
 }
 
-fn default_pool_priority() -> i32 {
-    100
-}
-
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PoolDisplaySegment {
@@ -179,8 +175,6 @@ pub struct PoolConfigEntry {
     pub auth_key: String,
     #[serde(default, alias = "api_user_id")]
     pub api_user_id: String,
-    #[serde(default = "default_pool_priority")]
-    pub priority: i32,
     #[serde(default, alias = "maxInflight")]
     pub max_inflight: usize,
     #[serde(default, alias = "allowed_models")]
@@ -406,8 +400,6 @@ pub struct PoolSnapshot {
     pub has_relay_key: bool,
     #[serde(default)]
     pub api_user_id: String,
-    #[serde(default = "default_pool_priority")]
-    pub priority: i32,
     #[serde(default)]
     pub max_inflight: usize,
     #[serde(default)]
@@ -446,7 +438,6 @@ impl PoolSnapshot {
             has_auth_key: !cfg.auth_key.is_empty(),
             has_relay_key: !cfg.relay_key.is_empty(),
             api_user_id: cfg.api_user_id.clone(),
-            priority: cfg.priority,
             max_inflight: cfg.max_inflight,
             allowed_models: cfg.allowed_models.clone(),
             model_map: cfg.model_map.clone(),
@@ -565,7 +556,6 @@ pub async fn poll_single_pool(http: &Client, entry: &PoolConfigEntry, prev: Opti
                 let mut cached = p.clone();
                 cached.name = entry.name.clone();
                 cached.site = entry.site.clone();
-                cached.priority = entry.priority;
                 cached.max_inflight = entry.max_inflight;
                 cached.has_auth_key = !entry.auth_key.is_empty();
                 cached.has_relay_key = !entry.relay_key.is_empty();
@@ -617,7 +607,6 @@ pub async fn poll_single_pool(http: &Client, entry: &PoolConfigEntry, prev: Opti
             base.origin_display = mask_origin_display(&entry.origin, &entry.origin_display);
             base.enabled = true;
             base.has_auth_key = !entry.auth_key.is_empty();
-            base.priority = entry.priority;
             base.max_inflight = entry.max_inflight;
             base.allowed_models = entry.allowed_models.clone();
             base.model_map = entry.model_map.clone();
@@ -777,7 +766,6 @@ fn make_relay_snapshot(
         has_auth_key: has_key,
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
-        priority: entry.priority,
         max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -1805,7 +1793,6 @@ async fn poll_custom_json_pool(http: &Client, entry: &PoolConfigEntry) -> Result
         has_auth_key: !entry.auth_key.is_empty(),
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
-        priority: entry.priority,
         max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -2090,7 +2077,6 @@ async fn poll_standard_json_pool(http: &Client, entry: &PoolConfigEntry) -> Resu
         has_auth_key: !entry.auth_key.is_empty(),
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
-        priority: entry.priority,
         max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),
@@ -2225,7 +2211,6 @@ async fn poll_gpt2api_pool(http: &Client, entry: &PoolConfigEntry, prev: Option<
         has_auth_key: !entry.auth_key.is_empty(),
         has_relay_key: !entry.relay_key.is_empty(),
         api_user_id: entry.api_user_id.clone(),
-        priority: entry.priority,
         max_inflight: entry.max_inflight,
         allowed_models: entry.allowed_models.clone(),
         model_map: entry.model_map.clone(),

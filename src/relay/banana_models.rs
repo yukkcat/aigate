@@ -597,16 +597,13 @@ pub(crate) fn should_auto_switch_to_self_pool(
     _sub_path: &str,
     site: &str,
     _headers: &HeaderMap,
-    state: &GatewayState,
+    _state: &GatewayState,
     _payload: Option<&Value>,
     _form_fields: Option<&HashMap<String, String>>,
     _ctrl_snap: &crate::config::RuntimeControls,
     is_internal_fallback: bool,
 ) -> bool {
-    let has_fb_cap = route_cfg.has_explicit_chain()
-        || !route_cfg.fallback_pools.is_empty()
-        || !route_cfg.fallback_origin.trim().is_empty()
-        || state.cfg.pick_fallback_key(None).is_some();
+    let has_fb_cap = route_cfg.has_explicit_chain();
     if is_internal_fallback || route_cfg.is_self_pool || route_cfg.keep_external_url || !has_fb_cap {
         return false;
     }

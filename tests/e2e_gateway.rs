@@ -9,8 +9,8 @@ use base64::Engine;
 use bytes::Bytes;
 use aigate::{bind_reuseport_listener, build_full_gateway_router};
 use aigate::config::{
-    default_fallback_group_defs, AppConfig, FeishuConfig, R2Config, RouteConfig, RouteKind, RunMode, RuntimeControls,
-    UpstreamScrubber,
+    default_fallback_group_defs, AppConfig, FeishuConfig, R2Config, RouteConfig, RouteKind, RouteUpstreamEntry, RunMode,
+    RuntimeControls, UpstreamScrubber,
 };
 use aigate::media::build_multipart_body;
 use aigate::ops::OpsState;
@@ -417,16 +417,34 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         prefix: prefix.into(),
         kind: RouteKind::GeminiDual,
         rule: "gemini-dual".into(),
-        primary_origin: orig.into(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: if is_self && !rev_fb { String::new() } else if rev_fb { pri_origin.clone() } else { fb_origin.clone() },
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: {
+            let mut v = vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: orig.into(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: is_self,
+                enabled: true,
+                ..Default::default()
+            }];
+            let fb_o: String = if is_self && !rev_fb { String::new() } else if rev_fb { pri_origin.clone() } else { fb_origin.clone() };
+            if !fb_o.trim().is_empty() {
+                v.push(RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    weight: 1,
+                    origin: fb_o,
+                    self_pool_semantics: !(rev_fb),
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
+            v
+        },
         fallback_group: grp.into(),
         oai_fallback_group: if dual { "画图分组".into() } else { String::new() },
         direct_fallback_models: df_models,
@@ -447,8 +465,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         enable_reverse_fallback: rev_fb,
         fallback_retries: None,
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -482,16 +498,19 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             prefix: "/oai-codex".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-codex".into(),
-            primary_origin: codex_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: codex_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "gpt-image codex".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -512,8 +531,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -529,16 +546,19 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             prefix: "/seedream".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-json-url".into(),
-            primary_origin: sd_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: sd_oss_base.clone(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: sd_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "画图分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -559,8 +579,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -576,16 +594,19 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             prefix: "/grok".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-json-url".into(),
-            primary_origin: gk_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: gk_oss_base.clone(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: gk_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "画图分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -606,8 +627,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -1948,8 +1967,14 @@ label = "OpenAI JSON URL Media Route"
 prefix = "/oai-json-url"
 kind = "openai"
 rule = "openai-json-url"
-primary_origin = "http://{json_url_vendor_addr}"
 folder = "ju"
+
+[[routes.upstreams]]
+id = "u_1"
+priority = 1
+weight = 1
+origin = "http://{json_url_vendor_addr}"
+enabled = true
 
 [[routes]]
 id = "oai_ext"
@@ -1957,10 +1982,29 @@ label = "OpenAI Full Multipart & Multi-Pool Route"
 prefix = "/oai-ext"
 kind = "openai"
 rule = "openai-ext"
-primary_origin = "http://{oai_pri_addr}"
 enable_fallback = true
-fallback_pools = ["pool_saturated", "pool_healthy"]
 folder = "ox"
+
+[[routes.upstreams]]
+id = "u_1"
+priority = 1
+weight = 1
+origin = "http://{oai_pri_addr}"
+enabled = true
+
+[[routes.upstreams]]
+id = "u_2"
+priority = 2
+weight = 1
+pool_id = "pool_saturated"
+enabled = true
+
+[[routes.upstreams]]
+id = "u_3"
+priority = 2
+weight = 1
+pool_id = "pool_healthy"
+enabled = true
 "#
         ),
     )
@@ -2514,10 +2558,12 @@ folder = "ox"
         "prefix": "/web-added-oai",
         "kind": "openai",
         "rule": "openai-ext",
-        "primary_origin": format!("http://{}", oai_pri_addr),
+        "upstreams": [
+            { "id": "u_1", "priority": 1, "weight": 1, "origin": format!("http://{}", oai_pri_addr), "enabled": true },
+            { "id": "u_2", "priority": 2, "weight": 1, "pool_id": "pool_healthy", "enabled": true }
+        ],
         "folder": "wb",
-        "enable_fallback": true,
-        "fallback_pools": ["pool_healthy"]
+        "enable_fallback": true
     }));
     let save_rt_res: Value = http
         .post(format!("{}/ops/settings", gw_base))
@@ -2842,7 +2888,7 @@ async fn test_custom_rule_crud_declarative_json_mapping_and_native_async_local_s
                 "prefix": "/bespoke",
                 "kind": "openai",
                 "rule": "bespoke-vendor",
-                "primary_origin": vendor_origin,
+                "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": vendor_origin, "enabled": true }],
                 "oss_origin": vendor_origin,
                 "folder": "bsp"
             }]
@@ -3081,7 +3127,7 @@ async fn test_video_24h_streaming_solidification_range_serving_and_trusted_cdn_b
                 "prefix": "/vid-gw",
                 "kind": "openai",
                 "rule": "openai-ext",
-                "primary_origin": vendor_origin,
+                "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": vendor_origin, "enabled": true }],
                 "oss_origin": vendor_origin,
                 "folder": "vid"
             }]
@@ -3295,16 +3341,19 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             prefix: "/oai-nofb".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-ext".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: pri_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3325,8 +3374,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -3342,16 +3389,34 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             prefix: "/oai-withfb".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-ext".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: fb_origin.clone(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: {
+                let mut v = vec![RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    max_inflight: 0,
+                    circuit_breaker_enabled: false,
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                }];
+                let fb_o: String = fb_origin.clone();
+                if !fb_o.trim().is_empty() {
+                    v.push(RouteUpstreamEntry {
+                        id: "u_2".into(),
+                        priority: 2,
+                        weight: 1,
+                        origin: fb_o,
+                        self_pool_semantics: !(false),
+                        enabled: true,
+                        ..Default::default()
+                    });
+                }
+                v
+            },
             fallback_group: "oai-fb-grp".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3372,8 +3437,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -3389,16 +3452,19 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             prefix: "/gem-nofb".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: pri_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3419,8 +3485,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -3777,16 +3841,19 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             prefix: "/oai-ad".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-strict".into(),
-            primary_origin: up_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: up_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "gpt-image ad".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3807,8 +3874,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -3824,16 +3889,19 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             prefix: "/oai-pass".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-ext".into(),
-            primary_origin: up_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: up_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "openai pass".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -3854,8 +3922,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -4241,15 +4307,33 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             prefix: "/banana-dual".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: primary_origin.clone(),
-            fallback_origin: self_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: {
+                let mut v = vec![RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: primary_origin.clone(),
+                    max_inflight: 0,
+                    circuit_breaker_enabled: false,
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                }];
+                let fb_o: String = self_origin.clone();
+                if !fb_o.trim().is_empty() {
+                    v.push(RouteUpstreamEntry {
+                        id: "u_2".into(),
+                        priority: 2,
+                        weight: 1,
+                        origin: fb_o,
+                        self_pool_semantics: !(false),
+                        enabled: true,
+                        ..Default::default()
+                    });
+                }
+                v
+            },
             oss_origin: String::new(),
             fallback_group: "香蕉分组".into(),
             oai_fallback_group: String::new(),
@@ -4271,8 +4355,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -4288,15 +4370,33 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             prefix: "/oai-dual".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-ext".into(),
-            primary_origin: primary_origin.clone(),
-            fallback_origin: self_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: {
+                let mut v = vec![RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: primary_origin.clone(),
+                    max_inflight: 0,
+                    circuit_breaker_enabled: false,
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                }];
+                let fb_o: String = self_origin.clone();
+                if !fb_o.trim().is_empty() {
+                    v.push(RouteUpstreamEntry {
+                        id: "u_2".into(),
+                        priority: 2,
+                        weight: 1,
+                        origin: fb_o,
+                        self_pool_semantics: !(false),
+                        enabled: true,
+                        ..Default::default()
+                    });
+                }
+                v
+            },
             oss_origin: String::new(),
             fallback_group: "oai_group".into(),
             oai_fallback_group: String::new(),
@@ -4318,8 +4418,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -4668,15 +4766,33 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         prefix: "/oai".into(),
         kind: RouteKind::OpenAi,
         rule: "openai-ext".into(),
-        primary_origin: primary_origin.clone(),
-        fallback_origin: backup_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: {
+            let mut v = vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: primary_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }];
+            let fb_o: String = backup_origin.clone();
+            if !fb_o.trim().is_empty() {
+                v.push(RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    weight: 1,
+                    origin: fb_o,
+                    self_pool_semantics: !(false),
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
+            v
+        },
         oss_origin: String::new(),
         fallback_group: "universal_img".into(),
         oai_fallback_group: String::new(),
@@ -4698,8 +4814,6 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -4831,7 +4945,7 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
     let tog_j: Value = r_tog_off.json().await.unwrap();
     assert_eq!(tog_j["routes"][0]["enable_fallback"], json!(false));
     assert_eq!(tog_j["routes"][0]["size_intercept_enabled"], json!(true));
-    assert_eq!(tog_j["routes"][0]["fallback_origin"], json!(backup_origin));
+    assert_eq!(tog_j["routes"][0]["upstreams"][1]["origin"], json!(backup_origin));
 
     let r_pri2 = http
         .post(format!("{}/oai/v1/images/generations", gw_base))
@@ -5244,15 +5358,33 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         prefix: "/vid".into(),
         kind: RouteKind::OpenAi,
         rule: "my-vendor-video".into(),
-        primary_origin: primary_origin.clone(),
-        fallback_origin: backup_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: {
+            let mut v = vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: primary_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }];
+            let fb_o: String = backup_origin.clone();
+            if !fb_o.trim().is_empty() {
+                v.push(RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    weight: 1,
+                    origin: fb_o,
+                    self_pool_semantics: !(false),
+                    enabled: true,
+                    ..Default::default()
+                });
+            }
+            v
+        },
         oss_origin: String::new(),
         fallback_group: "video_group".into(),
         oai_fallback_group: String::new(),
@@ -5274,8 +5406,6 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -5556,16 +5686,19 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         prefix: "/gemini".into(),
         kind: RouteKind::GeminiDual,
         rule: "gemini-dual".into(),
-        primary_origin: up_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: vec![RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            weight: 1,
+            origin: up_origin.clone(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            self_pool_semantics: false,
+            enabled: true,
+            ..Default::default()
+        }],
         fallback_group: "香蕉分组".into(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -5586,8 +5719,6 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -5912,16 +6043,19 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             prefix: "/oai".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-strict".into(),
-            primary_origin: up_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: up_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "oai_f".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -5942,8 +6076,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -5959,16 +6091,19 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             prefix: "/gem".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: up_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: up_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: "gem_f".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -5989,8 +6124,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -6361,15 +6494,33 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             prefix: "/banana-dual".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: pri_origin.clone(),
-            fallback_origin: bk1_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: {
+                let mut v = vec![RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    max_inflight: 0,
+                    circuit_breaker_enabled: false,
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                }];
+                let fb_o: String = bk1_origin.clone();
+                if !fb_o.trim().is_empty() {
+                    v.push(RouteUpstreamEntry {
+                        id: "u_2".into(),
+                        priority: 2,
+                        weight: 1,
+                        origin: fb_o,
+                        self_pool_semantics: !(false),
+                        enabled: true,
+                        ..Default::default()
+                    });
+                }
+                v
+            },
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             oss_origin: String::new(),
@@ -6391,8 +6542,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -6408,15 +6557,18 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             prefix: "/banana-as-dual".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: bk1_origin.clone(),
-            fallback_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
-        model_map: std::collections::BTreeMap::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            model_map: std::collections::BTreeMap::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: bk1_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: true,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             oss_origin: String::new(),
@@ -6438,8 +6590,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -6562,11 +6712,26 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
     let bk2_pool_id = add_res["pools"][0]["id"].as_str().unwrap().to_string();
     assert_eq!(add_res["pools"][0]["connected"], true);
     assert_eq!(add_res["pools"][0]["provider"], "relay-only");
-    assert_eq!(add_res["pools"][0]["priority"], 20);
 
-    // Bind Backup Channel 2 to both primary and self-pool Banana routes
-    routes[0].fallback_pools = vec![bk2_pool_id.clone()];
-    routes[1].fallback_pools = vec![bk2_pool_id.clone()];
+    // Bind Backup Channel 2 as Priority 3 to both primary and self-pool Banana routes
+    routes[0].upstreams.push(RouteUpstreamEntry {
+        id: "u_3".into(),
+        priority: 3,
+        weight: 1,
+        pool_id: bk2_pool_id.clone(),
+        self_pool_semantics: true,
+        enabled: true,
+        ..Default::default()
+    });
+    routes[1].upstreams.push(RouteUpstreamEntry {
+        id: "u_3".into(),
+        priority: 3,
+        weight: 1,
+        pool_id: bk2_pool_id.clone(),
+        self_pool_semantics: true,
+        enabled: true,
+        ..Default::default()
+    });
     let save_routes_res: Value = http
         .post(format!("{}/ops/settings", gw_base))
         .header("X-Ops-Token", "test_ops_cascade")
@@ -6694,7 +6859,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
 
 #[tokio::test]
 async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_filter() {
-    use aigate::config::FallbackChainStep;
     use axum::extract::Path as AxumPath;
     use axum::http::HeaderMap;
 
@@ -6827,16 +6991,19 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             prefix: "/oai-chain".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-ext".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: pri_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -6857,8 +7024,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             enable_reverse_fallback: false,
             fallback_retries: Some(4),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -6874,16 +7039,19 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             prefix: "/gem-chain".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: Vec::new(),
-            upstreams: Vec::new(),
+            upstreams: vec![RouteUpstreamEntry {
+                id: "u_1".into(),
+                priority: 1,
+                weight: 1,
+                origin: pri_origin.clone(),
+                max_inflight: 0,
+                circuit_breaker_enabled: false,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            }],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -6904,8 +7072,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             enable_reverse_fallback: false,
             fallback_retries: Some(3),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
@@ -7058,33 +7224,49 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
         .unwrap()
         .to_string();
 
-    // 2. Configure ordered 3-step chain on OAI route + model-mapped step on Gemini route
+    // 2. Configure ordered 3-step upstreams on OAI route + model-mapped upstream on Gemini route
     let mut routes_save = routes.clone();
-    routes_save[0].fallback_chain = vec![
-        FallbackChainStep {
+    routes_save[0].upstreams.extend([
+        RouteUpstreamEntry {
+            id: "u_2".into(),
+            priority: 2,
+            weight: 1,
             origin: s1_origin.clone(),
             api_key: "sk-step1-inline".into(),
             label: "RateLimit Only".into(),
             retry_status: vec![429],
+            enabled: true,
             ..Default::default()
         },
-        FallbackChainStep {
-            pools: vec![p2_id.clone()],
+        RouteUpstreamEntry {
+            id: "u_3".into(),
+            priority: 3,
+            weight: 1,
+            pool_id: p2_id.clone(),
             models: vec!["custom-img-*".into()],
+            enabled: true,
             ..Default::default()
         },
-        FallbackChainStep {
-            pools: vec![p3_id.clone()],
+        RouteUpstreamEntry {
+            id: "u_4".into(),
+            priority: 4,
+            weight: 1,
+            pool_id: p3_id.clone(),
             models: vec!["*".into()],
+            enabled: true,
             ..Default::default()
         },
-    ];
-    routes_save[1].fallback_chain = vec![FallbackChainStep {
-        pools: vec![p2_id.clone()],
+    ]);
+    routes_save[1].upstreams.push(RouteUpstreamEntry {
+        id: "u_2".into(),
+        priority: 2,
+        weight: 1,
+        pool_id: p2_id.clone(),
         models: vec!["image-alias-3".into()],
         model_map: HashMap::from([("image-alias-3".into(), "vendor-banana-ultra".into())]),
+        enabled: true,
         ..Default::default()
-    }];
+    });
     let sv: Value = http
         .post(format!("{}/ops/settings", gw_base))
         .header("X-Ops-Token", "test_ops_v017")
@@ -7109,8 +7291,8 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
         .unwrap();
     let got_routes = got_set["routes"].as_array().unwrap().clone();
     let oai_r = got_routes.iter().find(|r| r["id"] == "oai_chain").unwrap();
-    assert_eq!(oai_r["fallback_chain"][0]["api_key"], "");
-    assert_eq!(oai_r["fallback_chain"][0]["has_api_key"], true);
+    assert_eq!(oai_r["upstreams"][1]["api_key"], "");
+    assert_eq!(oai_r["upstreams"][1]["has_api_key"], true);
     let sv2: Value = http
         .post(format!("{}/ops/settings", gw_base))
         .header("X-Ops-Token", "test_ops_v017")
@@ -7721,12 +7903,11 @@ async fn e2e_v020_newapi_sub2api_balance_and_upstream_channel_telemetry() {
                 "prefix": "/chat-v020",
                 "kind": "openai",
                 "rule": "openai-codex",
-                "primary_origin": pri_origin,
                 "enable_fallback": true,
-                "fallback_chain": [{
-                    "enabled": true,
-                    "pools": [na_id]
-                }]
+                "upstreams": [
+                    { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "enabled": true },
+                    { "id": "u_2", "priority": 2, "weight": 1, "pool_id": na_id, "enabled": true }
+                ]
             }]
         }))
         .send()
@@ -8010,7 +8191,7 @@ async fn e2e_v0273_thought_image_filter_and_requested_n_cap() {
                 "prefix": "/banana-dual",
                 "kind": "gemini_dual",
                 "rule": "gemini-dual",
-                "primary_origin": gem_origin,
+                "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": gem_origin, "enabled": true }],
                 "folder": "img",
                 "enable_fallback": false,
                 "size_intercept_enabled": true,
@@ -8026,7 +8207,7 @@ async fn e2e_v0273_thought_image_filter_and_requested_n_cap() {
                 "prefix": "/oai-self",
                 "kind": "openai",
                 "rule": "openai-ext",
-                "primary_origin": oai_origin,
+                "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }],
                 "folder": "img",
                 "enable_fallback": false,
                 "keep_ext_fields": true,
@@ -8340,7 +8521,7 @@ async fn e2e_v0274_gemini_text_upstream_url_scrub_and_rehost() {
             "prefix": "/banana-dual",
             "kind": "gemini_dual",
             "rule": "gemini-dual",
-            "primary_origin": gem_origin,
+            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": gem_origin, "enabled": true }],
             "folder": "img",
             "enable_fallback": false,
             "dual_protocol": true,
@@ -8709,8 +8890,10 @@ async fn e2e_banana_layer_separation_strict_schema_and_async_billing() {
             "prefix": "/banana-dual",
             "kind": "gemini_dual",
             "rule": "gemini-dual",
-            "primary_origin": pri_origin,
-            "fallback_origin": fb_origin,
+            "upstreams": [
+                { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "self_pool_semantics": false, "enabled": true },
+                { "id": "u_2", "priority": 2, "weight": 1, "origin": fb_origin, "self_pool_semantics": true, "enabled": true }
+            ],
             "folder": "img",
             "enable_fallback": true,
             "size_intercept_enabled": true,
@@ -9036,7 +9219,7 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
             "label": "OpenAI Standard",
             "prefix": "/oai-std",
             "rule": "openai-standard",
-            "primary_origin": oai_origin,
+            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }],
             "folder": "oai",
             "enable_fallback": false
         }))
@@ -9046,7 +9229,7 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
             "label": "Gemini Standard",
             "prefix": "/gem-std",
             "rule": "gemini-standard",
-            "primary_origin": gem_origin,
+            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": gem_origin, "enabled": true }],
             "folder": "gem",
             "enable_fallback": false
         }))
@@ -9060,14 +9243,14 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
             "id": "legacy_strict",
             "prefix": "/leg-strict",
             "rule": "openai-strict",
-            "primary_origin": oai_origin
+            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }]
         }))
         .unwrap(),
         serde_json::from_value::<RouteConfig>(json!({
             "id": "legacy_jurl",
             "prefix": "/leg-jurl",
             "rule": "openai-json-url",
-            "primary_origin": oai_origin
+            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }]
         }))
         .unwrap(),
     ];
@@ -9411,15 +9594,20 @@ async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
             "label": "Gemini Video Route",
             "prefix": "/gem-vid",
             "rule": "gemini-video",
-            "primary_origin": pri_origin,
             "folder": "vid",
             "enable_fallback": true,
-            "fallback_chain": [{
-                "origin": gem_bak_origin,
-                "api_key": "gem-pool2-secret",
-                "model_map": { "veo-alias": "gemini-omni-1.2-flash" },
-                "enabled": true
-            }]
+            "upstreams": [
+                { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "enabled": true },
+                {
+                    "id": "u_2",
+                    "priority": 2,
+                    "weight": 1,
+                    "origin": gem_bak_origin,
+                    "api_key": "gem-pool2-secret",
+                    "model_map": { "veo-alias": "gemini-omni-1.2-flash" },
+                    "enabled": true
+                }
+            ]
         }))
         .unwrap(),
         serde_json::from_value::<RouteConfig>(json!({
@@ -9427,14 +9615,19 @@ async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
             "label": "OpenAI Video Route",
             "prefix": "/oai-vid",
             "rule": "video-standard",
-            "primary_origin": pri_origin,
             "folder": "vid",
             "enable_fallback": true,
-            "fallback_chain": [{
-                "origin": oai_bak_origin,
-                "api_key": "oai-pool2-secret",
-                "enabled": true
-            }]
+            "upstreams": [
+                { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "enabled": true },
+                {
+                    "id": "u_2",
+                    "priority": 2,
+                    "weight": 1,
+                    "origin": oai_bak_origin,
+                    "api_key": "oai-pool2-secret",
+                    "enabled": true
+                }
+            ]
         }))
         .unwrap(),
     ];
@@ -9819,16 +10012,21 @@ async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
             "label": "Gemini Keyword Failover",
             "prefix": "/gem-kw",
             "rule": "gemini-dual",
-            "primary_origin": pri_origin,
             "folder": "gkw",
             "enable_fallback": true,
-            "fallback_chain": [{
-                "origin": bak_origin,
-                "api_key": "bak-secret",
-                "retry_keywords": ["queue temporarily full"],
-                "abort_keywords": ["service is busy"],
-                "enabled": true
-            }]
+            "upstreams": [
+                { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "self_pool_semantics": false, "enabled": true },
+                {
+                    "id": "u_2",
+                    "priority": 2,
+                    "weight": 1,
+                    "origin": bak_origin,
+                    "api_key": "bak-secret",
+                    "retry_keywords": ["queue temporarily full"],
+                    "abort_keywords": ["service is busy"],
+                    "enabled": true
+                }
+            ]
         }))
         .unwrap(),
         serde_json::from_value::<RouteConfig>(json!({
@@ -9836,16 +10034,21 @@ async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
             "label": "OpenAI Keyword Failover",
             "prefix": "/oai-kw",
             "rule": "openai-image",
-            "primary_origin": pri_origin,
             "folder": "okw",
             "enable_fallback": true,
-            "fallback_chain": [{
-                "origin": bak_origin,
-                "api_key": "bak-secret",
-                "retry_keywords": ["queue temporarily full"],
-                "abort_keywords": ["service is busy"],
-                "enabled": true
-            }]
+            "upstreams": [
+                { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "enabled": true },
+                {
+                    "id": "u_2",
+                    "priority": 2,
+                    "weight": 1,
+                    "origin": bak_origin,
+                    "api_key": "bak-secret",
+                    "retry_keywords": ["queue temporarily full"],
+                    "abort_keywords": ["service is busy"],
+                    "enabled": true
+                }
+            ]
         }))
         .unwrap(),
     ];
@@ -10146,7 +10349,7 @@ async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
         "label": "Bootstrap",
         "prefix": "/boot",
         "rule": "openai-image",
-        "primary_origin": mj_origin,
+        "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": mj_origin, "enabled": true }],
         "folder": "boot"
     }))
     .unwrap()];
@@ -10295,7 +10498,7 @@ async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
                 "prefix": "/mj",
                 "kind": "openai",
                 "rule": "custom-async-art",
-                "primary_origin": mj_origin,
+                "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": mj_origin, "enabled": true }],
                 "oss_origin": ext_cdn_origin,
                 "folder": "mj"
             }]
@@ -10900,7 +11103,6 @@ async fn e2e_sub2api_site_crud_polling_and_public_status() {
 
 #[tokio::test]
 async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2() {
-    use aigate::config::FallbackChainStep;
     use axum::extract::Path as AxumPath;
 
     let tmp_dir = std::env::temp_dir().join(format!("aigate_tier1_400_{}", uuid::Uuid::new_v4()));
@@ -10993,16 +11195,19 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         prefix: "/banana-cascade".into(),
         kind: RouteKind::GeminiDual,
         rule: "gemini-dual".into(),
-        primary_origin: pri_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: std::collections::BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: vec![RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            weight: 1,
+            origin: pri_origin.clone(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            self_pool_semantics: false,
+            enabled: true,
+            ..Default::default()
+        }],
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -11023,8 +11228,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         enable_reverse_fallback: false,
         fallback_retries: Some(2),
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -11145,19 +11348,27 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
     let p1_id = p1_res["pools"][0]["id"].as_str().unwrap().to_string();
 
     let mut routes_save = routes.clone();
-    routes_save[0].fallback_chain = vec![
-        FallbackChainStep {
-            pools: vec![p1_id],
+    routes_save[0].upstreams.extend([
+        RouteUpstreamEntry {
+            id: "u_2".into(),
+            priority: 2,
+            weight: 1,
+            pool_id: p1_id,
             label: "Tier1 Commercial".into(),
+            enabled: true,
             ..Default::default()
         },
-        FallbackChainStep {
+        RouteUpstreamEntry {
+            id: "u_3".into(),
+            priority: 3,
+            weight: 1,
             origin: t2_origin.clone(),
             api_key: "sk-tier2-self".into(),
             label: "Tier2 Self Pool".into(),
+            enabled: true,
             ..Default::default()
         },
-    ];
+    ]);
     let save_res: Value = http
         .post(format!("{}/ops/settings", gw_base))
         .header("X-Ops-Token", "test_ops_cascade")
@@ -11205,8 +11416,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
 
 #[tokio::test]
 async fn e2e_banana_strict_config_routing_and_model_version_restore() {
-    use aigate::config::FallbackChainStep;
-
     let tmp_dir = std::env::temp_dir().join(format!("aigate_multilayer_lock_{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&tmp_dir).unwrap();
 
@@ -11273,23 +11482,31 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             prefix: "/banana-as-dual".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: vec![FallbackChainStep {
-                origin: s1_origin.clone(),
-                api_key: "sk-s1-relay".into(),
-                label: "Commercial Relay S1".into(),
-                self_pool_semantics: false,
-                model_map: HashMap::from([("gemini-nano-banana-3".into(), "nano-banana-3".into())]),
-                ..Default::default()
-            }],
-            upstreams: Vec::new(),
+            upstreams: vec![
+                RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    self_pool_semantics: true,
+                    enabled: true,
+                    ..Default::default()
+                },
+                RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    weight: 1,
+                    origin: s1_origin.clone(),
+                    api_key: "sk-s1-relay".into(),
+                    label: "Commercial Relay S1".into(),
+                    self_pool_semantics: false,
+                    model_map: HashMap::from([("gemini-nano-banana-3".into(), "nano-banana-3".into())]),
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -11310,12 +11527,10 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
-        model_resilience: Vec::new(),
+            model_resilience: Vec::new(),
             metric_route_id: "banana_as_dual_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11327,22 +11542,30 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             prefix: "/banana-dual".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: s1_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: vec![FallbackChainStep {
-                origin: pri_origin.clone(),
-                api_key: "sk-self-backup".into(),
-                label: "Local Self Pool".into(),
-                self_pool_semantics: true,
-                ..Default::default()
-            }],
-            upstreams: Vec::new(),
+            upstreams: vec![
+                RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: s1_origin.clone(),
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                },
+                RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    api_key: "sk-self-backup".into(),
+                    label: "Local Self Pool".into(),
+                    self_pool_semantics: true,
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
             fallback_group: String::new(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -11363,12 +11586,10 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: false,
             circuit_breaker_threshold: 5,
             circuit_breaker_cooldown_sec: 1800,
             circuit_breaker_status: Vec::new(),
-        model_resilience: Vec::new(),
+            model_resilience: Vec::new(),
             metric_route_id: "banana_dual_comm_test".into(),
             family: "banana".into(),
             in_draw_group: true,
@@ -11658,16 +11879,19 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         prefix: "/seed".into(),
         kind: RouteKind::OpenAi,
         rule: "openai-standard".into(),
-        primary_origin: up_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: vec![RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            weight: 1,
+            origin: up_origin.clone(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            self_pool_semantics: false,
+            enabled: true,
+            ..Default::default()
+        }],
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -11688,8 +11912,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -11906,13 +12128,10 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
                 "prefix": "/bad-step",
                 "kind": "openai",
                 "rule": "openai-standard",
-                "primary_pools": [pool_id],
-                "primary_origin": "",
-                "fallback_chain": [{
-                    "origin": up_origin,
-                    "api_key": "sk-bad key\n中文",
-                    "enabled": true
-                }]
+                "upstreams": [
+                    { "id": "u_1", "priority": 1, "weight": 1, "pool_id": pool_id, "enabled": true },
+                    { "id": "u_2", "priority": 2, "weight": 1, "origin": up_origin, "api_key": "sk-bad key\n中文", "enabled": true }
+                ]
             }]
         }))
         .send()
@@ -11932,8 +12151,7 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
                     "prefix": "/oai-ch",
                     "kind": "openai",
                     "rule": "openai-standard",
-                    "primary_pools": [pool_id],
-                    "primary_origin": "",
+                    "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "pool_id": pool_id, "enabled": true }],
                     "timeout_sec": 1200,
                     "model_map": { "alias-override": "gpt-route-win" }
                 },
@@ -11944,8 +12162,7 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
                     "kind": "gemini_dual",
                     "rule": "gemini-dual",
                     "dual_protocol": true,
-                    "primary_pools": [pool_id],
-                    "primary_origin": ""
+                    "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "pool_id": pool_id, "enabled": true }]
                 }
             ]
         }))
@@ -12150,7 +12367,10 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
     let gw_base = format!("http://{}", gw_addr);
     let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_cb_{}", uuid::Uuid::new_v4().simple()));
 
-    let fb_step = aigate::config::FallbackChainStep {
+    let fb_entry = RouteUpstreamEntry {
+        id: "u_2".into(),
+        priority: 2,
+        weight: 1,
         origin: fb_origin.clone(),
         api_key: "sk-fb-test".into(),
         has_api_key: true,
@@ -12167,16 +12387,22 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             prefix: "/cb-gem".into(),
             kind: RouteKind::GeminiDual,
             rule: "gemini-dual".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: vec![fb_step.clone()],
-            upstreams: Vec::new(),
+            upstreams: vec![
+                RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    max_inflight: 0,
+                    circuit_breaker_enabled: true,
+                    self_pool_semantics: true,
+                    enabled: true,
+                    ..Default::default()
+                },
+                fb_entry.clone(),
+            ],
             fallback_group: "香蕉分组".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -12197,12 +12423,10 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 0,
-            circuit_breaker_enabled: true,
             circuit_breaker_threshold: 2,
             circuit_breaker_cooldown_sec: 300,
             circuit_breaker_status: Vec::new(),
-        model_resilience: Vec::new(),
+            model_resilience: Vec::new(),
             metric_route_id: "banana_as".into(),
             family: "banana".into(),
             in_draw_group: false,
@@ -12214,16 +12438,22 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             prefix: "/cb-oai".into(),
             kind: RouteKind::OpenAi,
             rule: "openai-standard".into(),
-            primary_origin: pri_origin.clone(),
-            primary_pools: Vec::new(),
-            primary_lb_mode: String::new(),
-            primary_pool_weights: BTreeMap::new(),
             model_map: BTreeMap::new(),
             oss_origin: String::new(),
-            fallback_origin: String::new(),
-            fallback_pools: Vec::new(),
-            fallback_chain: vec![fb_step],
-            upstreams: Vec::new(),
+            upstreams: vec![
+                RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    weight: 1,
+                    origin: pri_origin.clone(),
+                    max_inflight: 1,
+                    circuit_breaker_enabled: true,
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                },
+                fb_entry,
+            ],
             fallback_group: "oai".into(),
             oai_fallback_group: String::new(),
             direct_fallback_models: Vec::new(),
@@ -12244,8 +12474,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
-            primary_max_inflight: 1,
-            circuit_breaker_enabled: true,
             circuit_breaker_threshold: 2,
             circuit_breaker_cooldown_sec: 300,
             circuit_breaker_status: Vec::new(),
@@ -12593,15 +12821,18 @@ delivery_mode = "r2_url"
         prefix: "/gem-url".into(),
         kind: RouteKind::GeminiDual,
         rule: "gemini-dual-url".into(),
-        primary_origin: up_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: vec![RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            weight: 1,
+            origin: up_origin.clone(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            self_pool_semantics: true,
+            enabled: true,
+            ..Default::default()
+        }],
         model_map: std::collections::BTreeMap::new(),
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
@@ -12623,8 +12854,6 @@ delivery_mode = "r2_url"
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 1800,
         circuit_breaker_status: Vec::new(),
@@ -12815,16 +13044,19 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         prefix: "/banana-as-api".into(),
         kind: RouteKind::GeminiDual,
         rule: "gemini-dual".into(),
-        primary_origin: up_origin.clone(),
-        primary_pools: Vec::new(),
-        primary_lb_mode: String::new(),
-        primary_pool_weights: BTreeMap::new(),
         model_map: BTreeMap::new(),
         oss_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_pools: Vec::new(),
-        fallback_chain: Vec::new(),
-        upstreams: Vec::new(),
+        upstreams: vec![RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            weight: 1,
+            origin: up_origin.clone(),
+            max_inflight: 0,
+            circuit_breaker_enabled: false,
+            self_pool_semantics: true,
+            enabled: true,
+            ..Default::default()
+        }],
         fallback_group: String::new(),
         oai_fallback_group: String::new(),
         direct_fallback_models: Vec::new(),
@@ -12845,8 +13077,6 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
-        primary_max_inflight: 0,
-        circuit_breaker_enabled: false,
         circuit_breaker_threshold: 5,
         circuit_breaker_cooldown_sec: 300,
         circuit_breaker_status: Vec::new(),
@@ -13154,7 +13384,7 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
         .send().await.unwrap().json().await.unwrap();
     let pid_b = add_b["pools"].as_array().unwrap().iter().find(|p| p["name"] == "Pool B").unwrap()["id"].as_str().unwrap().to_string();
 
-    // 1. Save a route with weighted LB: Pool A = 3, Pool B = 1 (and step with round_robin)
+    // 1. Save a route with same-priority 3:1 weighted upstreams (Pool A = 3, Pool B = 1)
     let save_w: Value = http
         .post(format!("{}/ops/settings", gw_base))
         .header("X-Ops-Token", "lb_ops_tok")
@@ -13167,24 +13397,17 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
                 "kind": "gemini_dual",
                 "rule": "gemini-dual",
                 "dual_protocol": true,
-                "primary_pools": [pid_a, pid_b],
-                "primary_lb_mode": "weighted",
-                "primary_pool_weights": { &pid_a: 3, &pid_b: 1 },
-                "fallback_chain": [{
-                    "pools": [pid_a, pid_b],
-                    "lb_mode": "round_robin",
-                    "pool_weights": { &pid_a: 5, &pid_b: 2 },
-                    "enabled": true
-                }]
+                "upstreams": [
+                    { "id": "u_a", "priority": 1, "weight": 3, "pool_id": pid_a, "enabled": true },
+                    { "id": "u_b", "priority": 1, "weight": 1, "pool_id": pid_b, "enabled": true }
+                ]
             }]
         }))
         .send().await.unwrap().json().await.unwrap();
     assert_eq!(save_w["ok"], true);
     let saved_rt = &save_w["routes"][0];
-    assert_eq!(saved_rt["primary_lb_mode"], "weighted");
-    assert_eq!(saved_rt["primary_pool_weights"][&pid_a], 3);
-    assert_eq!(saved_rt["primary_pool_weights"][&pid_b], 1);
-    assert_eq!(saved_rt["fallback_chain"][0]["lb_mode"], "round_robin");
+    assert_eq!(saved_rt["upstreams"][0]["weight"], 3);
+    assert_eq!(saved_rt["upstreams"][1]["weight"], 1);
 
     for _ in 0..8 {
         let r = http
@@ -13197,7 +13420,7 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
     assert_eq!(hits_a.load(Ordering::Relaxed), 6, "3:1 weighted LB over 8 requests must send 6 to Pool A");
     assert_eq!(hits_b.load(Ordering::Relaxed), 2, "3:1 weighted LB over 8 requests must send 2 to Pool B");
 
-    // 2. Switch same route to `round_robin`: 6 requests must split 3:3 despite priority 200 vs 10
+    // 2. Switch same route to equal weights (1:1): 6 requests must split 3:3!
     hits_a.store(0, Ordering::Relaxed);
     hits_b.store(0, Ordering::Relaxed);
     let save_rr: Value = http
@@ -13212,8 +13435,10 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
                 "kind": "gemini_dual",
                 "rule": "gemini-dual",
                 "dual_protocol": true,
-                "primary_pools": [pid_a, pid_b],
-                "primary_lb_mode": "round_robin"
+                "upstreams": [
+                    { "id": "u_a", "priority": 1, "weight": 1, "pool_id": pid_a, "enabled": true },
+                    { "id": "u_b", "priority": 1, "weight": 1, "pool_id": pid_b, "enabled": true }
+                ]
             }]
         }))
         .send().await.unwrap().json().await.unwrap();

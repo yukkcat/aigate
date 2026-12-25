@@ -318,7 +318,8 @@ fn infer_async_route_prefix(
             }
         }
         for r in &active {
-            if !r.internal_alias && !r.primary_origin.is_empty() && up.starts_with(r.primary_origin.trim()) {
+            let fo = r.first_origin();
+            if !r.internal_alias && !fo.is_empty() && up.starts_with(fo) {
                 return r.prefix.clone();
             }
         }

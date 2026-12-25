@@ -377,16 +377,6 @@ struct RecentGroupError {
 }
 
 #[derive(Debug, Clone)]
-pub struct ResolvedFallbackCandidate {
-    pub origin: String,
-    pub api_key: String,
-    pub label: String,
-    pub self_pool_semantics: bool,
-    pub model_map: HashMap<String, String>,
-    pub pool_id: Option<String>,
-}
-
-#[derive(Debug, Clone)]
 pub struct ResolvedPrimaryPool {
     pub pool_id: String,
     pub origin: String,
@@ -1227,16 +1217,16 @@ impl OpsState {
         let entries = self.pools_cfg.read().clone();
 
         for r in self.cfg.active_routes() {
-            let chain = self.effective_fallback_chain(&r);
-            if chain.is_empty() {
+            let lower = self.lower_tier_upstreams(&r);
+            if lower.is_empty() {
                 continue;
             }
             let is_gem = matches!(r.kind, crate::config::RouteKind::GeminiDual);
             let mut step_keys_by_origin: HashMap<String, String> = HashMap::new();
-            for st in &chain {
-                let so = st.origin.trim().trim_end_matches('/');
-                if !so.is_empty() && !st.api_key.trim().is_empty() {
-                    step_keys_by_origin.insert(so.to_ascii_lowercase(), st.api_key.trim().to_string());
+            for u in &lower {
+                let so = u.origin.trim().trim_end_matches('/');
+                if !so.is_empty() && !u.api_key.trim().is_empty() {
+                    step_keys_by_origin.insert(so.to_ascii_lowercase(), u.api_key.trim().to_string());
                 }
             }
             for (orig, _) in self.route_fallback_targets(&r) {
@@ -1363,115 +1353,6 @@ impl OpsState {
         false
     }
 
-    /// Returns the configured backup chain for `rc` regardless of whether `rc.enable_fallback` is
-    /// currently paused, so UI topology display and shrink-redraw can inspect/use configured targets.
-    pub fn configured_fallback_chain(&self, rc: &crate::config::RouteConfig) -> Vec<crate::config::FallbackChainStep> {
-        if !rc.upstreams.is_empty() {
-            return self.fallback_steps_from_upstreams(rc);
-        }
-        let mut steps: Vec<crate::config::FallbackChainStep> = Vec::new();
-        let is_gem = matches!(rc.kind, crate::config::RouteKind::GeminiDual);
-
-        if rc.enable_reverse_fallback {
-            let rev_orig = if !rc.fallback_origin.trim().is_empty() {
-                rc.fallback_origin.trim().trim_end_matches('/').to_string()
-            } else {
-                self.cfg.active_gemini_primary_origin()
-            };
-            if !rev_orig.is_empty() {
-                steps.push(crate::config::FallbackChainStep {
-                    origin: rev_orig.clone(),
-                    label: mask_origin_display(&rev_orig, "主渠道回退"),
-                    self_pool_semantics: false,
-                    enabled: true,
-                    ..Default::default()
-                });
-            }
-        }
-
-        if !rc.fallback_chain.is_empty() {
-            for st in &rc.fallback_chain {
-                if st.enabled && !st.is_empty_target() {
-                    steps.push(st.clone());
-                }
-            }
-            return steps;
-        }
-
-        if rc.is_self_pool && !rc.enable_reverse_fallback && rc.fallback_pools.is_empty() {
-            return steps;
-        }
-
-        if !rc.enable_reverse_fallback && !rc.is_self_pool {
-            let has_fb_orig = !rc.fallback_origin.trim().is_empty() || !self.cfg.active_fallback_origin().is_empty();
-            let has_key_if_gem = !is_gem || self.cfg.pick_fallback_key(None).is_some() || !rc.fallback_origin.trim().is_empty();
-            if (rc.enable_fallback || !rc.fallback_origin.trim().is_empty()) && has_fb_orig && has_key_if_gem {
-                let orig = if !rc.fallback_origin.trim().is_empty() {
-                    rc.fallback_origin.trim().trim_end_matches('/').to_string()
-                } else {
-                    self.cfg.active_fallback_origin()
-                };
-                if !orig.is_empty() {
-                    let entries = self.pools_cfg.read();
-                    let lbl = entries
-                        .iter()
-                        .find(|p| p.enabled && p.effective_relay_origin().eq_ignore_ascii_case(&orig))
-                        .map(|p| p.name.clone())
-                        .unwrap_or_else(|| mask_origin_display(&orig, ""));
-                    steps.push(crate::config::FallbackChainStep {
-                        origin: orig,
-                        label: lbl,
-                        self_pool_semantics: true,
-                        enabled: true,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-
-        if !rc.fallback_pools.is_empty() {
-            let entries = self.pools_cfg.read();
-            let allow_all = rc
-                .fallback_pools
-                .iter()
-                .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("auto"));
-            let mut by_priority: BTreeMap<i32, Vec<String>> = BTreeMap::new();
-            for e in entries.iter() {
-                if !e.enabled {
-                    continue;
-                }
-                let matched = allow_all
-                    || rc
-                        .fallback_pools
-                        .iter()
-                        .any(|pid| pid.trim() == e.id || pid.trim().eq_ignore_ascii_case(&e.name));
-                if matched {
-                    by_priority.entry(e.priority).or_default().push(e.id.clone());
-                }
-            }
-            for (_, pids) in by_priority {
-                if !pids.is_empty() {
-                    steps.push(crate::config::FallbackChainStep {
-                        pools: pids,
-                        self_pool_semantics: true,
-                        enabled: true,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-
-        steps
-    }
-
-    /// Returns the active ordered failover chain for `rc` (empty if error failover is paused).
-    pub fn effective_fallback_chain(&self, rc: &crate::config::RouteConfig) -> Vec<crate::config::FallbackChainStep> {
-        if !rc.enable_fallback && !rc.enable_reverse_fallback {
-            return Vec::new();
-        }
-        self.configured_fallback_chain(rc)
-    }
-
     pub fn is_commercial_relay_origin(&self, origin: &str) -> bool {
         let clean = origin.trim().trim_end_matches('/');
         if clean.is_empty() {
@@ -1483,132 +1364,28 @@ impl OpsState {
             .any(|p| p.enabled && p.is_commercial_api_relay() && p.effective_relay_origin().eq_ignore_ascii_case(clean))
     }
 
-    pub fn resolve_step_candidate(
-        &self,
-        step: &crate::config::FallbackChainStep,
-        exclude_origins: &[String],
-        model_name: &str,
-        is_gemini_dual: bool,
-        prev_key: Option<&str>,
-    ) -> Option<ResolvedFallbackCandidate> {
-        if !step.enabled || step.is_empty_target() {
-            return None;
-        }
-        if !model_name.trim().is_empty() && !step.matches_model(model_name, &self.cfg, is_gemini_dual) {
-            return None;
-        }
-        if !step.pools.is_empty() {
-            let extra_mm = if step.model_map.is_empty() { None } else { Some(&step.model_map) };
-            let (pid, orig, key) = self.select_best_pool_with_policy(
-                &step.pools,
-                exclude_origins,
-                model_name,
-                is_gemini_dual,
-                extra_mm,
-                &step.lb_mode,
-                &step.pool_weights,
-            )?;
-            let (pool_lbl, mut merged_map, pool_is_commercial_relay) = {
-                let entries = self.pools_cfg.read();
-                entries
-                    .iter()
-                    .find(|e| e.id == pid)
-                    .map(|e| (e.name.clone(), e.model_map.clone(), e.is_commercial_api_relay()))
-                    .unwrap_or_else(|| (pid.clone(), HashMap::new(), false))
-            };
-            for (k, v) in &step.model_map {
-                merged_map.insert(k.clone(), v.clone());
-            }
-            let lbl = if step.label.trim().is_empty() { pool_lbl } else { step.label.trim().to_string() };
-            return Some(ResolvedFallbackCandidate {
-                origin: orig,
-                api_key: key,
-                label: lbl,
-                self_pool_semantics: step.self_pool_semantics && !pool_is_commercial_relay,
-                model_map: merged_map,
-                pool_id: Some(pid),
-            });
-        }
-
-        let orig = step.origin.trim().trim_end_matches('/').to_string();
-        if orig.is_empty() || exclude_origins.iter().any(|ex| ex.eq_ignore_ascii_case(&orig)) {
-            return None;
-        }
-        let matched_pool = {
-            let entries = self.pools_cfg.read();
-            entries
-                .iter()
-                .find(|e| e.enabled && e.effective_relay_origin().eq_ignore_ascii_case(&orig))
-                .cloned()
-        };
-        let mut merged_map = matched_pool
-            .as_ref()
-            .map(|p| p.model_map.clone())
-            .unwrap_or_default();
-        for (k, v) in &step.model_map {
-            merged_map.insert(k.clone(), v.clone());
-        }
-        let map_opt = if merged_map.is_empty() { None } else { Some(&merged_map) };
-        let explicit_pool_allow = matched_pool
-            .as_ref()
-            .map_or(false, |p| p.has_explicit_model_allowlist() && p.allows_model(model_name, &self.cfg, is_gemini_dual));
-        if !model_name.trim().is_empty()
-            && !explicit_pool_allow
-            && !self.origin_supports_model_with_map(&orig, model_name, is_gemini_dual, map_opt)
-        {
-            return None;
-        }
-        let effective_self_pool = step.self_pool_semantics
-            && !matched_pool.as_ref().map_or(false, |p| p.is_commercial_api_relay());
-        let key = if !step.api_key.trim().is_empty() {
-            step.api_key.trim().to_string()
-        } else if let Some(pk) = matched_pool
-            .as_ref()
-            .map(|p| p.effective_relay_key())
-            .filter(|k| !k.is_empty())
-        {
-            pk
-        } else if effective_self_pool {
-            self.cfg.pick_fallback_key(prev_key).unwrap_or_default()
-        } else {
-            String::new()
-        };
-        let lbl = if !step.label.trim().is_empty() {
-            step.label.trim().to_string()
-        } else if let Some(ref p) = matched_pool {
-            p.name.clone()
-        } else {
-            mask_origin_display(&orig, "")
-        };
-        Some(ResolvedFallbackCandidate {
-            origin: orig,
-            api_key: key,
-            label: lbl,
-            self_pool_semantics: effective_self_pool,
-            model_map: merged_map,
-            pool_id: matched_pool.map(|p| p.id),
-        })
-    }
-
     pub fn route_fallback_targets(&self, rc: &crate::config::RouteConfig) -> Vec<(String, String)> {
-        let chain = self.effective_fallback_chain(rc);
-        if chain.is_empty() {
+        if !rc.enable_fallback && !rc.enable_reverse_fallback && !rc.size_intercept_enabled {
             return Vec::new();
         }
+        let eff = self.effective_upstreams(rc);
+        let Some(top_pri) = eff.iter().map(|u| u.effective_priority()).min() else {
+            return Vec::new();
+        };
         let entries = self.pools_cfg.read();
         let mut out: Vec<(String, String)> = Vec::new();
         let mut seen: HashSet<String> = HashSet::new();
         let mut primary_origins: HashSet<String> = HashSet::new();
-        let primary_low = rc.primary_origin.trim().trim_end_matches('/').to_ascii_lowercase();
-        if !primary_low.is_empty() {
-            primary_origins.insert(primary_low);
-        }
-        for pid in &rc.primary_pools {
-            if let Some(p) = entries.iter().find(|e| e.id == pid.trim() || e.name.eq_ignore_ascii_case(pid.trim())) {
-                let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
-                if !po.is_empty() {
-                    primary_origins.insert(po);
+        for u in eff.iter().filter(|u| u.effective_priority() == top_pri) {
+            if !u.pool_id.trim().is_empty() {
+                if let Some(p) = entries.iter().find(|e| e.id == u.pool_id.trim() || e.name.eq_ignore_ascii_case(u.pool_id.trim())) {
+                    let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                    if !po.is_empty() {
+                        primary_origins.insert(po);
+                    }
                 }
+            } else if !u.origin.trim().is_empty() {
+                primary_origins.insert(u.origin.trim().trim_end_matches('/').to_ascii_lowercase());
             }
         }
 
@@ -1621,35 +1398,22 @@ impl OpsState {
             out.push((clean, lbl));
         };
 
-        for step in &chain {
-            if !step.pools.is_empty() {
-                let allow_all = step
-                    .pools
+        for u in eff.iter().filter(|u| u.effective_priority() > top_pri) {
+            if !u.pool_id.trim().is_empty() {
+                if let Some(e) = entries
                     .iter()
-                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("auto"));
-                let mut matched: Vec<&PoolConfigEntry> = entries
-                    .iter()
-                    .filter(|e| {
-                        e.enabled
-                            && (allow_all
-                                || step
-                                    .pools
-                                    .iter()
-                                    .any(|pid| pid.trim() == e.id || pid.trim().eq_ignore_ascii_case(&e.name)))
-                    })
-                    .collect();
-                matched.sort_by_key(|e| e.priority);
-                for e in matched {
+                    .find(|e| e.enabled && (e.id == u.pool_id.trim() || e.name.eq_ignore_ascii_case(u.pool_id.trim())))
+                {
                     let ro = e.effective_relay_origin();
                     if !ro.is_empty() {
-                        let lbl = if step.label.trim().is_empty() { e.name.clone() } else { step.label.trim().to_string() };
+                        let lbl = if u.label.trim().is_empty() { e.name.clone() } else { u.label.trim().to_string() };
                         push_target(ro, lbl);
                     }
                 }
-            } else if !step.origin.trim().is_empty() {
-                let orig = step.origin.trim().trim_end_matches('/').to_string();
-                let lbl = if !step.label.trim().is_empty() {
-                    step.label.trim().to_string()
+            } else if !u.origin.trim().is_empty() {
+                let orig = u.origin.trim().trim_end_matches('/').to_string();
+                let lbl = if !u.label.trim().is_empty() {
+                    u.label.trim().to_string()
                 } else {
                     entries
                         .iter()
@@ -1660,7 +1424,6 @@ impl OpsState {
                 push_target(orig, lbl);
             }
         }
-
         out
     }
 
@@ -1705,73 +1468,41 @@ impl OpsState {
     }
 
     pub fn route_supports_model_fallback(&self, rc: &crate::config::RouteConfig, model_name: &str) -> (bool, String) {
-        let chain = self.effective_fallback_chain(rc);
-        let (ok, msg) = self.route_supports_model_in_chain(rc, &chain, model_name);
-        if ok {
-            return (true, msg);
+        if !rc.enable_fallback && !rc.enable_reverse_fallback && !rc.size_intercept_enabled {
+            return (false, "未启用兜底".into());
         }
-        // Unified flat upstreams: same-priority peers can also rescue each other on failure/overflow
-        // even when no strictly lower-priority tier exists.
-        if !rc.upstreams.is_empty() && (rc.enable_fallback || rc.enable_reverse_fallback) {
-            let is_gem = matches!(rc.kind, crate::config::RouteKind::GeminiDual);
-            let ups = self.effective_upstreams(rc);
-            let matched = ups
-                .iter()
-                .filter(|u| model_name.trim().is_empty() || u.matches_model(model_name, &self.cfg, is_gem))
-                .count();
-            if matched >= 2 {
-                return (true, "同级互备".into());
-            }
-        }
-        (false, msg)
-    }
-
-    pub fn route_supports_model_in_chain(
-        &self,
-        rc: &crate::config::RouteConfig,
-        chain: &[crate::config::FallbackChainStep],
-        model_name: &str,
-    ) -> (bool, String) {
-        if chain.is_empty() {
+        let eff = self.effective_upstreams(rc);
+        if eff.len() < 2 {
             return (false, "未绑定备用渠道".into());
         }
         let is_gem = matches!(rc.kind, crate::config::RouteKind::GeminiDual);
+        let top_pri = eff.iter().map(|u| u.effective_priority()).min().unwrap_or(1);
         let entries = self.pools_cfg.read();
+
         let mut primary_origins: HashSet<String> = HashSet::new();
-        let primary_low = rc.primary_origin.trim().trim_end_matches('/').to_ascii_lowercase();
-        if !primary_low.is_empty() {
-            primary_origins.insert(primary_low);
-        }
-        for pid in &rc.primary_pools {
-            if let Some(p) = entries.iter().find(|e| e.id == pid.trim() || e.name.eq_ignore_ascii_case(pid.trim())) {
-                let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
-                if !po.is_empty() {
-                    primary_origins.insert(po);
+        for u in eff.iter().filter(|u| u.effective_priority() == top_pri) {
+            if !u.pool_id.trim().is_empty() {
+                if let Some(p) = entries.iter().find(|e| e.id == u.pool_id.trim() || e.name.eq_ignore_ascii_case(u.pool_id.trim())) {
+                    let po = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                    if !po.is_empty() {
+                        primary_origins.insert(po);
+                    }
                 }
+            } else if !u.origin.trim().is_empty() {
+                primary_origins.insert(u.origin.trim().trim_end_matches('/').to_ascii_lowercase());
             }
         }
 
-        for step in chain {
-            if !step.matches_model(model_name, &self.cfg, is_gem) {
+        // First check lower-priority tiers (`priority > top_pri`)
+        for u in eff.iter().filter(|u| u.effective_priority() > top_pri) {
+            if !model_name.trim().is_empty() && !u.matches_model(model_name, &self.cfg, is_gem) {
                 continue;
             }
-            if !step.pools.is_empty() {
-                let allow_all = step
-                    .pools
+            if !u.pool_id.trim().is_empty() {
+                if let Some(e) = entries
                     .iter()
-                    .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("auto"));
-                for e in entries.iter() {
-                    if !e.enabled {
-                        continue;
-                    }
-                    let matched = allow_all
-                        || step
-                            .pools
-                            .iter()
-                            .any(|pid| pid.trim() == e.id || pid.trim().eq_ignore_ascii_case(&e.name));
-                    if !matched {
-                        continue;
-                    }
+                    .find(|e| e.enabled && (e.id == u.pool_id.trim() || e.name.eq_ignore_ascii_case(u.pool_id.trim())))
+                {
                     let ro = e.effective_relay_origin();
                     if ro.is_empty() || primary_origins.contains(&ro.trim_end_matches('/').to_ascii_lowercase()) {
                         continue;
@@ -1780,32 +1511,44 @@ impl OpsState {
                         continue;
                     }
                     let mut merged_map = e.model_map.clone();
-                    for (k, v) in &step.model_map {
+                    for (k, v) in &u.model_map {
                         merged_map.insert(k.clone(), v.clone());
                     }
                     let map_opt = if merged_map.is_empty() { None } else { Some(&merged_map) };
                     if e.has_explicit_model_allowlist()
                         || self.origin_supports_model_with_map(&ro, model_name, is_gem, map_opt)
                     {
-                        let lbl = if step.label.trim().is_empty() { e.name.clone() } else { step.label.trim().to_string() };
+                        let lbl = if u.label.trim().is_empty() { e.name.clone() } else { u.label.trim().to_string() };
                         return (true, lbl);
                     }
                 }
-            } else if !step.origin.trim().is_empty() {
-                let orig = step.origin.trim().trim_end_matches('/');
+            } else if !u.origin.trim().is_empty() {
+                let orig = u.origin.trim().trim_end_matches('/');
                 if primary_origins.contains(&orig.to_ascii_lowercase()) {
                     continue;
                 }
-                let map_opt = if step.model_map.is_empty() { None } else { Some(&step.model_map) };
+                let map_opt = if u.model_map.is_empty() { None } else { Some(&u.model_map) };
                 if self.origin_supports_model_with_map(orig, model_name, is_gem, map_opt) {
-                    let lbl = if !step.label.trim().is_empty() {
-                        step.label.trim().to_string()
+                    let lbl = if !u.label.trim().is_empty() {
+                        u.label.trim().to_string()
                     } else {
                         mask_origin_display(orig, "")
                     };
                     return (true, lbl);
                 }
             }
+        }
+
+        // Same-priority peers (`>= 2` entries at `top_pri`) can also rescue each other on failure/overflow
+        let top_matched = eff
+            .iter()
+            .filter(|u| {
+                u.effective_priority() == top_pri
+                    && (model_name.trim().is_empty() || u.matches_model(model_name, &self.cfg, is_gem))
+            })
+            .count();
+        if top_matched >= 2 {
+            return (true, "同级互备".into());
         }
         (false, "备用渠道无此模型".into())
     }
@@ -2530,7 +2273,6 @@ impl OpsState {
                     "hasAuthKey": !p.auth_key.trim().is_empty(),
                     "hasRelayKey": !p.relay_key.trim().is_empty(),
                     "apiUserId": p.api_user_id,
-                    "priority": p.priority,
                     "maxInflight": p.max_inflight,
                     "allowedModels": p.allowed_models,
                     "modelMap": p.model_map,
@@ -2547,10 +2289,6 @@ impl OpsState {
             .filter(|r| !r.internal_alias)
             .map(|r| {
                 let mut cloned = r.clone();
-                for st in &mut cloned.fallback_chain {
-                    st.has_api_key = !st.api_key.trim().is_empty();
-                    st.api_key.clear();
-                }
                 for u in &mut cloned.upstreams {
                     u.has_api_key = !u.api_key.trim().is_empty();
                     u.api_key.clear();
@@ -2771,9 +2509,9 @@ impl OpsState {
                     .into_iter()
                     .filter(|r| !r.internal_alias)
                     .map(|mut r| {
-                        for st in &mut r.fallback_chain {
-                            st.has_api_key = !st.api_key.trim().is_empty();
-                            st.api_key.clear();
+                        for u in &mut r.upstreams {
+                            u.has_api_key = !u.api_key.trim().is_empty();
+                            u.api_key.clear();
                         }
                         r
                     })
@@ -2823,8 +2561,8 @@ impl OpsState {
                         if mr.model.is_empty() {
                             return false;
                         }
-                        if let Some(c) = mr.primary_max_inflight {
-                            mr.primary_max_inflight = Some(c.min(2000));
+                        if let Some(c) = mr.max_inflight {
+                            mr.max_inflight = Some(c.min(2000));
                         }
                         if let Some(th) = mr.circuit_breaker_threshold {
                             mr.circuit_breaker_threshold = if th == 0 { None } else { Some(th.clamp(1, 50)) };
@@ -2835,176 +2573,79 @@ impl OpsState {
                         true
                     });
 
-                    if !rc.upstreams.is_empty() {
-                        let mut used_ids: HashSet<String> = HashSet::new();
-                        for (u_idx, u) in rc.upstreams.iter_mut().enumerate() {
-                            u.pool_id = u.pool_id.trim().to_string();
-                            u.origin = u.origin.trim().to_string();
-                            if !u.pool_id.is_empty() {
-                                u.origin.clear();
-                                u.api_key.clear();
-                                u.has_api_key = false;
-                            } else if !u.origin.is_empty() {
-                                u.origin = validate_pool_origin_url(&u.origin)
-                                    .map_err(|e| format!("路由 `{}` 上游节点地址无效: {}", rc.prefix, e))?;
-                                u.api_key = crate::config::validate_ascii_header_key(
-                                    &format!("路由 `{}` 上游节点 API Key", rc.prefix),
-                                    &u.api_key,
-                                )?;
-                                if u.api_key.is_empty() && u.has_api_key {
-                                    if let Some(prev) = prev_rc {
-                                        if let Some(prev_u) = prev.upstreams.iter().find(|pu| {
+                    let mut used_ids: HashSet<String> = HashSet::new();
+                    for (u_idx, u) in rc.upstreams.iter_mut().enumerate() {
+                        u.pool_id = u.pool_id.trim().to_string();
+                        u.origin = u.origin.trim().to_string();
+                        if !u.pool_id.is_empty() {
+                            u.origin.clear();
+                            u.api_key.clear();
+                            u.has_api_key = false;
+                        } else if !u.origin.is_empty() {
+                            u.origin = validate_pool_origin_url(&u.origin)
+                                .map_err(|e| format!("路由 `{}` 上游节点地址无效: {}", rc.prefix, e))?;
+                            u.api_key = crate::config::validate_ascii_header_key(
+                                &format!("路由 `{}` 上游节点 API Key", rc.prefix),
+                                &u.api_key,
+                            )?;
+                            if u.api_key.is_empty() && u.has_api_key {
+                                if let Some(prev) = prev_rc {
+                                    if let Some(prev_u) = prev
+                                        .upstreams
+                                        .iter()
+                                        .find(|pu| {
                                             (!u.id.trim().is_empty() && pu.id == u.id.trim())
                                                 || (!pu.origin.is_empty() && pu.origin.eq_ignore_ascii_case(&u.origin))
-                                        }).filter(|pu| !pu.api_key.trim().is_empty()) {
-                                            u.api_key = prev_u.api_key.clone();
-                                        } else if let Some(prev_st) = prev.fallback_chain.iter().find(|ps| {
-                                            ps.origin.eq_ignore_ascii_case(&u.origin) && !ps.api_key.trim().is_empty()
-                                        }) {
-                                            u.api_key = prev_st.api_key.clone();
-                                        }
+                                        })
+                                        .filter(|pu| !pu.api_key.trim().is_empty())
+                                    {
+                                        u.api_key = prev_u.api_key.clone();
                                     }
                                 }
-                                u.has_api_key = !u.api_key.is_empty();
                             }
-                            let mut cand_id = u.effective_id(u_idx);
-                            if used_ids.contains(&cand_id) {
-                                cand_id = format!("u_{}_{}", u_idx + 1, used_ids.len() + 1);
-                            }
-                            used_ids.insert(cand_id.clone());
-                            u.id = cand_id;
-                            u.priority = u.effective_priority();
-                            u.weight = u.effective_weight();
-                            u.label = u.label.trim().to_string();
-                            u.max_inflight = u.max_inflight.min(2000);
-                            u.circuit_breaker_threshold = if u.circuit_breaker_threshold == 0 {
-                                0
-                            } else {
-                                u.circuit_breaker_threshold.clamp(1, 50)
-                            };
-                            u.circuit_breaker_cooldown_sec = if u.circuit_breaker_cooldown_sec == 0 {
-                                0
-                            } else {
-                                u.circuit_breaker_cooldown_sec.clamp(15, 86400)
-                            };
-                            u.circuit_breaker_status.retain(|&c| (400..=599).contains(&c));
-                            u.circuit_breaker_status.sort_unstable();
-                            u.circuit_breaker_status.dedup();
-                            u.models.retain(|m| !m.trim().is_empty());
-                            u.retry_status.retain(|&c| (400..=599).contains(&c));
-                            u.abort_status.retain(|&c| (400..=599).contains(&c));
-                            u.retry_keywords.retain(|k| !k.trim().is_empty());
-                            u.abort_keywords.retain(|k| !k.trim().is_empty());
+                            u.has_api_key = !u.api_key.is_empty();
                         }
-                        rc.upstreams.retain(|u| !u.is_empty_target());
-                        if rc.upstreams.is_empty() {
-                            return Err(format!("路由 `{}` 至少需配置一个上游节点", rc.prefix));
+                        let mut cand_id = u.effective_id(u_idx);
+                        if used_ids.contains(&cand_id) {
+                            cand_id = format!("u_{}_{}", u_idx + 1, used_ids.len() + 1);
                         }
-                        // Sort cleanly by priority (stable preserves user order within same priority)
-                        rc.upstreams.sort_by_key(|u| u.priority);
-                        // Sync legacy mirror fields cleanly from unified upstreams so older consumers stay consistent
-                        let top_pri = rc
-                            .upstreams
-                            .iter()
-                            .filter(|u| u.enabled)
-                            .map(|u| u.priority)
-                            .min()
-                            .unwrap_or_else(|| rc.upstreams[0].priority);
-                        let top_rows: Vec<&crate::config::RouteUpstreamEntry> = rc
-                            .upstreams
-                            .iter()
-                            .filter(|u| u.enabled && u.priority == top_pri)
-                            .collect();
-                        let top_pools: Vec<String> = top_rows
-                            .iter()
-                            .filter(|u| !u.pool_id.is_empty())
-                            .map(|u| u.pool_id.clone())
-                            .collect();
-                        rc.primary_pools = top_pools;
-                        rc.primary_origin = if rc.primary_pools.is_empty() {
-                            top_rows
-                                .iter()
-                                .find(|u| !u.origin.is_empty())
-                                .map(|u| u.origin.clone())
-                                .unwrap_or_default()
-                        } else {
-                            String::new()
-                        };
-                        rc.primary_lb_mode.clear();
-                        rc.primary_pool_weights.clear();
-                        rc.fallback_origin.clear();
-                        rc.fallback_pools.clear();
-                        rc.fallback_chain.clear();
-                        rc.primary_max_inflight = if top_rows.len() == 1 {
-                            top_rows[0].max_inflight
-                        } else {
+                        used_ids.insert(cand_id.clone());
+                        u.id = cand_id;
+                        u.priority = u.effective_priority();
+                        u.weight = u.effective_weight();
+                        u.label = u.label.trim().to_string();
+                        u.max_inflight = u.max_inflight.min(2000);
+                        u.circuit_breaker_threshold = if u.circuit_breaker_threshold == 0 {
                             0
+                        } else {
+                            u.circuit_breaker_threshold.clamp(1, 50)
                         };
-                        rc.circuit_breaker_enabled = rc
-                            .upstreams
-                            .iter()
-                            .any(|u| u.enabled && u.circuit_breaker_enabled);
-                        if !rc.circuit_breaker_enabled
-                            && !rc.model_resilience.iter().any(|mr| mr.circuit_breaker_enabled == Some(true))
-                        {
-                            self.breakers.reset(Some(&rc.prefix), None);
-                        }
-                    } else {
-                        rc.primary_pools.retain(|p| !p.trim().is_empty());
-                        rc.primary_lb_mode = crate::config::normalize_lb_mode(&rc.primary_lb_mode);
-                        rc.primary_pool_weights.retain(|k, v| {
-                            let keep = rc.primary_pools.iter().any(|p| p.trim() == k.trim());
-                            if keep {
-                                *v = (*v).clamp(1, 100);
-                            }
-                            keep
-                        });
-                        if !rc.primary_origin.trim().is_empty() {
-                            rc.primary_origin = validate_pool_origin_url(&rc.primary_origin).map_err(|e| format!("路由 `{}` 主上游地址无效: {}", rc.prefix, e))?;
-                        } else if rc.primary_pools.is_empty() {
-                            return Err(format!("路由 `{}` 需选择主上游渠道或填写主上游地址", rc.prefix));
-                        }
-                        if !rc.fallback_origin.trim().is_empty() {
-                            rc.fallback_origin = validate_pool_origin_url(&rc.fallback_origin).map_err(|e| format!("路由 `{}` 备上游地址无效: {}", rc.prefix, e))?;
-                        }
-                        rc.primary_max_inflight = rc.primary_max_inflight.min(2000);
-                        if !rc.circuit_breaker_enabled && !rc.model_resilience.iter().any(|mr| mr.circuit_breaker_enabled == Some(true)) {
-                            self.breakers.reset(Some(&rc.prefix), None);
-                        }
-                        for st in &mut rc.fallback_chain {
-                            st.pools.retain(|p| !p.trim().is_empty());
-                            st.lb_mode = crate::config::normalize_lb_mode(&st.lb_mode);
-                            st.pool_weights.retain(|k, v| {
-                                let keep = st.pools.iter().any(|p| p.trim() == k.trim());
-                                if keep {
-                                    *v = (*v).clamp(1, 100);
-                                }
-                                keep
-                            });
-                            st.models.retain(|m| !m.trim().is_empty());
-                            st.origin = st.origin.trim().to_string();
-                            if !st.origin.is_empty() {
-                                st.origin = validate_pool_origin_url(&st.origin)
-                                    .map_err(|e| format!("路由 `{}` 转移链节点地址无效: {}", rc.prefix, e))?;
-                            }
-                            st.api_key = crate::config::validate_ascii_header_key(
-                                &format!("路由 `{}` 备用步骤 API Key", rc.prefix),
-                                &st.api_key,
-                            )?;
-                            if st.api_key.is_empty() && st.has_api_key && !st.origin.is_empty() {
-                                if let Some(prev) = prev_rc {
-                                    if let Some(prev_st) = prev.fallback_chain.iter().find(|ps| ps.origin.eq_ignore_ascii_case(&st.origin) && !ps.api_key.trim().is_empty()) {
-                                        st.api_key = prev_st.api_key.clone();
-                                    }
-                                }
-                            }
-                            st.has_api_key = !st.api_key.is_empty();
-                        }
-                        rc.fallback_chain.retain(|st| !st.is_empty_target());
+                        u.circuit_breaker_cooldown_sec = if u.circuit_breaker_cooldown_sec == 0 {
+                            0
+                        } else {
+                            u.circuit_breaker_cooldown_sec.clamp(15, 86400)
+                        };
+                        u.circuit_breaker_status.retain(|&c| (400..=599).contains(&c));
+                        u.circuit_breaker_status.sort_unstable();
+                        u.circuit_breaker_status.dedup();
+                        u.models.retain(|m| !m.trim().is_empty());
+                        u.retry_status.retain(|&c| (400..=599).contains(&c));
+                        u.abort_status.retain(|&c| (400..=599).contains(&c));
+                        u.retry_keywords.retain(|k| !k.trim().is_empty());
+                        u.abort_keywords.retain(|k| !k.trim().is_empty());
+                    }
+                    rc.upstreams.retain(|u| !u.is_empty_target());
+                    if rc.upstreams.is_empty() {
+                        return Err(format!("路由 `{}` 至少需配置一个上游节点", rc.prefix));
+                    }
+                    rc.upstreams.sort_by_key(|u| u.priority);
+                    let any_cb = rc.upstreams.iter().any(|u| u.enabled && u.circuit_breaker_enabled);
+                    if !any_cb && !rc.model_resilience.iter().any(|mr| mr.circuit_breaker_enabled == Some(true)) {
+                        self.breakers.reset(Some(&rc.prefix), None);
                     }
                     parsed_routes.push(rc);
                 }
-                // Preserve internal_alias compatibility routes & sync upstream/failover topology from their visible sibling route
+                // Preserve internal_alias routes & sync unified upstreams from their visible sibling route
                 let visible_snapshot = parsed_routes.clone();
                 for old_rc in existing_all {
                     if old_rc.internal_alias && !parsed_routes.iter().any(|nr| nr.prefix == old_rc.prefix) {
@@ -3013,7 +2654,7 @@ impl OpsState {
                             .iter()
                             .find(|r| {
                                 !r.internal_alias
-                                    && !r.primary_origin.is_empty()
+                                    && !r.upstreams.is_empty()
                                     && r.kind == kept.kind
                                     && r.is_self_pool == kept.is_self_pool
                                     && r.dual_protocol
@@ -3021,17 +2662,12 @@ impl OpsState {
                             .or_else(|| {
                                 visible_snapshot.iter().find(|r| {
                                     !r.internal_alias
-                                        && !r.primary_origin.is_empty()
+                                        && !r.upstreams.is_empty()
                                         && r.kind == kept.kind
                                         && r.is_self_pool == kept.is_self_pool
                                 })
                             });
                         if let Some(sib) = sibling {
-                            kept.primary_origin = sib.primary_origin.clone();
-                            kept.primary_pools = sib.primary_pools.clone();
-                            kept.primary_lb_mode = sib.primary_lb_mode.clone();
-                            kept.primary_pool_weights = sib.primary_pool_weights.clone();
-                            kept.fallback_chain = sib.fallback_chain.clone();
                             kept.upstreams = sib.upstreams.clone();
                             kept.enable_fallback = sib.enable_fallback;
                             kept.timeout_sec = sib.timeout_sec;
@@ -3592,7 +3228,6 @@ impl OpsState {
                     origin_display: mask_origin_display(&origin, ""),
                     auth_key,
                     api_user_id: payload.get("apiUserId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
-                    priority: 100,
                     max_inflight: 0,
                     allowed_models: Vec::new(),
                     model_map: HashMap::new(),
@@ -3659,11 +3294,6 @@ impl OpsState {
                     validate_pool_origin_url(raw_relay_origin).map_err(|e| format!("兜底转发地址无效: {}", e))?
                 };
                 let api_user_id = payload.get("apiUserId").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
-                let priority = payload
-                    .get("priority")
-                    .and_then(|v| v.as_i64())
-                    .map(|n| n.clamp(1, 9999) as i32)
-                    .unwrap_or(100);
                 let max_inflight = payload
                     .get("maxInflight")
                     .or_else(|| payload.get("max_inflight"))
@@ -3698,7 +3328,6 @@ impl OpsState {
                     origin_display,
                     auth_key,
                     api_user_id,
-                    priority,
                     max_inflight,
                     allowed_models,
                     model_map,
@@ -3755,9 +3384,6 @@ impl OpsState {
                         }
                     } else {
                         cur.low_balance_usd = 0.0;
-                    }
-                    if let Some(pri) = payload.get("priority").and_then(|v| v.as_i64()) {
-                        cur.priority = pri.clamp(1, 9999) as i32;
                     }
                     if let Some(mi) = payload
                         .get("maxInflight")
@@ -5304,39 +4930,6 @@ impl OpsState {
         None
     }
 
-    /// Selects the healthiest enabled account pool among `pool_ids` (matching pool `id` or `name`, or `"*"` / `"auto"` for all enabled pools),
-    /// prioritizing online pools with the highest `available_slots` and `active` accounts while skipping saturated (`available_slots == 0` when `slot_limit > 0`)
-    /// or excluded origins. Returns `(pool_id, origin, auth_key)`.
-    pub fn select_best_pool(&self, pool_ids: &[String], exclude_origins: &[String]) -> Option<(String, String, String)> {
-        self.select_best_pool_for_model(pool_ids, exclude_origins, "", false)
-    }
-
-    /// Selects the healthiest primary upstream channel from `pool_ids` using default slot/priority policy.
-    pub fn select_best_primary_pool(&self, pool_ids: &[String]) -> Option<ResolvedPrimaryPool> {
-        self.select_best_primary_pool_with_policy(pool_ids, "", &std::collections::BTreeMap::new())
-    }
-
-    /// Selects the primary upstream channel for `rc`, honoring unified `rc.upstreams` (top priority tier)
-    /// or legacy `rc.primary_pools` + `rc.primary_lb_mode` + `rc.primary_pool_weights`.
-    pub fn select_best_primary_pool_for_route(&self, rc: &crate::config::RouteConfig) -> Option<ResolvedPrimaryPool> {
-        if !rc.upstreams.is_empty() {
-            let eff = self.effective_upstreams(rc);
-            let top_pri = eff.iter().map(|u| u.effective_priority()).min()?;
-            let mut pool_ids = Vec::new();
-            let mut weights = BTreeMap::new();
-            for u in eff.iter().filter(|u| u.effective_priority() == top_pri && !u.pool_id.trim().is_empty()) {
-                pool_ids.push(u.pool_id.clone());
-                weights.insert(u.pool_id.clone(), u.effective_weight());
-            }
-            if !pool_ids.is_empty() {
-                let lb_mode = if pool_ids.len() >= 2 { "weighted" } else { "" };
-                return self.select_best_primary_pool_with_policy(&pool_ids, lb_mode, &weights);
-            }
-            return None;
-        }
-        self.select_best_primary_pool_with_policy(&rc.primary_pools, &rc.primary_lb_mode, &rc.primary_pool_weights)
-    }
-
     /// Peeks the first enabled top-priority upstream pool for `rc` WITHOUT advancing the RR cursor.
     /// Used as a placeholder before `UpstreamDispatchPlan::next_target` performs the real single-pass pick.
     pub fn peek_primary_pool_for_route(&self, rc: &crate::config::RouteConfig) -> Option<ResolvedPrimaryPool> {
@@ -5369,30 +4962,6 @@ impl OpsState {
         None
     }
 
-    fn select_best_primary_pool_with_policy(
-        &self,
-        pool_ids: &[String],
-        lb_mode: &str,
-        pool_weights: &std::collections::BTreeMap<String, u32>,
-    ) -> Option<ResolvedPrimaryPool> {
-        let (pid, orig, key) = self.select_best_pool_with_policy(pool_ids, &[], "", false, None, lb_mode, pool_weights)?;
-        let (model_map, is_commercial_relay) = {
-            let entries = self.pools_cfg.read();
-            entries
-                .iter()
-                .find(|e| e.id == pid)
-                .map(|e| (e.model_map.clone(), e.is_commercial_api_relay()))
-                .unwrap_or_else(|| (HashMap::new(), false))
-        };
-        Some(ResolvedPrimaryPool {
-            pool_id: pid,
-            origin: orig,
-            api_key: key,
-            model_map,
-            is_commercial_relay,
-        })
-    }
-
     pub fn pool_auth_key_by_id(&self, pool_id: &str) -> Option<String> {
         let id = pool_id.trim();
         if id.is_empty() {
@@ -5404,183 +4973,6 @@ impl OpsState {
             .find(|p| p.id.eq_ignore_ascii_case(id))
             .map(|p| p.effective_relay_key())
             .filter(|k| !k.is_empty())
-    }
-
-    pub fn select_best_pool_for_model(
-        &self,
-        pool_ids: &[String],
-        exclude_origins: &[String],
-        model_name: &str,
-        is_gemini_dual: bool,
-    ) -> Option<(String, String, String)> {
-        self.select_best_pool_for_model_with_map(pool_ids, exclude_origins, model_name, is_gemini_dual, None)
-    }
-
-    pub fn select_best_pool_for_model_with_map(
-        &self,
-        pool_ids: &[String],
-        exclude_origins: &[String],
-        model_name: &str,
-        is_gemini_dual: bool,
-        extra_model_map: Option<&HashMap<String, String>>,
-    ) -> Option<(String, String, String)> {
-        self.select_best_pool_with_policy(
-            pool_ids,
-            exclude_origins,
-            model_name,
-            is_gemini_dual,
-            extra_model_map,
-            "",
-            &std::collections::BTreeMap::new(),
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn select_best_pool_with_policy(
-        &self,
-        pool_ids: &[String],
-        exclude_origins: &[String],
-        model_name: &str,
-        is_gemini_dual: bool,
-        extra_model_map: Option<&HashMap<String, String>>,
-        lb_mode: &str,
-        pool_weights: &std::collections::BTreeMap<String, u32>,
-    ) -> Option<(String, String, String)> {
-        if pool_ids.is_empty() {
-            return None;
-        }
-        let allow_all = pool_ids
-            .iter()
-            .any(|p| p.trim() == "*" || p.trim().eq_ignore_ascii_case("auto"));
-        let entries = self.pools_cfg.read();
-        let snaps = self.pool_snaps.read();
-
-        let candidates: Vec<&PoolConfigEntry> = entries
-            .iter()
-            .filter(|e| {
-                if !e.enabled {
-                    return false;
-                }
-                let eff_orig = e.effective_relay_origin();
-                if eff_orig.is_empty() || exclude_origins.iter().any(|ex| ex.eq_ignore_ascii_case(&eff_orig)) {
-                    return false;
-                }
-                if !model_name.trim().is_empty() {
-                    if !e.allows_model(model_name, &self.cfg, is_gemini_dual) {
-                        return false;
-                    }
-                    let mut merged_map = e.model_map.clone();
-                    if let Some(em) = extra_model_map {
-                        for (k, v) in em {
-                            merged_map.insert(k.clone(), v.clone());
-                        }
-                    }
-                    if !e.has_explicit_model_allowlist()
-                        && !self.origin_supports_model_with_map(
-                            &eff_orig,
-                            model_name,
-                            is_gemini_dual,
-                            if merged_map.is_empty() { None } else { Some(&merged_map) },
-                        )
-                    {
-                        return false;
-                    }
-                }
-                allow_all
-                    || pool_ids
-                        .iter()
-                        .any(|pid| pid.trim() == e.id || pid.trim().eq_ignore_ascii_case(&e.name))
-            })
-            .collect();
-
-        if candidates.is_empty() {
-            return None;
-        }
-
-        let norm_mode = crate::config::normalize_lb_mode(lb_mode);
-        let rr = self.pool_rr_cursor.fetch_add(1, Ordering::Relaxed);
-        let pick_idx_by_policy = |tier: &[&PoolConfigEntry]| -> usize {
-            if norm_mode == "weighted" {
-                let mut total_w: u64 = 0;
-                for c in tier {
-                    total_w += pool_weights.get(&c.id).copied().unwrap_or(1).clamp(1, 100) as u64;
-                }
-                if total_w > 0 {
-                    let mut slot = (rr as u64) % total_w;
-                    for (i, c) in tier.iter().enumerate() {
-                        let w = pool_weights.get(&c.id).copied().unwrap_or(1).clamp(1, 100) as u64;
-                        if slot < w {
-                            return i;
-                        }
-                        slot -= w;
-                    }
-                }
-                return rr % tier.len();
-            }
-            if norm_mode == "round_robin" {
-                return rr % tier.len();
-            }
-            let best_pri = tier.iter().map(|e| e.priority).min().unwrap_or(100);
-            let top_indices: Vec<usize> = tier
-                .iter()
-                .enumerate()
-                .filter_map(|(i, e)| if e.priority == best_pri { Some(i) } else { None })
-                .collect();
-            top_indices[rr % top_indices.len()]
-        };
-
-        let mut healthy_online: Vec<&PoolConfigEntry> = Vec::new();
-        let mut best_online: Option<((std::cmp::Reverse<i32>, u64, u64, usize), &PoolConfigEntry)> = None;
-        let mut unpolled: Vec<&PoolConfigEntry> = Vec::new();
-        let mut degraded_relays: Vec<&PoolConfigEntry> = Vec::new();
-
-        for (idx, entry) in candidates.iter().enumerate() {
-            if let Some(sn) = snaps.get(&entry.id) {
-                if !sn.connected {
-                    if entry.is_relay_upstream() || sn.accounts.total == 0 {
-                        degraded_relays.push(entry);
-                    }
-                    continue;
-                }
-                if sn.concurrency.slot_limit > 0 && sn.concurrency.available_slots == 0 {
-                    continue;
-                }
-                if sn.accounts.total > 0 && sn.accounts.active == 0 {
-                    continue;
-                }
-                healthy_online.push(entry);
-                let avail = if sn.concurrency.slot_limit > 0 {
-                    sn.concurrency.available_slots
-                } else {
-                    1
-                };
-                let tie_order = candidates.len() - ((idx + candidates.len() - (rr % candidates.len())) % candidates.len());
-                let score = (std::cmp::Reverse(entry.priority), avail, sn.accounts.active, tie_order);
-                if best_online.map_or(true, |(cur_s, _)| score > cur_s) {
-                    best_online = Some((score, entry));
-                }
-            } else {
-                unpolled.push(entry);
-            }
-        }
-
-        if !healthy_online.is_empty() {
-            let chosen = if norm_mode == "weighted" || norm_mode == "round_robin" {
-                healthy_online[pick_idx_by_policy(&healthy_online)]
-            } else {
-                best_online.map(|(_, e)| e).unwrap_or(healthy_online[0])
-            };
-            return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
-        }
-        if !unpolled.is_empty() {
-            let chosen = unpolled[pick_idx_by_policy(&unpolled)];
-            return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
-        }
-        if !degraded_relays.is_empty() {
-            let chosen = degraded_relays[pick_idx_by_policy(&degraded_relays)];
-            return Some((chosen.id.clone(), chosen.effective_relay_origin(), chosen.effective_relay_key()));
-        }
-        None
     }
 
     pub fn check_internal_key(&self, headers: &HeaderMap) -> bool {
@@ -6384,59 +5776,24 @@ impl OpsState {
             } else {
                 r.label.trim().to_string()
             };
-            if !r.upstreams.is_empty() {
-                let eff_ups = self.effective_upstreams(r);
-                let top_pri = eff_ups.iter().map(|u| u.effective_priority()).min().unwrap_or(1);
-                for u in &eff_ups {
-                    let role = if u.effective_priority() == top_pri { "primary" } else { "backup" };
-                    if !u.pool_id.trim().is_empty() {
-                        add_role(&mut pool_id_roles, u.pool_id.trim(), role);
-                        add_route_lbl(&mut pool_id_routes, u.pool_id.trim(), &r_lbl);
-                    } else if !u.origin.trim().is_empty() {
-                        let uk = normalize_origin_key(&u.origin);
-                        if !uk.is_empty() {
-                            add_role(&mut origin_roles, &uk, role);
-                            add_route_lbl(&mut origin_routes, &uk, &r_lbl);
-                            if (role == "primary" && r.is_self_pool) || is_local_or_private_origin(&u.origin) {
-                                self_pool_origins.insert(uk.clone());
-                            }
-                            if seen_disc.insert(uk.clone()) {
-                                discovered_origins.push((uk, u.origin.trim().trim_end_matches('/').to_string()));
-                            }
+            let eff_ups = self.effective_upstreams(r);
+            let top_pri = eff_ups.iter().map(|u| u.effective_priority()).min().unwrap_or(1);
+            for u in &eff_ups {
+                let role = if u.effective_priority() == top_pri { "primary" } else { "backup" };
+                if !u.pool_id.trim().is_empty() {
+                    add_role(&mut pool_id_roles, u.pool_id.trim(), role);
+                    add_route_lbl(&mut pool_id_routes, u.pool_id.trim(), &r_lbl);
+                } else if !u.origin.trim().is_empty() {
+                    let uk = normalize_origin_key(&u.origin);
+                    if !uk.is_empty() {
+                        add_role(&mut origin_roles, &uk, role);
+                        add_route_lbl(&mut origin_routes, &uk, &r_lbl);
+                        if (role == "primary" && r.is_self_pool) || is_local_or_private_origin(&u.origin) {
+                            self_pool_origins.insert(uk.clone());
                         }
-                    }
-                }
-                continue;
-            }
-            let pk = normalize_origin_key(&r.primary_origin);
-            if !pk.is_empty() {
-                add_role(&mut origin_roles, &pk, "primary");
-                add_route_lbl(&mut origin_routes, &pk, &r_lbl);
-                if r.is_self_pool || is_local_or_private_origin(&r.primary_origin) {
-                    self_pool_origins.insert(pk.clone());
-                }
-                if seen_disc.insert(pk.clone()) {
-                    discovered_origins.push((pk, r.primary_origin.trim().trim_end_matches('/').to_string()));
-                }
-            }
-            for pid in &r.primary_pools {
-                add_role(&mut pool_id_roles, pid, "primary");
-                add_route_lbl(&mut pool_id_routes, pid, &r_lbl);
-            }
-            for st in &self.configured_fallback_chain(r) {
-                for pid in &st.pools {
-                    add_role(&mut pool_id_roles, pid, "backup");
-                    add_route_lbl(&mut pool_id_routes, pid, &r_lbl);
-                }
-                let sk = normalize_origin_key(&st.origin);
-                if !sk.is_empty() {
-                    add_role(&mut origin_roles, &sk, "backup");
-                    add_route_lbl(&mut origin_routes, &sk, &r_lbl);
-                    if is_local_or_private_origin(&st.origin) {
-                        self_pool_origins.insert(sk.clone());
-                    }
-                    if seen_disc.insert(sk.clone()) {
-                        discovered_origins.push((sk, st.origin.trim().trim_end_matches('/').to_string()));
+                        if seen_disc.insert(uk.clone()) {
+                            discovered_origins.push((uk, u.origin.trim().trim_end_matches('/').to_string()));
+                        }
                     }
                 }
             }
@@ -6617,7 +5974,6 @@ impl OpsState {
                     "provider": entry.provider,
                     "probed": true,
                     "roles": roles,
-                    "priority": entry.priority,
                     "maxInflight": entry.max_inflight,
                     "poolInflight": pool_inflight_map.get(&entry.id).copied().unwrap_or(0),
                     "site": entry.site,
@@ -6715,7 +6071,6 @@ impl OpsState {
                     "isSelfPool": self_pool_origins.contains(okey),
                     "probed": false,
                     "roles": roles,
-                    "priority": 0,
                     "maxInflight": 0,
                     "site": "shared",
                     "enabled": true,
@@ -6798,19 +6153,32 @@ impl OpsState {
                     0.0
                 };
                 let max_sec = round1((cb.max_ms as f64) / 1000.0);
-                let chain = self.configured_fallback_chain(r);
-                let has_chain = !chain.is_empty();
+                let eff_ups = self.effective_upstreams(r);
+                let top_pri = eff_ups.iter().map(|u| u.effective_priority()).min().unwrap_or(1);
+                let top_ups: Vec<&crate::config::RouteUpstreamEntry> = eff_ups
+                    .iter()
+                    .filter(|u| u.effective_priority() == top_pri)
+                    .collect();
+                let lower_ups: Vec<&crate::config::RouteUpstreamEntry> = eff_ups
+                    .iter()
+                    .filter(|u| u.effective_priority() > top_pri)
+                    .collect();
+                let has_chain = eff_ups.len() >= 2;
                 let has_failover = has_chain && (r.enable_fallback || r.enable_reverse_fallback);
                 let mut chain_health: Vec<Value> = Vec::new();
-                for (si, step) in chain.iter().enumerate() {
+                let mut lower_by_pri: BTreeMap<u32, Vec<&crate::config::RouteUpstreamEntry>> = BTreeMap::new();
+                for u in &lower_ups {
+                    lower_by_pri.entry(u.effective_priority()).or_default().push(u);
+                }
+                for (si, (_, grp)) in lower_by_pri.into_iter().enumerate() {
                     let mut step_labels = Vec::new();
                     let mut step_online = false;
                     let mut step_low = false;
-                    if !step.pools.is_empty() {
-                        for pid in &step.pools {
-                            if let Some(pe) = pools_cfg.iter().find(|x| &x.id == pid) {
-                                step_labels.push(pe.name.clone());
-                                if let Some(sn) = pool_snaps.get(pid) {
+                    for u in grp {
+                        if !u.pool_id.trim().is_empty() {
+                            if let Some(pe) = pools_cfg.iter().find(|x| x.id == u.pool_id.trim()) {
+                                step_labels.push(if !u.label.trim().is_empty() { u.label.trim().to_string() } else { pe.name.clone() });
+                                if let Some(sn) = pool_snaps.get(&pe.id) {
                                     if pe.enabled && sn.connected {
                                         step_online = true;
                                     }
@@ -6819,16 +6187,16 @@ impl OpsState {
                                     }
                                 }
                             } else {
-                                step_labels.push(pid.clone());
+                                step_labels.push(u.pool_id.clone());
                             }
+                        } else if !u.origin.trim().is_empty() {
+                            step_labels.push(if !u.label.trim().is_empty() {
+                                u.label.trim().to_string()
+                            } else {
+                                poller::mask_origin_display(&u.origin, "")
+                            });
+                            step_online = true;
                         }
-                    } else if !step.origin.trim().is_empty() {
-                        step_labels.push(if !step.label.trim().is_empty() {
-                            step.label.trim().to_string()
-                        } else {
-                            poller::mask_origin_display(&step.origin, "")
-                        });
-                        step_online = true;
                     }
                     chain_health.push(json!({
                         "tier": si + 1,
@@ -6842,12 +6210,6 @@ impl OpsState {
                     .map(|s| s.last_error.clone())
                     .unwrap_or_default();
 
-                let eff_ups = self.effective_upstreams(r);
-                let top_pri = eff_ups.iter().map(|u| u.effective_priority()).min().unwrap_or(1);
-                let top_ups: Vec<&crate::config::RouteUpstreamEntry> = eff_ups
-                    .iter()
-                    .filter(|u| u.effective_priority() == top_pri)
-                    .collect();
                 let mut upstreams_health: Vec<Value> = Vec::new();
                 for u in &eff_ups {
                     let (u_lbl, u_online, u_low) = if !u.pool_id.trim().is_empty() {
@@ -6906,18 +6268,15 @@ impl OpsState {
                         .collect();
                     names.join(" + ")
                 } else {
-                    poller::mask_origin_display(&r.primary_origin, "")
+                    String::new()
                 };
-                let eff_primary_max_inflight = if !r.upstreams.is_empty() && top_ups.len() == 1 {
-                    top_ups[0].max_inflight
-                } else {
-                    r.primary_max_inflight
-                };
-                let eff_cb_any = if !r.upstreams.is_empty() {
-                    eff_ups.iter().any(|u| u.circuit_breaker_enabled)
-                } else {
-                    r.circuit_breaker_enabled
-                };
+                let eff_primary_max_inflight = if top_ups.len() == 1 { top_ups[0].max_inflight } else { 0 };
+                let eff_cb_any = eff_ups.iter().any(|u| u.circuit_breaker_enabled);
+                let top_pool_ids: Vec<String> = top_ups
+                    .iter()
+                    .filter(|u| !u.pool_id.trim().is_empty())
+                    .map(|u| u.pool_id.clone())
+                    .collect();
 
                 let mut ch_obj = json!({
                     "index": idx,
@@ -6930,7 +6289,7 @@ impl OpsState {
                     },
                     "rule": r.rule,
                     "primaryOriginDisplay": primary_origin_display,
-                    "primaryPools": r.primary_pools,
+                    "primaryPools": top_pool_ids,
                     "timeoutSec": r.timeout_sec,
                     "hasChain": has_chain,
                     "hasFailover": has_failover,
@@ -7093,7 +6452,7 @@ fn build_route_catalog_from_cfg(cfg: &AppConfig) -> Vec<RouteCatalogItem> {
             id: mid.clone(),
             label: if r.label.trim().is_empty() { mid } else { r.label.clone() },
             path: r.prefix.clone(),
-            upstream: if r.enable_fallback || !r.fallback_pools.is_empty() { "主备调度".into() } else { "直连上游".into() },
+            upstream: if r.enable_fallback && r.has_explicit_chain() { "多级调度".into() } else { "直连上游".into() },
             family: fam.into(),
             in_draw_group: in_draw,
             is_gen: true,
@@ -7508,7 +6867,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn resolve_step_candidate_disables_self_pool_semantics_for_relay_pools() {
+    async fn unified_dispatcher_disables_self_pool_semantics_for_relay_pools() {
         let cfg = AppConfig::from_env_and_args(None).unwrap();
         let ops = OpsState::new(cfg, Client::new());
         {
@@ -7525,7 +6884,6 @@ mod tests {
                 auth_key: "sk-relay-test".into(),
                 relay_key: String::new(),
                 api_user_id: String::new(),
-                priority: 20,
                 max_inflight: 0,
                 low_balance_usd: 10.0,
                 allowed_models: vec!["*".into()],
@@ -7545,7 +6903,6 @@ mod tests {
                 auth_key: "sk-self-test".into(),
                 relay_key: String::new(),
                 api_user_id: String::new(),
-                priority: 10,
                 max_inflight: 0,
                 low_balance_usd: 0.0,
                 allowed_models: vec!["*".into()],
@@ -7556,26 +6913,75 @@ mod tests {
             });
         }
 
-        // Pool-based step targeting a new-api commercial relay must clear self_pool_semantics
-        let relay_pool_step = crate::config::FallbackChainStep {
-            pools: vec!["pool_relay_newapi".into()],
-            ..Default::default()
+        let make_rc = |u: crate::config::RouteUpstreamEntry| crate::config::RouteConfig {
+            id: "test_sem".into(),
+            label: "Test".into(),
+            prefix: "/test-sem".into(),
+            kind: crate::config::RouteKind::GeminiDual,
+            rule: "gemini-dual".into(),
+            model_map: BTreeMap::new(),
+            oss_origin: String::new(),
+            upstreams: vec![u],
+            fallback_group: String::new(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "t".into(),
+            is_self_pool: false,
+            dual_protocol: true,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: false,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: false,
+            enable_fallback: false,
+            size_intercept_enabled: false,
+            enable_reverse_fallback: false,
+            fallback_retries: None,
+            timeout_sec: None,
+            circuit_breaker_threshold: 5,
+            circuit_breaker_cooldown_sec: 1800,
+            circuit_breaker_status: Vec::new(),
+            model_resilience: Vec::new(),
+            metric_route_id: "test".into(),
+            family: "banana".into(),
+            in_draw_group: false,
+            internal_alias: false,
         };
+
+        // Pool-based upstream targeting a new-api commercial relay must clear self_pool_semantics
+        let rc_relay_pool = make_rc(crate::config::RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            pool_id: "pool_relay_newapi".into(),
+            self_pool_semantics: true,
+            enabled: true,
+            ..Default::default()
+        });
         let relay_cand = ops
-            .resolve_step_candidate(&relay_pool_step, &[], "gemini-3-pro-image-preview", true, None)
+            .begin_upstream_dispatch(&rc_relay_pool, "gemini-3-pro-image-preview", false)
+            .next_target(None, "", None, false)
             .expect("relay pool candidate");
         assert!(
             !relay_cand.self_pool_semantics,
             "new-api relay pool must not inherit self_pool_semantics=true"
         );
 
-        // Origin-based step matching a new-api commercial relay must also clear self_pool_semantics
-        let relay_orig_step = crate::config::FallbackChainStep {
+        // Origin-based upstream matching a new-api commercial relay must also clear self_pool_semantics
+        let rc_relay_orig = make_rc(crate::config::RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
             origin: "https://relay.example.invalid".into(),
+            self_pool_semantics: true,
+            enabled: true,
             ..Default::default()
-        };
+        });
         let relay_orig_cand = ops
-            .resolve_step_candidate(&relay_orig_step, &[], "gemini-3-pro-image-preview", true, None)
+            .begin_upstream_dispatch(&rc_relay_orig, "gemini-3-pro-image-preview", false)
+            .next_target(None, "", None, false)
             .expect("relay origin candidate");
         assert!(
             !relay_orig_cand.self_pool_semantics,
@@ -7583,12 +6989,17 @@ mod tests {
         );
 
         // Local as2api account pool keeps self_pool_semantics=true
-        let self_pool_step = crate::config::FallbackChainStep {
-            pools: vec!["pool_self_as2api".into()],
+        let rc_self = make_rc(crate::config::RouteUpstreamEntry {
+            id: "u_1".into(),
+            priority: 1,
+            pool_id: "pool_self_as2api".into(),
+            self_pool_semantics: true,
+            enabled: true,
             ..Default::default()
-        };
+        });
         let self_cand = ops
-            .resolve_step_candidate(&self_pool_step, &[], "gemini-3-pro-image-preview", true, None)
+            .begin_upstream_dispatch(&rc_self, "gemini-3-pro-image-preview", false)
+            .next_target(None, "", None, false)
             .expect("self pool candidate");
         assert!(
             self_cand.self_pool_semantics,

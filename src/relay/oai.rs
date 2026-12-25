@@ -1283,11 +1283,11 @@ pub async fn handle_oai_relay(
     let query = clean_oai_query.as_str();
 
     let rule = state.cfg.resolve_route_rule(route_cfg);
-    let mut default_primary_origin = route_cfg.primary_origin.clone();
+    let mut default_primary_origin = route_cfg.first_origin().to_string();
     let mut primary_auth = auth.clone();
     let mut primary_pool_id = String::new();
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
-    if (!route_cfg.upstreams.is_empty() || !route_cfg.primary_pools.is_empty()) && !headers.contains_key("x-upstream-origin") {
+    if !route_cfg.upstreams.is_empty() && !headers.contains_key("x-upstream-origin") {
         if let Some(resolved) = state.ops.peek_primary_pool_for_route(route_cfg) {
             primary_pool_id = resolved.pool_id;
             default_primary_origin = resolved.origin;
@@ -2070,7 +2070,6 @@ pub async fn handle_oai_relay(
     }
     let (cap_ok, _) = state.ops.route_supports_model_fallback(route_cfg, &model_name);
 
-    let effective_chain = state.ops.effective_fallback_chain(route_cfg);
     let mut effective_upstream_origin = upstream_origin.clone();
     let mut effective_primary_auth = primary_auth.clone();
     let mut pinned_existing_video_task = false;
@@ -2141,7 +2140,7 @@ pub async fn handle_oai_relay(
     let can_failover = !pinned_existing_video_task
         && cap_ok
         && route_cfg.enable_fallback
-        && (!effective_chain.is_empty() || route_cfg.has_explicit_chain())
+        && route_cfg.has_explicit_chain()
         && state.cfg.controls.read().fallback_enabled;
 
     let target_url = format!("{}{}{}", effective_upstream_origin.trim_end_matches('/'), target_sub_path, query);
@@ -2730,21 +2729,13 @@ pub async fn handle_oai_relay(
             && !rule.failover.matches_abort_keyword(txt)
             && oai_plan
                 .as_ref()
-                .map_or_else(
-                    || effective_chain.iter().any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &reason_preview)),
-                    |p| p.any_lower_tier_explicitly_matches(Some(st.as_u16()), &reason_preview),
-                )
+                .map_or(false, |p| p.any_lower_tier_explicitly_matches(Some(st.as_u16()), &reason_preview))
     });
     let is_proactive_skip = proactive_skip_target.is_some();
     let any_step_accepts = is_proactive_skip
-        || oai_plan.as_ref().map_or_else(
-            || {
-                effective_chain
-                    .iter()
-                    .any(|s| s.enabled && !s.is_empty_target() && s.allows_trigger(trigger_status, &reason_preview))
-            },
-            |p| p.any_lower_tier_accepts(trigger_status, &reason_preview),
-        );
+        || oai_plan
+            .as_ref()
+            .map_or(false, |p| p.any_lower_tier_accepts(trigger_status, &reason_preview));
 
     let need_fb_attempt = is_proactive_skip
         || (can_failover

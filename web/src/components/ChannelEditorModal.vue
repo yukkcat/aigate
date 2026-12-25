@@ -73,7 +73,7 @@ function makeModelResilienceRow(r = {}) {
   return {
     _k: "mr_" + Math.random().toString(36).slice(2, 9),
     model: String(r.model || ""),
-    max_inflight: r.primary_max_inflight !== undefined && r.primary_max_inflight !== null ? String(r.primary_max_inflight) : "",
+    max_inflight: r.max_inflight !== undefined && r.max_inflight !== null ? String(r.max_inflight) : "",
     threshold: r.circuit_breaker_threshold !== undefined && r.circuit_breaker_threshold !== null ? String(r.circuit_breaker_threshold) : "",
     cooldown_sec: r.circuit_breaker_cooldown_sec !== undefined && r.circuit_breaker_cooldown_sec !== null ? String(r.circuit_breaker_cooldown_sec) : "",
     cb_mode: cbMode,
@@ -132,109 +132,7 @@ function hydrateUpstreamsFromRoute(ch) {
   if (Array.isArray(ch.upstreams) && ch.upstreams.length > 0) {
     return ch.upstreams.map((u, idx) => makeUpstreamRow(u, idx + 1));
   }
-  const rows = [];
-  const pPools = Array.isArray(ch.primary_pools) ? ch.primary_pools.filter(Boolean) : [];
-  const pOrigin = String(ch.primary_origin || "").trim();
-  const pWeights = ch.primary_pool_weights && typeof ch.primary_pool_weights === "object" ? ch.primary_pool_weights : {};
-  const pMaxInf = clampInflight(ch.primary_max_inflight ?? 0);
-  const pCb = Boolean(ch.circuit_breaker_enabled);
-
-  if (pPools.length > 0) {
-    pPools.forEach((pid, i) => {
-      rows.push(makeUpstreamRow({
-        id: `u_p_${i + 1}`,
-        priority: 1,
-        weight: clampPoolWeight(pWeights[pid] ?? 1),
-        pool_id: pid,
-        max_inflight: pMaxInf,
-        circuit_breaker_enabled: pCb,
-        self_pool_semantics: ch.is_self_pool !== false,
-        enabled: true,
-      }, 1));
-    });
-  } else if (pOrigin) {
-    rows.push(makeUpstreamRow({
-      id: "u_p_1",
-      priority: 1,
-      weight: 1,
-      origin: pOrigin,
-      max_inflight: pMaxInf,
-      circuit_breaker_enabled: pCb,
-      self_pool_semantics: ch.is_self_pool !== false,
-      enabled: true,
-    }, 1));
-  }
-
-  let nextPri = 2;
-  const chain = Array.isArray(ch.fallback_chain) ? ch.fallback_chain : [];
-  if (chain.length > 0) {
-    for (let sIdx = 0; sIdx < chain.length; sIdx++) {
-      const st = chain[sIdx];
-      if (!st) continue;
-      const pools = Array.isArray(st.pools) ? st.pools.filter(Boolean) : [];
-      const sw = st.pool_weights && typeof st.pool_weights === "object" ? st.pool_weights : {};
-      if (pools.length > 0) {
-        pools.forEach((pid, j) => {
-          rows.push(makeUpstreamRow({
-            id: `u_f_${sIdx + 1}_${j + 1}`,
-            priority: nextPri,
-            weight: clampPoolWeight(sw[pid] ?? 1),
-            pool_id: pid,
-            label: pools.length === 1 ? (st.label || "") : "",
-            models: st.models,
-            model_map: st.model_map,
-            retry_status: st.retry_status,
-            abort_status: st.abort_status,
-            retry_keywords: st.retry_keywords,
-            abort_keywords: st.abort_keywords,
-            self_pool_semantics: st.self_pool_semantics !== false,
-            enabled: st.enabled !== false,
-          }, nextPri));
-        });
-        nextPri += 1;
-      } else if (st.origin && String(st.origin).trim()) {
-        rows.push(makeUpstreamRow({
-          id: `u_f_${sIdx + 1}`,
-          priority: nextPri,
-          weight: 1,
-          origin: String(st.origin).trim(),
-          has_api_key: Boolean(st.has_api_key),
-          label: st.label || "",
-          models: st.models,
-          model_map: st.model_map,
-          retry_status: st.retry_status,
-          abort_status: st.abort_status,
-          retry_keywords: st.retry_keywords,
-          abort_keywords: st.abort_keywords,
-          self_pool_semantics: st.self_pool_semantics !== false,
-          enabled: st.enabled !== false,
-        }, nextPri));
-        nextPri += 1;
-      }
-    }
-  } else {
-    if (!ch.is_self_pool && ch.fallback_origin && String(ch.fallback_origin).trim()) {
-      rows.push(makeUpstreamRow({
-        id: "u_f_1",
-        priority: nextPri++,
-        origin: String(ch.fallback_origin).trim(),
-        self_pool_semantics: true,
-        enabled: true,
-      }));
-    }
-    const fp = Array.isArray(ch.fallback_pools) ? ch.fallback_pools.filter(Boolean) : [];
-    for (let i = 0; i < fp.length; i++) {
-      rows.push(makeUpstreamRow({
-        id: `u_fp_${i + 1}`,
-        priority: nextPri++,
-        pool_id: fp[i],
-        self_pool_semantics: true,
-        enabled: true,
-      }));
-    }
-  }
-
-  return rows.length > 0 ? rows : [makeUpstreamRow({}, 1)];
+  return [makeUpstreamRow({}, 1)];
 }
 
 function addUpstreamRow() {
@@ -824,7 +722,7 @@ async function submit() {
       const out = { model: m };
       const rawCap = String(mr.max_inflight ?? "").trim();
       if (rawCap !== "" && Number.isFinite(Number(rawCap)) && Number(rawCap) >= 0) {
-        out.primary_max_inflight = Math.min(2000, Math.floor(Number(rawCap)));
+        out.max_inflight = Math.min(2000, Math.floor(Number(rawCap)));
       }
       if (mr.cb_mode === "on") out.circuit_breaker_enabled = true;
       else if (mr.cb_mode === "off") out.circuit_breaker_enabled = false;
@@ -849,13 +747,6 @@ async function submit() {
     kind: resolvedKind,
     rule: form.value.rule || defaultRuleForProtoMode(form.value.protoMode),
     upstreams: builtUpstreams,
-    primary_pools: [],
-    primary_lb_mode: "",
-    primary_pool_weights: {},
-    primary_origin: "",
-    fallback_origin: "",
-    fallback_pools: [],
-    fallback_chain: [],
     enable_fallback: Boolean(form.value.enable_fallback && hasMultiUpstreams),
     size_intercept_enabled: Boolean(form.value.protoMode === "gemini_dual" && form.value.size_intercept_enabled && hasMultiUpstreams),
     fallback_retries: hasMultiUpstreams && form.value.fallback_retries >= 1 ? form.value.fallback_retries : null,

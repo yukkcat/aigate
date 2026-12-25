@@ -56,7 +56,7 @@ fn is_upstream_schema_compat_error(status: u16, err_txt: &str) -> bool {
 fn finish_primary_circuit_guard(
     ops: &crate::ops::OpsState,
     guard: &mut Option<crate::ops::dispatcher::ResolvedUpstreamTarget>,
-    route_cfg: &RouteConfig,
+    _route_cfg: &RouteConfig,
     failover_rule: &crate::rules::FailoverRule,
     is_success: bool,
     force_failure: bool,
@@ -69,10 +69,16 @@ fn finish_primary_circuit_guard(
     if let Some(t) = guard.take() {
         let should_trip = if !t.lease.cb_enabled() {
             false
+        } else if status == 451 || crate::relay::banana_models::is_upstream_safety_block(trip_text) {
+            false
         } else if !t.lease.cb_status().is_empty() {
             t.lease.cb_status().contains(&status)
+        } else if status == 0 {
+            force_failure
+                || failover_rule.should_retry_on_error(504, trip_text, model_hint)
+                || failover_rule.should_retry_on_error(502, trip_text, model_hint)
         } else {
-            force_failure || route_cfg.should_trip_circuit(failover_rule, status, trip_text, model_hint)
+            force_failure || failover_rule.should_retry_on_error(status, trip_text, model_hint)
         };
         let ev_opt = if is_success {
             t.lease.record_success()
@@ -108,9 +114,9 @@ fn should_failover_after_error(
     status != 451
         && !failover_rule.matches_abort_keyword(error_detail)
         && ops
-            .effective_fallback_chain(route_cfg)
+            .lower_tier_upstreams(route_cfg)
             .iter()
-            .any(|s| s.explicitly_matches_trigger(Some(status), step_match_reason))
+            .any(|u| u.explicitly_matches_trigger(Some(status), step_match_reason))
 }
 
 #[allow(dead_code)]
@@ -1513,12 +1519,13 @@ async fn handle_banana_relay_inner(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .unwrap_or_default();
+    let mut default_primary_origin = route_cfg.first_origin().to_string();
     let mut primary_pool_key_override: Option<String> = None;
     let mut primary_pool_model_map: Option<HashMap<String, String>> = None;
-    if (!route_cfg.upstreams.is_empty() || !route_cfg.primary_pools.is_empty()) && !headers.contains_key("x-upstream-origin") {
+    if !route_cfg.upstreams.is_empty() && !headers.contains_key("x-upstream-origin") {
         if let Some(resolved) = state.ops.peek_primary_pool_for_route(&route_cfg) {
             active_pool_id = resolved.pool_id;
-            route_cfg.primary_origin = resolved.origin;
+            default_primary_origin = resolved.origin;
             if !resolved.api_key.is_empty() {
                 primary_pool_key_override = Some(resolved.api_key);
             }
@@ -1532,8 +1539,8 @@ async fn handle_banana_relay_inner(
     }
 
     let public_origin = extract_public_origin(&headers, &state.cfg);
-    let mut upstream_origin = if headers.contains_key("x-upstream-origin") || !route_cfg.primary_origin.trim().is_empty() {
-        match resolve_dynamic_upstream_origin(&headers, &state.cfg, &route_cfg.primary_origin, true) {
+    let mut upstream_origin = if headers.contains_key("x-upstream-origin") || !default_primary_origin.trim().is_empty() {
+        match resolve_dynamic_upstream_origin(&headers, &state.cfg, &default_primary_origin, true) {
             Ok(o) => o,
             Err(msg) => return json_error(StatusCode::BAD_REQUEST, &msg, "invalid_request_error"),
         }
@@ -1708,7 +1715,6 @@ async fn handle_banana_relay_inner(
                 if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, op_id).await {
                     if !binding.upstream_origin.trim().is_empty() {
                         upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
-                        route_cfg.primary_origin = upstream_origin.clone();
                         route_cfg.is_self_pool = binding.self_pool_semantics;
                         route_cfg.enable_fallback = false;
                         route_cfg.enable_reverse_fallback = false;
@@ -1772,7 +1778,6 @@ async fn handle_banana_relay_inner(
             if let Some(binding) = state.tasks.get_video_binding(&route_cfg.prefix, &lookup_id).await {
                 if !binding.upstream_origin.trim().is_empty() {
                     upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
-                    route_cfg.primary_origin = upstream_origin.clone();
                     route_cfg.is_self_pool = binding.self_pool_semantics;
                     route_cfg.enable_fallback = false;
                     route_cfg.enable_reverse_fallback = false;
@@ -1802,13 +1807,18 @@ async fn handle_banana_relay_inner(
                                    mm_slot: &mut Option<HashMap<String, String>>,
                                    allow_reverse_fb: bool|
      -> bool {
-        let chain = state.ops.effective_fallback_chain(rc);
-        let chosen = chain.iter().find_map(|step| {
-            state
-                .ops
-                .resolve_step_candidate(step, &[], m_hint, true, None)
-        });
-        let Some(cand) = chosen else {
+        let mut tmp_plan = state.ops.begin_upstream_dispatch(rc, m_hint, true);
+        let top_p = tmp_plan.top_priority();
+        let top_ids: Vec<String> = tmp_plan
+            .entries()
+            .iter()
+            .filter(|e| e.effective_priority() == top_p)
+            .map(|e| e.id.clone())
+            .collect();
+        for id in top_ids {
+            tmp_plan.mark_entry_tried(&id);
+        }
+        let Some(cand) = tmp_plan.next_target(None, "", None, true) else {
             return false;
         };
         if cand.origin.trim().is_empty() {
@@ -1818,39 +1828,54 @@ async fn handle_banana_relay_inner(
             *active_pool_cell.lock() = pid.clone();
         }
         let orig_up = up.trim().to_string();
-        *up = cand.origin.clone();
-        rc.primary_origin = cand.origin;
-        rc.is_self_pool = cand.self_pool_semantics;
-        if !rc.has_explicit_chain() {
-            rc.enable_fallback = false;
-        }
+        let cand_orig = cand.origin.clone();
+        let cand_key = cand.api_key.clone();
+        let cand_self_pool = cand.self_pool_semantics;
+        let cand_mm = cand.model_map.clone();
+        let cand_entry = cand.entry.clone();
+        drop(cand);
+
+        *up = cand_orig.clone();
+        rc.is_self_pool = cand_self_pool;
+        let mut promoted = cand_entry;
+        promoted.priority = 1;
+        let mut next_ups = vec![promoted];
         if allow_reverse_fb
             && !orig_up.is_empty()
-            && !orig_up.eq_ignore_ascii_case(&rc.primary_origin)
+            && !orig_up.eq_ignore_ascii_case(&cand_orig)
             && !caller_orig_key.is_empty()
         {
-            rc.fallback_origin = orig_up;
+            next_ups.push(crate::config::RouteUpstreamEntry {
+                id: "u_reverse_fb".into(),
+                priority: 2,
+                weight: 1,
+                origin: orig_up,
+                self_pool_semantics: false,
+                enabled: true,
+                ..Default::default()
+            });
             rc.enable_reverse_fallback = true;
         } else {
             rc.enable_reverse_fallback = false;
+            rc.enable_fallback = false;
         }
+        rc.upstreams = next_ups;
         if rc.dual_protocol && !is_gemini_endpoint && rule_delivery_mode != "r2_url" {
             rc.force_url = false;
         }
-        if !cand.api_key.is_empty() {
-            eff_auth = format!("Bearer {}", cand.api_key);
-            eff_goog_key = cand.api_key;
+        if !cand_key.is_empty() {
+            eff_auth = format!("Bearer {}", cand_key);
+            eff_goog_key = cand_key;
             if eff_query.contains("key=") {
                 eff_query = strip_query_key(&eff_query);
             }
         }
-        if !cand.model_map.is_empty() {
+        if !cand_mm.is_empty() {
             let mm = mm_slot.get_or_insert_with(HashMap::new);
-            for (k, v) in cand.model_map {
+            for (k, v) in cand_mm {
                 mm.insert(k, v);
             }
         }
-        let _ = m_hint;
         true
     };
 
@@ -1913,22 +1938,20 @@ async fn handle_banana_relay_inner(
         if route_rule.failover.matches_excluded_model(m_hint) {
             return (false, grp);
         }
-        let chain = if is_shrink {
+        if is_shrink {
             if !rc.size_intercept_enabled {
                 return (false, grp);
             }
-            state.ops.configured_fallback_chain(rc)
+            if state.ops.lower_tier_upstreams(rc).is_empty() {
+                return (false, grp);
+            }
         } else {
             if !rc.enable_fallback && !rc.enable_reverse_fallback {
                 return (false, grp);
             }
-            state.ops.effective_fallback_chain(rc)
-        };
-        if chain.is_empty() {
-            if !is_shrink && rc.enable_fallback && rc.has_explicit_chain() {
-                return (true, grp);
+            if !rc.has_explicit_chain() {
+                return (false, grp);
             }
-            return (false, grp);
         }
         if rc.enable_reverse_fallback {
             let has_rev_key = reverse_fb_key.is_some()
@@ -1936,11 +1959,8 @@ async fn handle_banana_relay_inner(
             if has_rev_key {
                 return (true, grp);
             }
-            if !rc.has_explicit_chain() && rc.fallback_pools.is_empty() {
-                return (false, grp);
-            }
         }
-        let (cap_ok, _) = state.ops.route_supports_model_in_chain(rc, &chain, m_hint);
+        let (cap_ok, _) = state.ops.route_supports_model_fallback(rc, m_hint);
         (cap_ok, grp)
     };
 
@@ -2005,7 +2025,7 @@ async fn handle_banana_relay_inner(
             let mut preleased = preleased_target;
             let mut plan = existing_plan.unwrap_or_else(|| {
                 let mut p = st_cl.ops.begin_upstream_dispatch(&base_rc, &m_s, allow_cascade);
-                let base_pri_trim = base_rc.primary_origin.trim().trim_end_matches('/');
+                let base_pri_trim = base_rc.first_origin().trim().trim_end_matches('/');
                 if !base_pri_trim.is_empty() {
                     p.mark_origin_tried(base_pri_trim);
                 }
@@ -2044,12 +2064,17 @@ async fn handle_banana_relay_inner(
                 let Ok(lease) = st_cl.ops.try_acquire_fallback_lease(&site_s, &grp_s, &m_s) else {
                     return None;
                 };
-                st_cl.ops.record_upstream_failover_out(&base_rc.primary_origin);
+                if let Some(pri_o) = st_cl.ops.peek_primary_pool_for_route(&base_rc).map(|p| p.origin).filter(|s| !s.is_empty()).or_else(|| {
+                    let fo = base_rc.first_origin();
+                    if fo.is_empty() { None } else { Some(fo.to_string()) }
+                }) {
+                    st_cl.ops.record_upstream_failover_out(&pri_o);
+                }
                 Some(lease)
             };
             let fb_start = now_unix_ms();
             let base_rule = st_cl.cfg.resolve_route_rule(&base_rc);
-            let is_pure_reverse = base_rc.enable_reverse_fallback && !base_rc.has_explicit_chain() && base_rc.fallback_pools.is_empty();
+            let is_pure_reverse = base_rc.enable_reverse_fallback && !base_rc.enable_fallback;
             let base_retries = if is_pure_reverse {
                 1
             } else {
@@ -2153,16 +2178,19 @@ async fn handle_banana_relay_inner(
                     .unwrap_or_else(|_| Request::new(Body::empty()));
 
                 let mut fb_rc = base_rc.clone();
-                fb_rc.primary_origin = cand.origin.clone();
                 fb_rc.is_self_pool = cand.self_pool_semantics;
                 fb_rc.enable_fallback = false;
                 fb_rc.enable_reverse_fallback = false;
-                fb_rc.primary_pools.clear();
-                fb_rc.fallback_pools.clear();
-                fb_rc.fallback_chain.clear();
-                fb_rc.upstreams.clear();
-                fb_rc.primary_max_inflight = 0;
-                fb_rc.circuit_breaker_enabled = false;
+                fb_rc.upstreams = vec![crate::config::RouteUpstreamEntry {
+                    id: cand.entry_id.clone(),
+                    priority: 1,
+                    weight: 1,
+                    origin: cand.origin.clone(),
+                    api_key: cand.api_key.clone(),
+                    self_pool_semantics: cand.self_pool_semantics,
+                    enabled: true,
+                    ..Default::default()
+                }];
 
                 let metric_tag = if !cand.self_pool_semantics { "banana_url" } else { "banana_as" };
                 let mut dummy_tracker = st_cl.ops.begin_request(&site_s, metric_tag);
@@ -2348,7 +2376,7 @@ async fn handle_banana_relay_inner(
                 if orig_has_fb_targets || has_explicit_grp {
                     state.ops.note_seen_policy_entities(&pol_grp, &model_hint, has_explicit_grp);
                 }
-                let has_cfg_chain = !state.ops.configured_fallback_chain(&route_cfg).is_empty();
+                let has_cfg_chain = !state.ops.lower_tier_upstreams(&route_cfg).is_empty();
                 let eff_size_intercept = route_cfg.size_intercept_enabled && has_cfg_chain && ctrl_snap.fallback_enabled;
                 let eff_size_detect = ctrl_snap.size_detect_enabled || eff_size_intercept;
 
@@ -3109,7 +3137,7 @@ async fn handle_banana_relay_inner(
                 if orig_has_fb_targets || has_explicit_grp {
                     state.ops.note_seen_policy_entities(&pol_grp, &model_hint, has_explicit_grp);
                 }
-                let has_cfg_chain = !state.ops.configured_fallback_chain(&route_cfg).is_empty();
+                let has_cfg_chain = !state.ops.lower_tier_upstreams(&route_cfg).is_empty();
                 let eff_size_intercept = route_cfg.size_intercept_enabled && has_cfg_chain && ctrl_snap.fallback_enabled;
                 let eff_size_detect = ctrl_snap.size_detect_enabled || eff_size_intercept;
 

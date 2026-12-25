@@ -3,7 +3,7 @@ use crate::ops::circuit::{BreakerEvent, UpstreamLeaseDecision, UpstreamLeaseGuar
 use crate::ops::poller::{mask_origin_display, PoolConfigEntry};
 use crate::ops::OpsState;
 use crate::rules::RuleDef;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
@@ -525,125 +525,22 @@ impl UpstreamDispatchPlan {
 }
 
 impl OpsState {
-    /// Returns the route's unified flat upstream table (`priority 1 -> 2 -> 3 ...`).
-    /// When `rc.upstreams` is populated, uses it directly; otherwise synthesizes an equivalent
-    /// table transparently from legacy `primary_*` + `fallback_chain` / `fallback_*` fields.
+    /// Returns the route's enabled unified flat upstream table ordered by `priority` (`1 -> 2 -> 3 ...`).
     pub fn effective_upstreams(&self, rc: &RouteConfig) -> Vec<RouteUpstreamEntry> {
-        if !rc.upstreams.is_empty() {
-            let mut out: Vec<RouteUpstreamEntry> = rc
-                .upstreams
-                .iter()
-                .enumerate()
-                .filter(|(_, u)| u.enabled && !u.is_empty_target())
-                .map(|(i, u)| {
-                    let mut c = u.clone();
-                    c.id = u.effective_id(i);
-                    c.priority = u.effective_priority();
-                    c.weight = u.effective_weight();
-                    c
-                })
-                .collect();
-            out.sort_by_key(|u| u.priority);
-            return out;
-        }
-
-        // Legacy compatibility synthesis (100% zero-config backward compatibility)
-        let mut out: Vec<RouteUpstreamEntry> = Vec::new();
-        let route_mm: HashMap<String, String> = rc
-            .model_map
+        let mut out: Vec<RouteUpstreamEntry> = rc
+            .upstreams
             .iter()
-            .map(|(k, v)| (k.clone(), v.clone()))
+            .enumerate()
+            .filter(|(_, u)| u.enabled && !u.is_empty_target())
+            .map(|(i, u)| {
+                let mut c = u.clone();
+                c.id = u.effective_id(i);
+                c.priority = u.effective_priority();
+                c.weight = u.effective_weight();
+                c
+            })
             .collect();
-
-        if !rc.primary_pools.is_empty() {
-            for (i, pid) in rc.primary_pools.iter().enumerate() {
-                if pid.trim().is_empty() {
-                    continue;
-                }
-                let w = rc
-                    .primary_pool_weights
-                    .get(pid)
-                    .copied()
-                    .unwrap_or(1)
-                    .clamp(1, 100);
-                out.push(RouteUpstreamEntry {
-                    id: format!("u_p_{}", i + 1),
-                    priority: 1,
-                    weight: w,
-                    pool_id: pid.trim().to_string(),
-                    max_inflight: rc.primary_max_inflight,
-                    circuit_breaker_enabled: rc.circuit_breaker_enabled,
-                    model_map: route_mm.clone(),
-                    self_pool_semantics: rc.is_self_pool,
-                    enabled: true,
-                    ..Default::default()
-                });
-            }
-        } else if !rc.primary_origin.trim().is_empty() {
-            out.push(RouteUpstreamEntry {
-                id: "u_p_1".into(),
-                priority: 1,
-                weight: 1,
-                origin: rc.primary_origin.trim().trim_end_matches('/').to_string(),
-                max_inflight: rc.primary_max_inflight,
-                circuit_breaker_enabled: rc.circuit_breaker_enabled,
-                model_map: route_mm,
-                self_pool_semantics: rc.is_self_pool,
-                enabled: true,
-                ..Default::default()
-            });
-        }
-
-        let legacy_chain = self.configured_fallback_chain(rc);
-        for (s_idx, st) in legacy_chain.into_iter().enumerate() {
-            if !st.enabled || st.is_empty_target() {
-                continue;
-            }
-            let pri = (s_idx as u32) + 2;
-            if !st.pools.is_empty() {
-                for (j, pid) in st.pools.iter().enumerate() {
-                    if pid.trim().is_empty() {
-                        continue;
-                    }
-                    let w = st.pool_weights.get(pid).copied().unwrap_or(1).clamp(1, 100);
-                    out.push(RouteUpstreamEntry {
-                        id: format!("u_f_{}_{}", s_idx + 1, j + 1),
-                        priority: pri,
-                        weight: w,
-                        pool_id: pid.trim().to_string(),
-                        label: st.label.clone(),
-                        models: st.models.clone(),
-                        model_map: st.model_map.clone(),
-                        retry_status: st.retry_status.clone(),
-                        abort_status: st.abort_status.clone(),
-                        retry_keywords: st.retry_keywords.clone(),
-                        abort_keywords: st.abort_keywords.clone(),
-                        self_pool_semantics: st.self_pool_semantics,
-                        enabled: st.enabled,
-                        ..Default::default()
-                    });
-                }
-            } else if !st.origin.trim().is_empty() {
-                out.push(RouteUpstreamEntry {
-                    id: format!("u_f_{}", s_idx + 1),
-                    priority: pri,
-                    weight: 1,
-                    origin: st.origin.trim().trim_end_matches('/').to_string(),
-                    api_key: st.api_key.clone(),
-                    has_api_key: st.has_api_key,
-                    label: st.label.clone(),
-                    models: st.models.clone(),
-                    model_map: st.model_map.clone(),
-                    retry_status: st.retry_status.clone(),
-                    abort_status: st.abort_status.clone(),
-                    retry_keywords: st.retry_keywords.clone(),
-                    abort_keywords: st.abort_keywords.clone(),
-                    self_pool_semantics: st.self_pool_semantics,
-                    enabled: st.enabled,
-                    ..Default::default()
-                });
-            }
-        }
+        out.sort_by_key(|u| u.priority);
         out
     }
 
@@ -675,69 +572,15 @@ impl OpsState {
         }
     }
 
-    /// Synthesizes legacy `FallbackChainStep` tiers for lower priorities (`priority > top_priority`)
-    /// so existing telemetry cards, route capability checks, and shrink-redraw keep working seamlessly
-    /// even when a route is configured exclusively via unified `rc.upstreams`.
-    pub(crate) fn fallback_steps_from_upstreams(&self, rc: &RouteConfig) -> Vec<crate::config::FallbackChainStep> {
+    /// Returns enabled lower-priority upstream rows (`priority > top_priority`), preserving priority order.
+    pub fn lower_tier_upstreams(&self, rc: &RouteConfig) -> Vec<RouteUpstreamEntry> {
         let entries = self.effective_upstreams(rc);
         let Some(top_pri) = entries.iter().map(|e| e.effective_priority()).min() else {
             return Vec::new();
         };
-        let mut by_pri: BTreeMap<u32, Vec<&RouteUpstreamEntry>> = BTreeMap::new();
-        for e in &entries {
-            if e.effective_priority() > top_pri {
-                by_pri.entry(e.effective_priority()).or_default().push(e);
-            }
-        }
-        let mut steps = Vec::new();
-        for (_, group) in by_pri {
-            let all_pools = group.iter().all(|e| !e.pool_id.trim().is_empty());
-            if all_pools && group.len() >= 1 {
-                let mut weights = BTreeMap::new();
-                let mut pools = Vec::new();
-                for e in &group {
-                    pools.push(e.pool_id.clone());
-                    if e.effective_weight() != 1 || group.len() >= 2 {
-                        weights.insert(e.pool_id.clone(), e.effective_weight());
-                    }
-                }
-                let first = group[0];
-                steps.push(crate::config::FallbackChainStep {
-                    pools,
-                    lb_mode: if group.len() >= 2 { "weighted".into() } else { String::new() },
-                    pool_weights: weights,
-                    label: if group.len() == 1 { first.label.clone() } else { String::new() },
-                    models: first.models.clone(),
-                    model_map: first.model_map.clone(),
-                    retry_status: first.retry_status.clone(),
-                    abort_status: first.abort_status.clone(),
-                    retry_keywords: first.retry_keywords.clone(),
-                    abort_keywords: first.abort_keywords.clone(),
-                    self_pool_semantics: first.self_pool_semantics,
-                    enabled: true,
-                    ..Default::default()
-                });
-            } else {
-                for e in group {
-                    steps.push(crate::config::FallbackChainStep {
-                        pools: if e.pool_id.is_empty() { Vec::new() } else { vec![e.pool_id.clone()] },
-                        origin: e.origin.clone(),
-                        api_key: e.api_key.clone(),
-                        has_api_key: e.has_api_key,
-                        label: e.label.clone(),
-                        models: e.models.clone(),
-                        model_map: e.model_map.clone(),
-                        retry_status: e.retry_status.clone(),
-                        abort_status: e.abort_status.clone(),
-                        retry_keywords: e.retry_keywords.clone(),
-                        abort_keywords: e.abort_keywords.clone(),
-                        self_pool_semantics: e.self_pool_semantics,
-                        enabled: e.enabled,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-        steps
+        entries
+            .into_iter()
+            .filter(|e| e.effective_priority() > top_pri)
+            .collect()
     }
 }

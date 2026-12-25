@@ -9,7 +9,7 @@ All notable changes to **AIGate** are documented in this file.
 - **打破主备割裂与多重调度叠床架屋，确立「上游物理层 + 路由逻辑层」双层清晰架构**：
   - **上游渠道层（`PoolConfigEntry`）回归物理属性**：移除界面上易与路由顺位冲突的渠道全局 `priority` 设置与 `P` 徽章（保留后端字段反序列化兼容），新增可选全局物理并发硬上限（`max_inflight`，`0-10000`），跨所有路由实时共享并自动保护号池或上游不超载，超过上限时自动触发溢出跳过；
   - **转发路由层（`RouteConfig.upstreams`）收口为单一平级上游调度表**：彻底移除「主上游」与「故障转移链」两套表单以及冗余的「槽位 / 权重 / 轮询」三选一模式开关。每条上游行均支持独立配置 `顺位`（`1 -> 2 -> 3`，数字越小越优先；同顺位自动并行）、`权重`（仅同顺位 `>= 2` 条时自动显现，同权重号池自动按空闲槽位择优）、`并发上限`（逐级平滑溢出，如顺位 1 上限 10 满载后自动溢出至顺位 2 上限 20 再溢出至顺位 3 不限）、`独立熔断`（每一跳均享独立按模型三态熔断保护，不再仅限主上游）以及默认收起的统一「高级」细项抽屉（模型白名单、状态码与关键词过滤、模型映射、单跳熔断覆写、扩展语义开关）；
-  - **100% 向后兼容无痛迁移**：旧版 `primary_origin` / `primary_pools` / `fallback_chain` 配置在后端运行期与前端弹窗打开时均自动合成为等价 `upstreams` 调度表，已有生产路由无需任何手动修改即可零感知升级。
+  - **纯新数据模型零历史包袱（Breaking Schema Update）**：彻底删除旧版 `primary_origin` / `primary_pools` / `primary_lb_mode` / `primary_pool_weights` / `fallback_origin` / `fallback_pools` / `fallback_chain` / `primary_max_inflight`、`FallbackChainStep` 与上游全局 `priority` 字段及全部旧调度兜底代码（净减 1,500+ 行冗余实现），前后端与 `config.example.toml` 全面收口至单一纯 `upstreams` + `max_inflight` 架构。
 - **构建全协议共享的 `UpstreamDispatcher` 调度引擎并统一接入四大协议处理器**：
   - 新增 `src/ops/dispatcher.rs` 统一调度引擎（`UpstreamDispatchPlan` + `ResolvedUpstreamTarget`），并将 `src/ops/circuit.rs` 并发与三态熔断升级为每跳独立状态 + RAII `UpstreamLeaseGuard` 自动同时追踪与释放「单跳并发」与「全局上游物理并发」；
   - 将 `relay/oai.rs`、`relay/banana.rs`、`relay/video_adapter.rs`、`relay/image_async.rs` 四大协议链路全部接入 `UpstreamDispatcher`，使异步视频与异步画图提交同样享有完整的逐级并发溢出、同级权重均衡、同级互备与每跳独立三态熔断保护；

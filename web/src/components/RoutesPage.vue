@@ -143,19 +143,9 @@ function categoryBadgeInfo(cat) {
 function routeHasConfiguredChain(item) {
   if (item?.ch && typeof item.ch.hasChain === "boolean") return item.ch.hasChain;
   const rc = item?.rc;
-  if (!rc) return false;
-  if (Array.isArray(rc.upstreams) && rc.upstreams.length > 0) {
-    const enabledUps = rc.upstreams.filter((u) => u && u.enabled !== false && ((u.pool_id && u.pool_id.trim()) || (u.origin && u.origin.trim())));
-    return enabledUps.length >= 2;
-  }
-  const hasChain = Array.isArray(rc.fallback_chain)
-    && rc.fallback_chain.some((s) => s && s.enabled !== false && ((Array.isArray(s.pools) && s.pools.length > 0) || (s.origin && s.origin.trim())));
-  return Boolean(
-    hasChain
-    || rc.enable_reverse_fallback
-    || (Array.isArray(rc.fallback_pools) && rc.fallback_pools.length > 0)
-    || (rc.fallback_origin && rc.fallback_origin.trim())
-  );
+  if (!rc || !Array.isArray(rc.upstreams)) return false;
+  const enabledUps = rc.upstreams.filter((u) => u && u.enabled !== false && ((u.pool_id && u.pool_id.trim()) || (u.origin && u.origin.trim())));
+  return enabledUps.length >= 2;
 }
 
 function routeEnableFallback(item) {
@@ -218,11 +208,7 @@ function routePrimaryDisplay(item) {
         .join(" + ");
     }
   }
-  const pPools = Array.isArray(item?.rc?.primary_pools) ? item.rc.primary_pools.filter(Boolean) : [];
-  if (pPools.length > 0) {
-    return pPools.map(resolvePoolName).join(" + ");
-  }
-  return item?.rc?.primary_origin || "";
+  return "";
 }
 
 function routeCustomTimeoutSec(item) {
@@ -257,19 +243,6 @@ function channelChainSummary(rc) {
         .join(" -> ");
     }
   }
-  const chain = Array.isArray(rc?.fallback_chain)
-    ? rc.fallback_chain.filter((s) => s && s.enabled !== false && ((Array.isArray(s.pools) && s.pools.length > 0) || (s.origin && s.origin.trim())))
-    : [];
-  if (chain.length > 0) {
-    return chain
-      .map((st, idx) => {
-        const base = Array.isArray(st.pools) && st.pools.length > 0
-          ? st.pools.map(resolvePoolName).join(" + ")
-          : (st.label && st.label.trim() ? st.label.trim() : st.origin.trim());
-        return `#${idx + 1} ${base}`;
-      })
-      .join(" -> ");
-  }
   return "";
 }
 
@@ -298,7 +271,7 @@ const mergedRoutes = computed(() => {
       prefix: ch.prefix,
       kind: ch.kind,
       rule: ch.rule,
-      primary_origin: ch.primaryOriginDisplay || "",
+      upstreams: Array.isArray(ch.upstreamsHealth) ? ch.upstreamsHealth : [],
       enable_fallback: Boolean(ch.enableFallback ?? ch.hasFailover),
       size_intercept_enabled: Boolean(ch.sizeInterceptEnabled),
     },
@@ -690,7 +663,7 @@ function openTrackBalanceForOrigin(row) {
       originDisplay: row.originDisplay || "",
       provider: isPool ? "pool" : "new-api",
       site: "shared",
-      priority: 100,
+      maxInflight: 0,
       lowBalanceUsd: isPool ? 0 : 10,
     };
     store.modals.poolEditor = true;

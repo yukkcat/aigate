@@ -56,7 +56,7 @@ provider = "new-api"
 origin = "https://api.upstream-example.com"
 auth_key = "sk-your-upstream-key"
 low_balance_usd = 20.0
-priority = 10
+max_inflight = 0
 enabled = true
 
 [[pools]]
@@ -67,7 +67,7 @@ provider = "sub2api"
 origin = "https://sub2.upstream-example.com"
 auth_key = "sk-your-sub2api-key"
 low_balance_usd = 15.0
-priority = 20
+max_inflight = 0
 allowed_models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]
 enabled = true
 
@@ -80,10 +80,11 @@ origin = "http://127.0.0.1:3001/v1/pool/stats"
 relay_origin = "http://127.0.0.1:3001"
 auth_key = ""
 relay_key = ""
+max_inflight = 200
 enabled = true
 
 # ------------------------------------------------------------------------------
-# 4. Forwarding Routes (Each prefix exposes official sync endpoints + /v1/images/tasks async)
+# 4. Forwarding Routes (Unified flat upstream dispatch table: priority 1 -> 2 -> 3)
 # ------------------------------------------------------------------------------
 [[routes]]
 id = "openai"
@@ -92,13 +93,31 @@ prefix = "/openai"
 kind = "openai"
 # Built-in standard defaults: openai-image | gemini-dual | video-standard | openai-standard | gemini-standard (or any custom rule ID in ./data/rules/*.toml)
 rule = "openai-image"
-primary_origin = "https://api.openai.com"
 enable_fallback = true
 folder = "oai"
 
-[[routes.fallback_chain]]
-pools = ["pool_self_a", "upstream_newapi_main"]
-models = ["*"]
+[[routes.upstreams]]
+id = "u_1"
+priority = 1
+weight = 1
+origin = "https://api.openai.com"
+max_inflight = 0
+circuit_breaker_enabled = true
+enabled = true
+
+[[routes.upstreams]]
+id = "u_2"
+priority = 2
+weight = 1
+pool_id = "pool_self_a"
+enabled = true
+
+[[routes.upstreams]]
+id = "u_3"
+priority = 2
+weight = 1
+pool_id = "upstream_newapi_main"
+enabled = true
 
 [[routes]]
 id = "gemini"
@@ -106,27 +125,41 @@ label = "Gemini Dual-Protocol Route"
 prefix = "/gemini"
 kind = "gemini_dual"
 rule = "gemini-dual"
-primary_origin = "https://generativelanguage.googleapis.com"
 enable_fallback = true
-# Optional primary concurrency spillover & per-model 3-state circuit breaker:
-# primary_max_inflight = 40          # 0 = unlimited; excess requests spill smoothly to fallback_chain
-# circuit_breaker_enabled = true     # trip per-(route, model) after consecutive primary failures
+# Route-level default 3-state circuit breaker parameters (inherited by any upstream row with circuit_breaker_enabled = true):
 # circuit_breaker_threshold = 5      # consecutive failures before opening (1-50)
 # circuit_breaker_cooldown_sec = 1800 # open duration before single-probe half-open recovery (15-86400s)
 # circuit_breaker_status = []        # empty = inherit route rule's failover trigger status codes
-# model_resilience = [               # optional per-model overrides (* wildcard; omitted fields inherit route defaults)
-#   { model = "*lite*", primary_max_inflight = 10, circuit_breaker_threshold = 3, circuit_breaker_cooldown_sec = 600 },
+# model_resilience = [               # optional per-model overrides (* wildcard; omitted fields inherit route/row defaults)
+#   { model = "*lite*", max_inflight = 10, circuit_breaker_threshold = 3, circuit_breaker_cooldown_sec = 600 },
 # ]
 size_intercept_enabled = true
 dual_protocol = true
 folder = "gem"
 
-# Ordered multi-tier failover chain (#1 -> #2):
-# Pools within the same tier load-balance by free concurrency slots; across tiers, AIGate cascades strictly in order.
-[[routes.fallback_chain]]
-pools = ["pool_self_a"]
-models = ["*"]
+# Unified flat dispatch table (priority 1 -> 2 -> 3; identical priority runs in parallel by weight / free slots):
+[[routes.upstreams]]
+id = "u_1"
+priority = 1
+weight = 1
+pool_id = "pool_self_a"
+max_inflight = 40
+circuit_breaker_enabled = true
+enabled = true
 
-[[routes.fallback_chain]]
-pools = ["upstream_sub2api"]
+[[routes.upstreams]]
+id = "u_2"
+priority = 2
+weight = 1
+origin = "https://generativelanguage.googleapis.com"
+max_inflight = 0
+circuit_breaker_enabled = false
+enabled = true
+
+[[routes.upstreams]]
+id = "u_3"
+priority = 3
+weight = 1
+pool_id = "upstream_sub2api"
 models = ["gemini-2.5-flash-image", "gemini-3-pro-image-preview"]
+enabled = true

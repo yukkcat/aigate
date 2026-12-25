@@ -208,12 +208,12 @@ pub fn resolve_bound_upstream_auth(
     }
     let b_orig = binding.upstream_origin.trim().trim_end_matches('/');
     if !b_orig.is_empty() {
-        for step in &route_cfg.fallback_chain {
-            if step.enabled
-                && step.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(b_orig)
-                && !step.api_key.trim().is_empty()
+        for u in &route_cfg.upstreams {
+            if u.enabled
+                && u.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(b_orig)
+                && !u.api_key.trim().is_empty()
             {
-                let k = step.api_key.trim().to_string();
+                let k = u.api_key.trim().to_string();
                 return (format!("Bearer {}", k), k);
             }
         }
@@ -1265,8 +1265,7 @@ where
     let pol_grp = crate::config::make_policy_group_key(site, &raw_grp_name);
     let fb_grp = pol_grp.as_str();
 
-    let effective_chain = state.ops.configured_fallback_chain(route_cfg);
-    let has_route_fb_targets = !effective_chain.is_empty() || !state.ops.route_fallback_targets(route_cfg).is_empty();
+    let has_route_fb_targets = route_cfg.has_explicit_chain() || !state.ops.route_fallback_targets(route_cfg).is_empty();
     if has_route_fb_targets || explicit_group_tag.is_some() {
         state
             .ops
@@ -1275,7 +1274,7 @@ where
     let (cap_ok, _) = state.ops.route_supports_model_fallback(route_cfg, mapped_primary_model);
     let can_failover = cap_ok
         && route_cfg.enable_fallback
-        && !effective_chain.is_empty()
+        && route_cfg.has_explicit_chain()
         && state.cfg.controls.read().fallback_enabled;
 
     let send_one = |orig: &str, bearer_val: &str, raw_k: &str, sub_p: &str, ct_val: &str, body_val: Bytes, is_fb: bool| {
@@ -1592,6 +1591,7 @@ where
         }
     }
 
+    // Explicit `x-upstream-origin` header override: single-hop direct submission
     let pri_raw_key = strip_bearer_prefix(primary_bearer);
     let (pri_path, pri_ct, pri_body) = build_attempt(mapped_primary_model);
 
@@ -1647,195 +1647,6 @@ where
         Err(e) => {
             primary_fail_reason =
                 crate::ops::format_reqwest_error_reason(&e, &state.cfg.scrubber, Some(primary_origin));
-        }
-    }
-
-    let trigger_status = primary_err_resp.as_ref().map(|(st, _)| st.as_u16());
-    let step_explicit = primary_err_resp.as_ref().map_or(false, |(st, txt)| {
-        st.as_u16() != 451
-            && !rule.failover.matches_abort_keyword(txt)
-            && effective_chain
-                .iter()
-                .any(|s| s.explicitly_matches_trigger(Some(st.as_u16()), &primary_fail_reason))
-    });
-    let any_step_accepts = effective_chain.iter().any(|s| {
-        s.enabled && !s.is_empty_target() && s.allows_trigger(trigger_status, &primary_fail_reason)
-    });
-    let need_fb = can_failover
-        && any_step_accepts
-        && (primary_err_resp.is_none()
-            || primary_ops_fault
-            || step_explicit
-            || primary_err_resp
-                .as_ref()
-                .map_or(false, |(st, txt)| rule.failover.should_retry_on_error(st.as_u16(), txt, mapped_primary_model)));
-
-    if need_fb {
-        if let Ok(_lease) = state.ops.try_acquire_fallback_lease(site, fb_grp, mapped_primary_model) {
-            state.ops.record_upstream_failover_out(primary_origin);
-            let fb_start = now_unix_ms();
-            let mut tried = vec![primary_origin.trim().trim_end_matches('/').to_string()];
-            let mut prev_key: Option<String> = None;
-            let mut rescued_win: Option<WinningVideoSubmit> = None;
-            let mut safety_451 = false;
-            let max_attempts = route_cfg
-                .effective_fallback_retries(rule.failover.max_retries)
-                .max(effective_chain.len().min(5))
-                .clamp(1, 6);
-            let mut step_cursor = 0usize;
-            let mut last_fb_outcome = String::from("no_matching_pool");
-
-            for attempt_idx in 0..max_attempts {
-                let mut candidate: Option<crate::ops::ResolvedFallbackCandidate> = None;
-                while step_cursor < effective_chain.len() {
-                    let step = &effective_chain[step_cursor];
-                    if !step.allows_trigger(trigger_status, &primary_fail_reason) {
-                        step_cursor += 1;
-                        continue;
-                    }
-                    if let Some(cand) = state.ops.resolve_step_candidate(
-                        step,
-                        &tried,
-                        mapped_primary_model,
-                        false,
-                        prev_key.as_deref(),
-                    ) {
-                        if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                            prev_key = Some(cand.api_key.clone());
-                        }
-                        tried.push(cand.origin.clone());
-                        if step.pools.len() <= 1 {
-                            step_cursor += 1;
-                        }
-                        candidate = Some(cand);
-                        break;
-                    }
-                    step_cursor += 1;
-                }
-
-                if candidate.is_none() && attempt_idx > 0 && (now_unix_ms() - fb_start) < 75_000 {
-                    let only_pri = vec![primary_origin.trim().trim_end_matches('/').to_string()];
-                    for step in &effective_chain {
-                        if !step.allows_trigger(trigger_status, &primary_fail_reason) {
-                            continue;
-                        }
-                        if let Some(cand) = state.ops.resolve_step_candidate(
-                            step,
-                            &only_pri,
-                            mapped_primary_model,
-                            false,
-                            prev_key.as_deref(),
-                        ) {
-                            if cand.pool_id.is_none() && !cand.api_key.is_empty() {
-                                prev_key = Some(cand.api_key.clone());
-                            }
-                            candidate = Some(cand);
-                            break;
-                        }
-                    }
-                }
-
-                let Some(cand) = candidate else {
-                    break;
-                };
-
-                let cand_pool_id = cand.pool_id.clone().unwrap_or_default();
-                let mut used_global_fb_key = false;
-                let (cand_bearer, cand_raw_k) = if !cand.api_key.trim().is_empty() {
-                    let k = cand.api_key.trim().to_string();
-                    if cand_pool_id.is_empty() {
-                        let matches_step_explicit = effective_chain.iter().any(|s| {
-                            s.enabled
-                                && s.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(&cand.origin)
-                                && s.api_key.trim() == k
-                        });
-                        if !matches_step_explicit {
-                            used_global_fb_key = true;
-                        }
-                    }
-                    (format!("Bearer {}", k), k)
-                } else {
-                    (caller_bearer.to_string(), strip_bearer_prefix(caller_bearer))
-                };
-
-                let step_model = cand
-                    .model_map
-                    .iter()
-                    .find(|(k, _)| {
-                        k.trim().eq_ignore_ascii_case(base_model)
-                            || k.trim().eq_ignore_ascii_case(mapped_primary_model)
-                    })
-                    .map(|(_, v)| v.trim().to_string())
-                    .filter(|v| !v.is_empty())
-                    .unwrap_or_else(|| mapped_primary_model.to_string());
-
-                let (fb_path, fb_ct, fb_body) = build_attempt(&step_model);
-                match send_one(&cand.origin, &cand_bearer, &cand_raw_k, &fb_path, &fb_ct, fb_body, true).await {
-                    Ok(r) => {
-                        let st = StatusCode::from_u16(r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
-                        let txt = r.text().await.unwrap_or_default();
-                        let emb_err = if st.is_success() {
-                            serde_json::from_str::<Value>(&txt)
-                                .ok()
-                                .and_then(|v| extract_embedded_upstream_error(&v))
-                        } else {
-                            None
-                        };
-                        if st.is_success() && emb_err.is_none() {
-                            rescued_win = Some(WinningVideoSubmit {
-                                raw_text: txt,
-                                origin: cand.origin.trim().trim_end_matches('/').to_string(),
-                                bearer_auth: cand_bearer,
-                                raw_key: cand_raw_k,
-                                pool_id: cand_pool_id,
-                                used_fallback_key: used_global_fb_key,
-                                effective_model: step_model,
-                            });
-                            last_fb_outcome = "ok".into();
-                            break;
-                        }
-                        let code = emb_err.map(|(c, _)| c).unwrap_or(st.as_u16());
-                        last_fb_outcome = crate::ops::format_upstream_error_reason(
-                            code,
-                            &txt,
-                            &state.cfg.scrubber,
-                            Some(&cand.origin),
-                        );
-                        if code == 451 {
-                            primary_err_resp = Some((StatusCode::UNAVAILABLE_FOR_LEGAL_REASONS, txt));
-                            safety_451 = true;
-                            break;
-                        }
-                        if !rule.failover.should_retry_on_error(code, &txt, &step_model) {
-                            break;
-                        }
-                    }
-                    Err(e) => {
-                        last_fb_outcome =
-                            crate::ops::format_reqwest_error_reason(&e, &state.cfg.scrubber, Some(&cand.origin));
-                    }
-                }
-            }
-
-            let dur = (now_unix_ms() - fb_start).max(0) as u64;
-            let rescued = rescued_win.is_some();
-            state.ops.record_fallback_end_with_detail(
-                site,
-                fb_grp,
-                mapped_primary_model,
-                &primary_fail_reason,
-                &last_fb_outcome,
-                rescued,
-                safety_451,
-                dur,
-            );
-            state
-                .ops
-                .record_channel_fallback_outcome(&route_cfg.prefix, rescued, safety_451);
-
-            if let Some(win) = rescued_win {
-                return Ok(win);
-            }
         }
     }
 
@@ -1904,7 +1715,7 @@ async fn poll_and_update_record(
         .get("upstream_origin")
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or(&route_cfg.primary_origin)
+        .unwrap_or_else(|| route_cfg.first_origin())
         .trim_end_matches('/')
         .to_string();
     let model = rec.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
