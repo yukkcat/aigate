@@ -105,6 +105,7 @@ export const store = reactive({
     siteEditor: false,
     poolMgr: false,
     poolEditor: false,
+    keyEditor: false,
     poolSpec: false,
   },
   modalDirty: {
@@ -113,6 +114,7 @@ export const store = reactive({
     ruleEditor: false,
     siteEditor: false,
     poolEditor: false,
+    keyEditor: false,
   },
   updater: {
     loading: false,
@@ -130,6 +132,8 @@ export const store = reactive({
     pendingDeleteChannelIdx: -1,
     pendingDeletePoolId: "",
     pendingDeleteRuleId: "",
+    pendingDeleteKeyId: "",
+    pendingRotateKeyId: "",
     persistedAt: "",
     editingChannelIdx: -1,
     editingChannel: null,
@@ -138,6 +142,8 @@ export const store = reactive({
     onRuleSavedCallback: null,
     editingSite: null,
     editingPool: null,
+    editingKey: null,
+    lastIssuedKey: null,
     poolSpecText: "",
   },
 });
@@ -713,12 +719,55 @@ export async function resetCircuitBreaker(prefix = "", model = "") {
   }
 }
 
+export function openKeyEditorModal(keyObj = null) {
+  store.settings.editingKey = keyObj ? JSON.parse(JSON.stringify(keyObj)) : null;
+  store.modals.keyEditor = true;
+}
+
+export async function postGatewayKeyAction(payload, okMsg) {
+  try {
+    const r = await fetch(buildUrl("/ops/keys"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false) throw new Error(d.error || ("HTTP " + r.status));
+    if (!store.settings.data) {
+      store.settings.data = { ok: true };
+      store.settings.loaded = true;
+    }
+    if (Array.isArray(d.gatewayKeys)) {
+      store.settings.data.gatewayKeys = d.gatewayKeys;
+    }
+    if (d.gatewayAuth) {
+      store.settings.data.gatewayAuth = d.gatewayAuth;
+    }
+    if (d.issuedKey) {
+      const matched = (d.gatewayKeys || []).find((x) => x.id === d.issuedKeyId);
+      store.settings.lastIssuedKey = {
+        id: d.issuedKeyId || "",
+        name: matched ? matched.name : "",
+        key: d.issuedKey,
+      };
+    }
+    markPersistedNow();
+    if (okMsg) toast(okMsg);
+    return true;
+  } catch (err) {
+    toast(t("common.saveFailed", { err: err.message }), "danger");
+    return false;
+  }
+}
+
 export function openSettingsPage(tab = null) {
   if (store.isGuest) return;
-  if (tab === "routes" || tab === "channels" || tab === "nodes" || tab === "pools" || tab === "rules") {
+  if (tab === "routes" || tab === "channels" || tab === "nodes" || tab === "pools" || tab === "keys" || tab === "rules") {
     store.modals.settings = false;
     store.page = "routes";
-    store.routesSubTab = tab === "nodes" || tab === "pools" ? "nodes" : (tab === "rules" ? "rules" : "channels");
+    store.routesSubTab = tab === "nodes" || tab === "pools"
+      ? "nodes"
+      : (tab === "keys" ? "keys" : (tab === "rules" ? "rules" : "channels"));
     loadSettingsCenter(false);
     return;
   }

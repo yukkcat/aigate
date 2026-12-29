@@ -490,6 +490,9 @@ impl RouteBreakerManager {
         let rt = guard.entry(prefix.to_string()).or_default();
         if let Some(er) = rt.entries.get_mut(entry_id) {
             if let Some(be) = er.models.get_mut(model_key) {
+                if be.open_until_ms > 0 && !was_probe {
+                    return None;
+                }
                 let was_open = was_probe || be.open_until_ms > 0;
                 be.consecutive_failures = 0;
                 be.open_until_ms = 0;
@@ -523,6 +526,9 @@ impl RouteBreakerManager {
         let rt = guard.entry(prefix.to_string()).or_default();
         if let Some(er) = rt.entries.get_mut(entry_id) {
             if let Some(be) = er.models.get_mut(model_key) {
+                if be.open_until_ms > 0 && !was_probe {
+                    return None;
+                }
                 let was_open = was_probe || be.open_until_ms > 0;
                 be.consecutive_failures = 0;
                 be.probe_in_flight = false;
@@ -883,6 +889,41 @@ mod tests {
         assert_eq!(rec_ev.kind, "circuit_recovered");
         assert!(rec_ev.summary.contains("熔断恢复"));
         assert!(mgr.snapshot_for_route_at("/test", t0 + 63_000).open_breakers.is_empty());
+    }
+
+    #[test]
+    fn pre_trip_inflight_completion_does_not_clear_open_breaker() {
+        let mgr = RouteBreakerManager::new();
+        let rc = test_route(true, 2, 300, 0);
+        let e1 = rc.upstreams[0].clone();
+        let t0 = 1_700_000_000_000i64;
+
+        // Slow image request #1 enters BEFORE the breaker trips (`is_probe == false`)
+        let slow_inflight = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "pro-image", true, t0) {
+            UpstreamLeaseDecision::Acquired(g) => {
+                assert!(!g.is_probe());
+                g
+            }
+            _ => panic!("expected Acquired for pre-trip request"),
+        };
+
+        // Two fast 429 requests trip the 300s circuit breaker at t0 + 5s
+        for _ in 0..2 {
+            let g = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "pro-image", true, t0 + 5_000) {
+                UpstreamLeaseDecision::Acquired(g) => g,
+                _ => panic!("expected Acquired"),
+            };
+            let _ = g.record_failure(429, "HTTP 429 quota exhausted");
+        }
+        assert_eq!(mgr.snapshot_for_route_at("/test", t0 + 6_000).open_breakers.len(), 1);
+
+        // Slow pre-trip request finishes with 200 OK at t0 + 7s -> MUST NOT clear the open breaker!
+        assert!(slow_inflight.record_success().is_none());
+        assert_eq!(mgr.snapshot_for_route_at("/test", t0 + 7_000).open_breakers.len(), 1);
+        assert!(matches!(
+            mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "pro-image", true, t0 + 10_000),
+            UpstreamLeaseDecision::Skipped(UpstreamSkipReason::CircuitOpen { .. })
+        ));
     }
 
     #[test]

@@ -244,6 +244,7 @@ async fn direct_peer_guard_middleware(
         )
             .into_response();
     }
+    req.extensions_mut().insert(aigate::relay::TrustedDirectPeer(ip));
     let site_hdr = cfg.header_site();
     if !req.headers().contains_key(site_hdr.as_str()) && !req.headers().contains_key("x-site") {
         let site_tag = cfg.classify_peer_site(ip);

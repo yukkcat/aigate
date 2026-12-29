@@ -2,6 +2,22 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.3.0] - 2026-12-30
+
+### 虚拟网关密钥（`sk-aigate-...`）统一入站鉴权、无前缀根路径 `/v1` 与 `/v1beta` 聚合路由及熔断器修复
+
+- **新增虚拟网关密钥（`GatewayKeyEntry`，`sk-<brand>-<36 Base62>`）与入站安全基线**：
+  - 支持在 `config.toml`（`[[gateway_keys]]`）或控制台「路由网关 -> 网关密钥」在线签发、轮换、启停和删除统一虚拟网关密钥，单枚密钥即可聚合调用多条异构上游与自建号池，同时完整兼容纯商业外部 BYOK 直通路由；
+  - 默认开启托管路由强制鉴权（`require_gateway_key = true`），公网未授权请求（含伪造 `X-Forwarded-For: 127.0.0.1` / `X-Real-IP` / `CF-Connecting-IP` 请求头）访问任何绑定了上游密钥或自建池的路由均严格拦截并返回 `401`；同步提供 `allow_trusted_peers_compat`（默认 `true`）平滑过渡兼容开关，支持已校验 TCP 对端的 `:18780` 专线端口、本机无代理回环及显式 `DIRECT_PEER_ALLOW_IPS` 白名单节点在切换期内零掉单过渡，切完后可一键关闭；
+  - 每枚网关密钥独立支持监控站点归因（`site`）、允许路由范围（`allowed_routes`）、模型通配符白名单（`allowed_models`）、单密钥实时并发上限（`max_inflight` + RAII 槽位自动回收）及调用统计持久化；出站前彻底剥离 `Authorization`、`x-goog-api-key` 与 `?key=` 中的虚拟密钥明文，确保 `sk-aigate-...` 永不泄露至任何第三方上游。
+- **新增标准无前缀根路径 `/v1/*`、`/v1beta/*` 聚合自动路由与模型目录合成**：
+  - 客户端可直接将标准 OpenAI / Google GenAI SDK 的 Base URL 指向网关根路径（`https://<host>/v1` 或 `https://<host>`），按密钥 `default_route`、请求路径协议特征、异步视频/任务粘性绑定或模型映射自动分发至对应转发路由；
+  - 根路径 `GET /v1/models` 与 `GET /v1beta/models` 自动跨当前网关密钥授权的全部路由与上游池合成去重并按 `allowed_models` 过滤后的标准模型目录。
+- **修复三态熔断器被跳闸前慢请求提前误恢复的竞态问题**：
+  - 修复 `src/ops/circuit.rs` 中当某模型在 `t1` 已触发连续故障熔断进入冷却期后，跳闸前已在途的慢请求（`was_probe == false`）在 `t2` 返回成功或排除状态码时误清空 `open_until_ms` 的问题；现严格限定仅冷却到期后的 `Half-Open` 单兵探活请求（`was_probe == true`）或管理员手动重置可解除熔断。
+- **新增控制台「网关密钥」子标签页、`KeyEditorModal` 与 9 国语言 100% 词条对齐**：
+  - 在 `RoutesPage.vue` 新增「网关密钥」管理视图（支持卡片/表格双视图、标准 `/v1` 聚合入口一键复制、托管路由强制鉴权与受信任节点兼容开关、首次签发/轮换一次性明文复制横幅），并补齐 9 国语言（每套 `1243` 项词条，`0` 缺失）及全链路端到端测试（`107/107` 全部通过）。
+
 ## [v0.2.0] - 2026-12-26
 
 ### 统一平级上游调度引擎、上游全局物理并发上限与路由/渠道弹窗精简重构

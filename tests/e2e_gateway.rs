@@ -13873,3 +13873,545 @@ async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap(
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[tokio::test]
+async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
+    use tokio::sync::Notify;
+
+    let tmp_dir = std::env::temp_dir().join(format!("aigate_gk_e2e_{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Mock 1: OpenAI pool upstream recording exact received auth/query
+    let oai_seen: Arc<parking_lot::Mutex<Vec<(String, String, String)>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let oai_hold = Arc::new(parking_lot::Mutex::new(false));
+    let oai_entered = Arc::new(Notify::new());
+    let oai_release = Arc::new(Notify::new());
+    let seen_oai_cl = oai_seen.clone();
+    let hold_oai_cl = oai_hold.clone();
+    let ent_oai_cl = oai_entered.clone();
+    let rel_oai_cl = oai_release.clone();
+
+    let oai_mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let seen = seen_oai_cl.clone();
+        let hold = hold_oai_cl.clone();
+        let ent = ent_oai_cl.clone();
+        let rel = rel_oai_cl.clone();
+        async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let gk = req
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let uri_q = req.uri().path_and_query().map(|pq| pq.as_str()).unwrap_or("").to_string();
+            seen.lock().push((auth, gk, uri_q.clone()));
+            if *hold.lock() {
+                ent.notify_one();
+                rel.notified().await;
+            }
+            let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+            if uri_q.contains("/chat/completions") {
+                Json(json!({
+                    "id": "chatcmpl-gk-1",
+                    "object": "chat.completion",
+                    "choices": [{ "index": 0, "message": { "role": "assistant", "content": "ok-from-oai" }, "finish_reason": "stop" }]
+                }))
+                .into_response()
+            } else {
+                Json(json!({
+                    "created": 1700000000,
+                    "upstream": "oai_pool",
+                    "data": [{ "b64_json": png_b64 }]
+                }))
+                .into_response()
+            }
+        }
+    });
+    let l_oai = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_oai = format!("http://{}", l_oai.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(l_oai, oai_mock).await;
+    });
+
+    // Mock 2: Gemini Dual pool upstream recording exact received auth/query
+    let gem_seen: Arc<parking_lot::Mutex<Vec<(String, String, String)>>> =
+        Arc::new(parking_lot::Mutex::new(Vec::new()));
+    let seen_gem_cl = gem_seen.clone();
+    let gem_mock = Router::new().fallback(move |req: axum::extract::Request| {
+        let seen = seen_gem_cl.clone();
+        async move {
+            let auth = req
+                .headers()
+                .get("authorization")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let gk = req
+                .headers()
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("")
+                .to_string();
+            let uri_q = req.uri().path_and_query().map(|pq| pq.as_str()).unwrap_or("").to_string();
+            seen.lock().push((auth, gk, uri_q));
+            let png_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+            Json(json!({
+                "candidates": [{
+                    "content": {
+                        "role": "model",
+                        "parts": [{
+                            "inlineData": { "mimeType": "image/png", "data": png_b64 }
+                        }]
+                    }
+                }]
+            }))
+            .into_response()
+        }
+    });
+    let l_gem = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let orig_gem = format!("http://{}", l_gem.local_addr().unwrap());
+    tokio::spawn(async move {
+        let _ = axum::serve(l_gem, gem_mock).await;
+    });
+
+    let gw_l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gw_addr = gw_l.local_addr().unwrap();
+    let gw_base = format!("http://{}", gw_addr);
+
+    let data_dir = tmp_dir.join("data");
+    std::fs::create_dir_all(&data_dir).unwrap();
+
+    let cfg_arc = Arc::new(AppConfig {
+        run_mode: RunMode::All,
+        host: "127.0.0.1".into(),
+        port: gw_addr.port(),
+        direct_peer_host: "127.0.0.1".into(),
+        direct_peer_port: 0,
+        direct_peer_allow_ips: HashSet::from(["198.51.100.10".to_string()]),
+        dedicated_peer_ips: HashSet::new(),
+        monitor_host: "127.0.0.1".into(),
+        monitor_port: 0,
+        brand_title: "AIGate".into(),
+        brand_slug: "aigate".into(),
+        brand_logo_path: None,
+        bridge_secret: "gk_bridge_sec".into(),
+        ops_token: "gk_ops_tok".into(),
+        internal_ops_key: "gk_int_tok".into(),
+        tasks_dir: data_dir.join("tasks"),
+        data_dir: data_dir.clone(),
+        local_storage_dir: data_dir.join("storage"),
+        public_media_origin: gw_base.clone(),
+        public_image_origin: gw_base.clone(),
+        public_dashboard_base: gw_base.clone(),
+        r2: R2Config {
+            account_id: String::new(),
+            endpoint: String::new(),
+            region: "auto".into(),
+            access_key_id: String::new(),
+            secret_access_key: String::new(),
+            media_bucket: String::new(),
+            image_bucket: String::new(),
+        },
+        gemini_primary_origin: orig_gem.clone(),
+        fallback_origin: String::new(),
+        fallback_keys: Vec::new(),
+        fallback_key_cursor: AtomicUsize::new(0),
+        fallback_timeout_ms: 15_000,
+        routes: Vec::new(),
+        fallback_group_defs: Vec::new(),
+        allowed_upstream_origins: HashSet::from([orig_oai.clone(), orig_gem.clone()]),
+        gemini_primary_model_map: HashMap::new(),
+        oai_primary_model_map: HashMap::new(),
+        self_pool_model_map: HashMap::new(),
+        controls: RwLock::new(RuntimeControls::default()),
+        scrubber: UpstreamScrubber::new(&[], &[], "aigate"),
+        feishu: FeishuConfig {
+            app_id: String::new(),
+            app_secret: String::new(),
+            group_chat_id: String::new(),
+            receive_id: String::new(),
+            receive_id_type: "open_id".into(),
+            webhook_url: String::new(),
+            verify_token: String::new(),
+            encrypt_key: String::new(),
+        },
+        media_bridge_poll_origin: gw_base.clone(),
+        dedicated_site_origin: String::new(),
+        dedicated_site_ops_key: String::new(),
+        api_site_origin: String::new(),
+        api_site_ops_key: String::new(),
+        backfill_image_usage: false,
+        hot: RwLock::new(None),
+        web_overrides_cache: RwLock::new(None),
+        persist_seq: std::sync::atomic::AtomicU64::new(1),
+    });
+    std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
+
+    let http = Client::new();
+    let ops = OpsState::new(cfg_arc.clone(), http.clone());
+    let storage = MediaStorage::new(cfg_arc.clone(), http.clone());
+    let tasks = TaskStore::new(cfg_arc.tasks_dir.clone(), 3600);
+    let gw_state = GatewayState {
+        cfg: cfg_arc.clone(),
+        http: http.clone(),
+        storage,
+        tasks,
+        ops: ops.clone(),
+    };
+    let app = build_full_gateway_router(gw_state, ops);
+    tokio::spawn(async move {
+        let _ = axum::serve(gw_l, app.into_make_service_with_connect_info::<SocketAddr>()).await;
+    });
+
+    // Register 2 managed upstream pools (OpenAI + Gemini) and 2 routes (/openai + /banana)
+    let p_oai: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({
+            "action": "add",
+            "name": "Managed OAI Pool",
+            "site": "shared",
+            "provider": "relay-only",
+            "origin": orig_oai,
+            "authKey": "sk-pool-oai-real",
+            "modelMap": { "gpt-image-1": "gpt-image-1", "gpt-4o-mini": "gpt-4o-mini" }
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    let p_oai_id = p_oai["pools"].as_array().unwrap()[0]["id"].as_str().unwrap().to_string();
+
+    let p_gem: Value = http
+        .post(format!("{}/ops/pools", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({
+            "action": "add",
+            "name": "Managed Gemini Pool",
+            "site": "shared",
+            "provider": "relay-only",
+            "origin": orig_gem,
+            "authKey": "sk-pool-gem-real",
+            "modelMap": { "gemini-3-pro-image-preview": "gemini-3-pro-image-preview" }
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    let p_gem_id = p_gem["pools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "Managed Gemini Pool")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let save_routes = http
+        .post(format!("{}/ops/settings", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({
+            "section": "routes",
+            "routes": [
+                {
+                    "id": "openai",
+                    "label": "OpenAI Route",
+                    "prefix": "/openai",
+                    "kind": "openai",
+                    "rule": "openai-standard",
+                    "upstreams": [{ "priority": 1, "weight": 1, "pool_id": p_oai_id, "enabled": true }]
+                },
+                {
+                    "id": "banana",
+                    "label": "Banana Gemini Route",
+                    "prefix": "/banana",
+                    "kind": "gemini_dual",
+                    "dual_protocol": true,
+                    "upstreams": [{ "priority": 1, "weight": 1, "pool_id": p_gem_id, "enabled": true }]
+                }
+            ]
+        }))
+        .send().await.unwrap();
+    assert_eq!(save_routes.status(), 200);
+
+    // 1. Untrusted public requests (even spoofing X-Forwarded-For: 127.0.0.1) MUST be rejected with 401!
+    let spoof1 = http
+        .post(format!("{}/openai/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer random-attacker-key")
+        .header("X-Real-IP", "203.0.113.88")
+        .header("X-Forwarded-For", "127.0.0.1")
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send().await.unwrap();
+    assert_eq!(spoof1.status(), StatusCode::UNAUTHORIZED);
+
+    let spoof_loopback_hdr = http
+        .post(format!("{}/banana/v1beta/models/gemini-3-pro-image-preview:generateContent", gw_base))
+        .header("x-goog-api-key", "random-attacker-key")
+        .header("X-Real-IP", "127.0.0.1")
+        .json(&json!({ "contents": [{ "parts": [{ "text": "cat" }] }] }))
+        .send().await.unwrap();
+    assert_eq!(
+        spoof_loopback_hdr.status(),
+        StatusCode::UNAUTHORIZED,
+        "127.0.0.1 inside X-Real-IP / XFF must NEVER be trusted"
+    );
+
+    let spoof_root_models = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("X-Real-IP", "203.0.113.88")
+        .send().await.unwrap();
+    assert_eq!(spoof_root_models.status(), StatusCode::UNAUTHORIZED);
+
+    // Explicitly configured peer IP (198.51.100.10) passes during trusted-peer compat window
+    let peer_ok = http
+        .post(format!("{}/openai/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer legacy-peer-placeholder")
+        .header("X-Real-IP", "198.51.100.10")
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send().await.unwrap();
+    assert_eq!(peer_ok.status(), StatusCode::OK);
+
+    // 2. Create an omni Gateway Key (`sk-aigate-...`) via POST /ops/keys
+    let create_omni: Value = http
+        .post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({
+            "action": "save",
+            "generate": true,
+            "keyEntry": {
+                "name": "Omni Master Key",
+                "site": "api",
+                "allowedRoutes": ["*"],
+                "allowedModels": [],
+                "maxInflight": 0
+            }
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(create_omni["ok"], true);
+    let omni_secret = create_omni["issuedKey"].as_str().expect("must return issuedKey once").to_string();
+    let omni_id = create_omni["issuedKeyId"].as_str().unwrap().to_string();
+    assert!(omni_secret.starts_with("sk-aigate-"), "unexpected key format: {}", omni_secret);
+
+    // Verify GET /ops/keys and GET /ops/settings NEVER leak plaintext secret and contain zero middle dots
+    let list_keys_text = http
+        .get(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .send().await.unwrap().text().await.unwrap();
+    assert!(!list_keys_text.contains(&omni_secret), "GET /ops/keys must never leak plaintext key!");
+    assert!(!list_keys_text.contains('\u{00b7}'));
+    let list_keys: Value = serde_json::from_str(&list_keys_text).unwrap();
+    assert_eq!(list_keys["gatewayKeys"][0]["hasKey"], true);
+    assert!(list_keys["gatewayKeys"][0]["maskedKey"].as_str().unwrap().contains("****"));
+
+    // 3. Turn OFF trusted-peer compat -> even unproxied localhost & 198.51.100.10 MUST now require sk-aigate-...!
+    let lock_down: Value = http
+        .post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({ "action": "policy", "allowTrustedPeersCompat": false }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(lock_down["gatewayAuth"]["allowTrustedPeersCompat"], false);
+
+    let local_no_gk = http
+        .post(format!("{}/openai/v1/chat/completions", gw_base))
+        .header("Authorization", "Bearer legacy-peer-placeholder")
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "hi" }] }))
+        .send().await.unwrap();
+    assert_eq!(local_no_gk.status(), StatusCode::UNAUTHORIZED);
+
+    // 4. Prefix-less Root `/v1/models` & `/v1beta/models` + smart model/protocol auto-routing with `omni_secret`
+    oai_seen.lock().clear();
+    gem_seen.lock().clear();
+
+    let v1_models: Value = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .header("X-Real-IP", "203.0.113.88")
+        .send().await.unwrap().json().await.unwrap();
+    let model_ids: Vec<&str> = v1_models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(model_ids.contains(&"gpt-image-1"));
+    assert!(model_ids.contains(&"gemini-3-pro-image-preview"));
+
+    // Root POST /v1/chat/completions -> auto-routes to /openai, swaps in sk-pool-oai-real, never leaks omni_secret
+    let root_chat = http
+        .post(format!("{}/v1/chat/completions", gw_base))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .header("X-Real-IP", "203.0.113.88")
+        .json(&json!({ "model": "gpt-4o-mini", "messages": [{ "role": "user", "content": "ping" }] }))
+        .send().await.unwrap();
+    assert_eq!(root_chat.status(), StatusCode::OK);
+
+    // Root POST /v1/images/generations with gemini model -> auto-routes to /banana!
+    let root_gem_oai = http
+        .post(format!("{}/v1/images/generations", gw_base))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .header("X-Real-IP", "203.0.113.88")
+        .json(&json!({ "model": "gemini-3-pro-image-preview", "prompt": "a dino" }))
+        .send().await.unwrap();
+    assert_eq!(root_gem_oai.status(), StatusCode::OK);
+
+    // Root POST /v1beta/models/...:generateContent?key=<omni_secret> -> auto-routes to /banana & strips ?key=
+    let root_gem_native = http
+        .post(format!(
+            "{}/v1beta/models/gemini-3-pro-image-preview:generateContent?key={}",
+            gw_base, omni_secret
+        ))
+        .header("X-Real-IP", "203.0.113.88")
+        .json(&json!({ "contents": [{ "parts": [{ "text": "a dino" }] }] }))
+        .send().await.unwrap();
+    assert_eq!(root_gem_native.status(), StatusCode::OK);
+
+    // Verify ZERO leakage of `omni_secret` in every recorded upstream request!
+    for (auth, gk, uri_q) in oai_seen.lock().iter() {
+        assert_eq!(auth, "Bearer sk-pool-oai-real");
+        assert!(!auth.contains(&omni_secret));
+        assert!(!gk.contains(&omni_secret));
+        assert!(!uri_q.contains(&omni_secret));
+    }
+    assert_eq!(gem_seen.lock().len(), 2);
+    for (auth, gk, uri_q) in gem_seen.lock().iter() {
+        assert!(auth.contains("sk-pool-gem-real") || gk == "sk-pool-gem-real");
+        assert!(!auth.contains(&omni_secret));
+        assert!(!gk.contains(&omni_secret));
+        assert!(!uri_q.contains(&omni_secret), "query key must be scrubbed: {}", uri_q);
+    }
+
+    // 5. Async image submit + poll ownership isolation with `omni_secret`
+    let async_sub: Value = http
+        .post(format!("{}/v1/images/tasks", gw_base))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .header("X-Real-IP", "203.0.113.88")
+        .json(&json!({ "model": "gpt-image-1", "prompt": "async dino" }))
+        .send().await.unwrap().json().await.unwrap();
+    let task_id = async_sub["id"].as_str().expect("must create async task").to_string();
+
+    // 6. Scoped Key: route ACL (403), model allowlist (403), maxInflight=1 (429), and task ownership isolation (404)
+    let create_scoped: Value = http
+        .post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({
+            "action": "save",
+            "generate": true,
+            "keyEntry": {
+                "name": "Scoped OAI Key",
+                "allowedRoutes": ["/openai"],
+                "allowedModels": ["gpt-*"],
+                "maxInflight": 1
+            }
+        }))
+        .send().await.unwrap().json().await.unwrap();
+    let scoped_secret = create_scoped["issuedKey"].as_str().unwrap().to_string();
+    let scoped_id = create_scoped["issuedKeyId"].as_str().unwrap().to_string();
+
+    // Scoped key cannot read omni_secret's async task -> 404
+    let wrong_owner_poll = http
+        .get(format!("{}/v1/images/tasks/{}", gw_base, task_id))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .send().await.unwrap();
+    assert_eq!(wrong_owner_poll.status(), StatusCode::NOT_FOUND);
+
+    // Owner omni_secret CAN poll its async task -> 200
+    let owner_poll = http
+        .get(format!("{}/v1/images/tasks/{}", gw_base, task_id))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .send().await.unwrap();
+    assert_eq!(owner_poll.status(), StatusCode::OK);
+
+    // Scoped key hitting /banana -> 403
+    let forbidden_route = http
+        .post(format!("{}/banana/v1/images/generations", gw_base))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .json(&json!({ "model": "gpt-image-1", "prompt": "nope" }))
+        .send().await.unwrap();
+    assert_eq!(forbidden_route.status(), StatusCode::FORBIDDEN);
+
+    // Scoped key requesting non-matching model `gemini-3-pro-image-preview` on /v1 -> 403
+    let forbidden_model = http
+        .post(format!("{}/v1/images/generations", gw_base))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .json(&json!({ "model": "gemini-3-pro-image-preview", "prompt": "nope" }))
+        .send().await.unwrap();
+    assert_eq!(forbidden_model.status(), StatusCode::FORBIDDEN);
+
+    // Scoped key `/v1/models` lists ONLY gpt-* models!
+    let scoped_models: Value = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .send().await.unwrap().json().await.unwrap();
+    let scoped_ids: Vec<&str> = scoped_models["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["id"].as_str())
+        .collect();
+    assert!(scoped_ids.contains(&"gpt-image-1"));
+    assert!(!scoped_ids.contains(&"gemini-3-pro-image-preview"));
+
+    // Per-key maxInflight = 1 enforcement -> 2nd concurrent call returns 429!
+    *oai_hold.lock() = true;
+    let h_hold = http.clone();
+    let b_hold = gw_base.clone();
+    let s_hold = scoped_secret.clone();
+    let inflight_req = tokio::spawn(async move {
+        h_hold
+            .post(format!("{}/v1/images/generations", b_hold))
+            .header("Authorization", format!("Bearer {}", s_hold))
+            .json(&json!({ "model": "gpt-image-1", "prompt": "slot1" }))
+            .send()
+            .await
+            .unwrap()
+    });
+    oai_entered.notified().await;
+
+    let over_cap = http
+        .post(format!("{}/v1/images/generations", gw_base))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .json(&json!({ "model": "gpt-image-1", "prompt": "slot2" }))
+        .send().await.unwrap();
+    assert_eq!(over_cap.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    *oai_hold.lock() = false;
+    oai_release.notify_one();
+    assert_eq!(inflight_req.await.unwrap().status(), StatusCode::OK);
+
+    // Disable key -> 401; Rotate omni key -> old key 401, new key 200!
+    http.post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({ "action": "toggle", "id": scoped_id, "enabled": false }))
+        .send().await.unwrap();
+    let disabled_resp = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("Authorization", format!("Bearer {}", scoped_secret))
+        .send().await.unwrap();
+    assert_eq!(disabled_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let rotated: Value = http
+        .post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({ "action": "rotate", "id": omni_id }))
+        .send().await.unwrap().json().await.unwrap();
+    let new_omni_secret = rotated["issuedKey"].as_str().unwrap().to_string();
+    assert_ne!(new_omni_secret, omni_secret);
+
+    let old_omni_resp = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("Authorization", format!("Bearer {}", omni_secret))
+        .send().await.unwrap();
+    assert_eq!(old_omni_resp.status(), StatusCode::UNAUTHORIZED);
+
+    let new_omni_resp = http
+        .get(format!("{}/v1/models", gw_base))
+        .header("Authorization", format!("Bearer {}", new_omni_secret))
+        .send().await.unwrap();
+    assert_eq!(new_omni_resp.status(), StatusCode::OK);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

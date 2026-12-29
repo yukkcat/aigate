@@ -50,6 +50,395 @@ pub struct ResolvedMediaInput {
     pub ext: String,
 }
 
+/// Unforgeable Axum request extension inserted by `direct_peer_guard_middleware` on the dedicated
+/// direct-peer TCP listener (`:18780`) after verifying the raw TCP peer `SocketAddr`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrustedDirectPeer(pub std::net::IpAddr);
+
+/// Harmless internal placeholder replacing validated `sk-aigate-...` secrets before entering
+/// upstream relay handlers so virtual gateway keys can never leak to third-party origins.
+pub const INTERNAL_GK_PLACEHOLDER_KEY: &str = "sk-aigate-local-internal";
+
+/// Evaluates whether an unauthenticated (no `sk-aigate-...` Gateway Key) request came from a
+/// genuinely trusted internal peer (direct-peer TCP listener, unproxied loopback/LAN socket,
+/// or explicitly configured `DIRECT_PEER_ALLOW_IPS` via local reverse-proxy `$remote_addr`),
+/// strictly rejecting spoofed `X-Forwarded-For: 127.0.0.1` / `CF-Connecting-IP` headers.
+pub fn is_trusted_peer_request(req: &Request, cfg: &AppConfig) -> bool {
+    if req.extensions().get::<TrustedDirectPeer>().is_some() {
+        return true;
+    }
+    let headers = req.headers();
+    let cf_ip = headers
+        .get("cf-connecting-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let x_real = headers
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let xff = headers
+        .get("x-forwarded-for")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+    let fwd = headers
+        .get("forwarded")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty());
+
+    let has_proxy_headers = cf_ip.is_some() || x_real.is_some() || xff.is_some() || fwd.is_some();
+    if !has_proxy_headers {
+        if let Some(axum::extract::ConnectInfo(remote_addr)) =
+            req.extensions().get::<axum::extract::ConnectInfo<std::net::SocketAddr>>()
+        {
+            return cfg.is_allowed_direct_peer_ip(remote_addr.ip());
+        }
+        // In-process Router test harness without `into_make_service_with_connect_info` and zero proxy headers
+        return true;
+    }
+
+    // Proxy headers present: NEVER trust loopback/private ranges in headers; every present edge IP
+    // must match an explicitly configured peer IP in `direct_peer_allow_ips` / `dedicated_peer_ips`.
+    if fwd.is_some() && x_real.is_none() && cf_ip.is_none() {
+        return false;
+    }
+    let mut checked_any = false;
+    for candidate in [x_real, cf_ip] {
+        if let Some(raw_ip) = candidate {
+            let Ok(parsed) = raw_ip.parse::<std::net::IpAddr>() else {
+                return false;
+            };
+            if !cfg.is_explicitly_configured_peer_ip(parsed) {
+                return false;
+            }
+            checked_any = true;
+        }
+    }
+    if !checked_any {
+        if let Some(xff_str) = xff {
+            let Some(first_hop) = xff_str.split(',').next().map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+                return false;
+            };
+            let Ok(parsed) = first_hop.parse::<std::net::IpAddr>() else {
+                return false;
+            };
+            return cfg.is_explicitly_configured_peer_ip(parsed);
+        }
+        return false;
+    }
+    true
+}
+
+pub fn is_root_standard_api_path(clean_path: &str) -> bool {
+    clean_path == "/v1"
+        || clean_path.starts_with("/v1/")
+        || clean_path.starts_with("/v1beta/")
+        || clean_path.starts_with("/v1alpha/")
+        || clean_path.starts_with("/upload/v1beta/")
+        || clean_path.starts_with("/upload/v1alpha/")
+}
+
+fn extract_model_from_url_path(path: &str) -> Option<String> {
+    let idx = path.find("/models/")?;
+    let after = &path[idx + "/models/".len()..];
+    let raw = after
+        .split([':', '/', '?'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if raw.is_empty() {
+        None
+    } else {
+        Some(percent_decode_utf8(raw))
+    }
+}
+
+fn scan_json_model_fast_slice(slice: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(slice);
+    let mut rest = text.as_ref();
+    while let Some(pos) = rest.find("\"model\"") {
+        let after_key = &rest[pos + 7..];
+        let trimmed = after_key.trim_start();
+        if let Some(after_colon) = trimmed.strip_prefix(':') {
+            let val_start = after_colon.trim_start();
+            if let Some(after_quote) = val_start.strip_prefix('"') {
+                let mut out = String::new();
+                let mut chars = after_quote.chars();
+                while let Some(c) = chars.next() {
+                    if c == '\\' {
+                        if let Some(esc) = chars.next() {
+                            out.push(esc);
+                        }
+                    } else if c == '"' {
+                        let m = out.trim();
+                        if !m.is_empty() && m.len() <= 160 {
+                            return Some(m.to_string());
+                        }
+                        break;
+                    } else {
+                        out.push(c);
+                        if out.len() > 160 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        rest = after_key;
+    }
+    None
+}
+
+fn scan_multipart_model_fast(bytes: &[u8]) -> Option<String> {
+    let window = &bytes[..bytes.len().min(64 * 1024)];
+    let text = String::from_utf8_lossy(window);
+    for marker in ["name=\"model\"", "name='model'"] {
+        if let Some(idx) = text.find(marker) {
+            let after = &text[idx + marker.len()..];
+            if let Some(sep_pos) = after.find("\r\n\r\n").or_else(|| after.find("\n\n")) {
+                let skip = if after[sep_pos..].starts_with("\r\n\r\n") { 4 } else { 2 };
+                let val_region = &after[sep_pos + skip..];
+                let line = val_region.lines().next().unwrap_or("").trim();
+                if !line.is_empty() && !line.starts_with("--") && line.len() <= 160 {
+                    return Some(line.to_string());
+                }
+            }
+        }
+    }
+    if let Some(idx) = text.find("name=\"__payload\"") {
+        let after = &text[idx..];
+        if let Some(m) = scan_json_model_fast_slice(after.as_bytes()) {
+            return Some(m);
+        }
+    }
+    None
+}
+
+pub fn peek_request_model_hint(clean_path: &str, headers: &HeaderMap, body_opt: Option<&Bytes>) -> String {
+    if let Some(m) = extract_model_from_url_path(clean_path) {
+        return m;
+    }
+    let Some(bytes) = body_opt else {
+        return String::new();
+    };
+    if bytes.is_empty() {
+        return String::new();
+    }
+    let ct = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if ct.contains("multipart/form-data") {
+        return scan_multipart_model_fast(bytes).unwrap_or_default();
+    }
+    if bytes.len() <= 256 * 1024 {
+        if let Ok(v) = serde_json::from_slice::<Value>(bytes) {
+            if let Some(m) = v.get("model").and_then(|x| x.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+                return m.to_string();
+            }
+        }
+        return String::new();
+    }
+    let head_end = bytes.len().min(32 * 1024);
+    if let Some(m) = scan_json_model_fast_slice(&bytes[..head_end]) {
+        return m;
+    }
+    let tail_start = bytes.len().saturating_sub(32 * 1024);
+    scan_json_model_fast_slice(&bytes[tail_start..]).unwrap_or_default()
+}
+
+fn strip_query_key_param(raw_query: Option<&str>) -> String {
+    let Some(q) = raw_query else {
+        return String::new();
+    };
+    let kept: Vec<&str> = q
+        .trim_start_matches('?')
+        .split('&')
+        .filter(|kv| !kv.is_empty() && !kv.starts_with("key="))
+        .collect();
+    if kept.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", kept.join("&"))
+    }
+}
+
+async fn resolve_root_standard_route(
+    state: &GatewayState,
+    clean_path: &str,
+    headers: &HeaderMap,
+    model_hint: &str,
+    gk_opt: Option<&crate::config::GatewayKeyEntry>,
+) -> Result<crate::config::RouteConfig, Response> {
+    let all_active = state.cfg.active_routes();
+    let mut candidates: Vec<crate::config::RouteConfig> = all_active
+        .iter()
+        .filter(|r| !r.internal_alias && gk_opt.map_or(true, |gk| gk.allows_route(&r.prefix)))
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        candidates = all_active
+            .into_iter()
+            .filter(|r| gk_opt.map_or(true, |gk| gk.allows_route(&r.prefix)))
+            .collect();
+    }
+    if candidates.is_empty() {
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            "Gateway API key has no authorized routes",
+            "permission_error",
+        ));
+    }
+
+    // 1. Explicit caller route hint header (`X-Aigate-Route` / `X-Route-Prefix`)
+    if let Some(exp_pfx) = headers
+        .get("x-aigate-route")
+        .or_else(|| headers.get("x-route-prefix"))
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().trim_end_matches('/'))
+        .filter(|s| !s.is_empty())
+    {
+        let norm_exp = if exp_pfx.starts_with('/') {
+            exp_pfx.to_string()
+        } else {
+            format!("/{}", exp_pfx)
+        };
+        if let Some(found) = candidates.iter().find(|r| r.prefix.eq_ignore_ascii_case(&norm_exp)) {
+            return Ok(found.clone());
+        }
+        return Err(json_error(
+            StatusCode::FORBIDDEN,
+            &format!("Route `{}` is not available or not authorized for this key", norm_exp),
+            "permission_error",
+        ));
+    }
+
+    // 2. Sticky task / operation ID lookup for prefix-less video, operation & interaction polling
+    let sticky_id_opt = clean_path
+        .strip_prefix("/v1beta/operations/")
+        .or_else(|| clean_path.strip_prefix("/v1alpha/operations/"))
+        .or_else(|| clean_path.strip_prefix("/v1beta/interactions/"))
+        .or_else(|| clean_path.strip_prefix("/v1/interactions/"))
+        .or_else(|| clean_path.strip_prefix("/v1/videos/"))
+        .map(|rest| rest.split('/').next().unwrap_or("").trim())
+        .filter(|s| !s.is_empty());
+    if let Some(op_id) = sticky_id_opt {
+        for rc in &candidates {
+            if state.tasks.get_video_binding(&rc.prefix, op_id).await.is_some() {
+                return Ok(rc.clone());
+            }
+        }
+    }
+
+    let low_path = clean_path.to_ascii_lowercase();
+    let is_gemini_wire = low_path.starts_with("/v1beta/")
+        || low_path.starts_with("/v1alpha/")
+        || low_path.starts_with("/upload/v1beta/")
+        || low_path.starts_with("/upload/v1alpha/");
+    let is_video_wire = low_path == "/v1/videos"
+        || low_path.starts_with("/v1/videos/")
+        || low_path.contains("/video/")
+        || low_path.contains("/operations/")
+        || low_path.ends_with(":predictlongrunning");
+
+    let route_supports_wire = |rc: &crate::config::RouteConfig| -> bool {
+        let rule = state.cfg.resolve_route_rule(rc);
+        let is_gem_vid_rule = matches!(
+            rule.protocol.trim().to_ascii_lowercase().as_str(),
+            "gemini_video" | "gemini-video"
+        );
+        if is_video_wire {
+            return rule.video_async.is_active() || is_gem_vid_rule || matches!(rc.kind, RouteKind::GeminiDual);
+        }
+        if is_gemini_wire {
+            return matches!(rc.kind, RouteKind::GeminiDual) || is_gem_vid_rule;
+        }
+        true
+    };
+
+    // 3. Key's configured `default_route` (if compatible with the request wire protocol)
+    if let Some(gk) = gk_opt {
+        if !gk.default_route.trim().is_empty() {
+            if let Some(def_rc) = candidates
+                .iter()
+                .find(|r| r.prefix.eq_ignore_ascii_case(gk.default_route.trim()))
+            {
+                if route_supports_wire(def_rc)
+                    && (model_hint.is_empty()
+                        || state.ops.route_explicitly_matches_model(def_rc, model_hint)
+                        || !candidates
+                            .iter()
+                            .any(|other| other.prefix != def_rc.prefix && route_supports_wire(other) && state.ops.route_explicitly_matches_model(other, model_hint)))
+                {
+                    return Ok(def_rc.clone());
+                }
+            }
+        }
+    }
+
+    // 4. Single allowed route shortcut
+    if candidates.len() == 1 {
+        return Ok(candidates.remove(0));
+    }
+
+    // 5. Explicit model match across compatible routes
+    if !model_hint.is_empty() {
+        if let Some(matched) = candidates
+            .iter()
+            .find(|rc| route_supports_wire(rc) && state.ops.route_explicitly_matches_model(rc, model_hint))
+        {
+            return Ok(matched.clone());
+        }
+    }
+
+    // 6. Protocol & model-family heuristic fallback
+    let m_low = model_hint.trim().to_ascii_lowercase();
+    let looks_gemini_model = m_low.starts_with("gemini-")
+        || m_low.contains("banana")
+        || m_low.contains("imagen")
+        || m_low.starts_with("veo")
+        || state.cfg.gemini_primary_model_map.contains_key(&m_low)
+        || state.cfg.self_pool_model_map.contains_key(&m_low);
+
+    if is_video_wire {
+        if looks_gemini_model {
+            if let Some(rc) = candidates.iter().find(|r| {
+                let rule = state.cfg.resolve_route_rule(r);
+                matches!(
+                    rule.protocol.trim().to_ascii_lowercase().as_str(),
+                    "gemini_video" | "gemini-video"
+                ) || matches!(r.kind, RouteKind::GeminiDual)
+            }) {
+                return Ok(rc.clone());
+            }
+        }
+        if let Some(rc) = candidates.iter().find(|r| route_supports_wire(r)) {
+            return Ok(rc.clone());
+        }
+    }
+
+    if is_gemini_wire || looks_gemini_model {
+        if let Some(rc) = candidates
+            .iter()
+            .find(|r| matches!(r.kind, RouteKind::GeminiDual) && !r.is_self_pool)
+        {
+            return Ok(rc.clone());
+        }
+        if let Some(rc) = candidates.iter().find(|r| route_supports_wire(r)) {
+            return Ok(rc.clone());
+        }
+    }
+
+    if let Some(rc) = candidates.iter().find(|r| matches!(r.kind, RouteKind::OpenAi)) {
+        return Ok(rc.clone());
+    }
+    Ok(candidates.remove(0))
+}
+
 pub fn percent_decode_utf8(input: &str) -> String {
     if !input.contains('%') {
         return input.to_string();
@@ -926,11 +1315,235 @@ pub async fn handle_gateway_entry(State(state): State<GatewayState>, mut req: Re
             .into_response();
     }
 
-    let (inline_grp, path) = extract_inline_group_prefix(&raw_path);
+    // Never allow external callers to spoof internal GatewayKey state headers
+    req.headers_mut().remove("x-aigate-gk-authed");
+    req.headers_mut().remove("x-aigate-gk-id");
+    req.headers_mut().remove("x-aigate-caller-hash");
+
+    let (inline_grp, mut path) = extract_inline_group_prefix(&raw_path);
     if let Some(grp) = inline_grp {
         let enc = percent_encode_ascii_header(&grp);
         if let Ok(hv) = axum::http::HeaderValue::from_str(&enc) {
             req.headers_mut().insert("x-aigate-inline-group", hv);
+        }
+    }
+
+    let is_public_or_bridge_bypass = path.starts_with("/f/")
+        || path == "/relay"
+        || path == "/media/ingest"
+        || state
+            .cfg
+            .active_routes()
+            .iter()
+            .any(|r| !r.asset_proxy_prefix.trim().is_empty() && path.starts_with(r.asset_proxy_prefix.trim()));
+
+    let mut gk_lease_opt: Option<crate::ops::GatewayKeyLeaseGuard> = None;
+
+    if !is_public_or_bridge_bypass {
+        let method = req.method().clone();
+        let raw_query_str = req.uri().query().map(|q| format!("?{}", q)).unwrap_or_default();
+        let creds_opt = crate::relay::video_adapter::extract_unified_caller_credentials(req.headers(), &raw_query_str);
+        let matched_gk = creds_opt
+            .as_ref()
+            .and_then(|(_, raw_key)| state.cfg.find_matching_gateway_key(raw_key));
+
+        let is_async_img_root = path == "/async-image/submit"
+            || path == "/v1/images/tasks"
+            || path.starts_with("/async-image/tasks/")
+            || path.starts_with("/v1/images/tasks/");
+
+        let explicit_route_opt = state
+            .cfg
+            .active_routes()
+            .into_iter()
+            .find(|r| path == r.prefix || path.starts_with(&format!("{}/", r.prefix)));
+
+        let is_root_std = explicit_route_opt.is_none() && !is_async_img_root && is_root_standard_api_path(&path);
+
+        if explicit_route_opt.is_some() || is_async_img_root || is_root_std {
+            // Validate GatewayKey enabled status first before touching request body
+            if let Some(ref gk) = matched_gk {
+                if !gk.enabled {
+                    return json_error(
+                        StatusCode::UNAUTHORIZED,
+                        "Gateway API key is disabled",
+                        "authentication_error",
+                    );
+                }
+                if let Some(ref rc) = explicit_route_opt {
+                    if !gk.allows_route(&rc.prefix) {
+                        return json_error(
+                            StatusCode::FORBIDDEN,
+                            &format!("Gateway API key is not authorized for route `{}`", rc.prefix),
+                            "permission_error",
+                        );
+                    }
+                }
+            } else {
+                // Caller did NOT present a configured Gateway Key
+                let requires_key = if let Some(ref rc) = explicit_route_opt {
+                    state.cfg.active_require_gateway_key() && state.ops.route_is_managed(rc)
+                } else {
+                    state.cfg.active_require_gateway_key() && state.ops.any_route_is_managed()
+                };
+                if requires_key {
+                    let trusted_compat = state.cfg.active_allow_trusted_peers_compat()
+                        && is_trusted_peer_request(&req, &state.cfg);
+                    if !trusted_compat {
+                        return json_error(
+                            StatusCode::UNAUTHORIZED,
+                            "Invalid or missing gateway API key",
+                            "authentication_error",
+                        );
+                    }
+                }
+            }
+
+            // Handle root `GET /v1/models` and `GET /v1beta/models` aggregated model discovery directly
+            if is_root_std && (method == Method::GET || method == Method::HEAD) {
+                let norm_p = path.trim_end_matches('/');
+                if norm_p == "/v1/models" {
+                    let models = state.ops.aggregated_models_for_gateway_key(matched_gk.as_ref());
+                    let owned_by = state.cfg.brand_slug.clone();
+                    let data: Vec<Value> = models
+                        .into_iter()
+                        .map(|m| {
+                            json!({
+                                "id": m,
+                                "object": "model",
+                                "created": 1735689600,
+                                "owned_by": owned_by,
+                            })
+                        })
+                        .collect();
+                    return (
+                        StatusCode::OK,
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(json!({ "object": "list", "data": data })),
+                    )
+                        .into_response();
+                }
+                if norm_p == "/v1beta/models" || norm_p == "/v1alpha/models" {
+                    let models = state.ops.aggregated_models_for_gateway_key(matched_gk.as_ref());
+                    let data: Vec<Value> = models
+                        .into_iter()
+                        .map(|m| {
+                            json!({
+                                "name": format!("models/{}", m),
+                                "version": "001",
+                                "displayName": m,
+                                "supportedGenerationMethods": ["generateContent", "streamGenerateContent"],
+                            })
+                        })
+                        .collect();
+                    return (
+                        StatusCode::OK,
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(json!({ "models": data })),
+                    )
+                        .into_response();
+                }
+            }
+
+            // Peek model hint (reading body once in O(1) Bytes only when needed for model ACL or root auto-routing)
+            let needs_body_model_peek = extract_model_from_url_path(&path).is_none()
+                && !is_async_img_root
+                && matches!(method, Method::POST | Method::PUT | Method::PATCH)
+                && (is_root_std || matched_gk.as_ref().map_or(false, |gk| !gk.allowed_models.is_empty()));
+
+            let model_hint = if needs_body_model_peek {
+                let (parts, body) = req.into_parts();
+                match to_bytes(body, MAX_BODY_BYTES).await {
+                    Ok(bytes) => {
+                        let m = peek_request_model_hint(&path, &parts.headers, Some(&bytes));
+                        req = Request::from_parts(parts, Body::from(bytes));
+                        m
+                    }
+                    Err(_) => {
+                        return json_error(
+                            StatusCode::PAYLOAD_TOO_LARGE,
+                            "Request body exceeds maximum allowed size",
+                            "invalid_request_error",
+                        );
+                    }
+                }
+            } else {
+                peek_request_model_hint(&path, req.headers(), None)
+            };
+
+            if let Some(ref gk) = matched_gk {
+                if !model_hint.is_empty() && !gk.allows_model(&model_hint) {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        &format!("Gateway API key is not authorized for model `{}`", model_hint),
+                        "permission_error",
+                    );
+                }
+            }
+
+            // Resolve prefix-less root `/v1/*` / `/v1beta/*` to concrete target route prefix
+            if is_root_std {
+                match resolve_root_standard_route(&state, &path, req.headers(), &model_hint, matched_gk.as_ref()).await
+                {
+                    Ok(target_rc) => {
+                        path = format!("{}{}", target_rc.prefix, path);
+                    }
+                    Err(err_resp) => return err_resp,
+                }
+            }
+
+            // Acquire per-key concurrency lease, apply site attribution, and scrub virtual key before upstream relay
+            if let Some(gk) = matched_gk {
+                match state.ops.try_acquire_gateway_key_lease(&gk) {
+                    Ok(lease) => gk_lease_opt = Some(lease),
+                    Err(_) => {
+                        return json_error(
+                            StatusCode::TOO_MANY_REQUESTS,
+                            &format!(
+                                "Gateway API key concurrency limit reached (max_inflight={})",
+                                gk.max_inflight
+                            ),
+                            "rate_limit_error",
+                        );
+                    }
+                }
+
+                if !gk.site.trim().is_empty() {
+                    let resolved_site = state.ops.resolve_site_id(&gk.site);
+                    let site_val = if resolved_site == "all" {
+                        gk.site.trim().to_ascii_lowercase()
+                    } else {
+                        resolved_site
+                    };
+                    if let Ok(hv) = axum::http::HeaderValue::from_str(&site_val) {
+                        if let Ok(hn) = axum::http::header::HeaderName::from_bytes(state.cfg.header_site().as_bytes()) {
+                            req.headers_mut().insert(hn, hv.clone());
+                        }
+                        req.headers_mut().insert("x-site", hv);
+                    }
+                }
+
+                let caller_hash = TaskStore::hash_auth(&gk.key);
+                req.headers_mut()
+                    .insert("x-aigate-gk-authed", axum::http::HeaderValue::from_static("1"));
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&gk.id) {
+                    req.headers_mut().insert("x-aigate-gk-id", hv);
+                }
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&caller_hash) {
+                    req.headers_mut().insert("x-aigate-caller-hash", hv);
+                }
+                req.headers_mut().remove("x-goog-api-key");
+                if let Ok(hv) = axum::http::HeaderValue::from_str(&format!("Bearer {}", INTERNAL_GK_PLACEHOLDER_KEY)) {
+                    req.headers_mut().insert(header::AUTHORIZATION, hv);
+                }
+                if req.uri().query().map_or(false, |q| q.contains("key=")) {
+                    let clean_q = strip_query_key_param(req.uri().query());
+                    let next_uri_str = format!("{}{}", req.uri().path(), clean_q);
+                    if let Ok(next_uri) = next_uri_str.parse::<axum::http::Uri>() {
+                        *req.uri_mut() = next_uri;
+                    }
+                }
+            }
         }
     }
 
@@ -946,6 +1559,9 @@ pub async fn handle_gateway_entry(State(state): State<GatewayState>, mut req: Re
     } else {
         resp.status().as_u16()
     };
+    if let Some(mut gk_lease) = gk_lease_opt {
+        gk_lease.finish(metric_status);
+    }
     tracker.complete(metric_status);
     resp
 }

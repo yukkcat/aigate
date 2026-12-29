@@ -277,6 +277,58 @@ struct ChannelRouteStats {
     inflight: u64,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayKeyRuntimeStats {
+    #[serde(skip)]
+    pub inflight: usize,
+    #[serde(default)]
+    pub total_calls: u64,
+    #[serde(default)]
+    pub ok_calls: u64,
+    #[serde(default)]
+    pub err_calls: u64,
+    #[serde(default)]
+    pub rejected_429: u64,
+    #[serde(default)]
+    pub last_used_ms: i64,
+}
+
+pub struct GatewayKeyLeaseGuard {
+    ops: Arc<OpsState>,
+    key_id: String,
+    completed: bool,
+}
+
+impl GatewayKeyLeaseGuard {
+    pub fn finish(&mut self, status: u16) {
+        if self.completed {
+            return;
+        }
+        self.completed = true;
+        let mut guard = self.ops.gateway_key_stats.lock();
+        let st = guard.entry(self.key_id.clone()).or_default();
+        st.inflight = st.inflight.saturating_sub(1);
+        st.total_calls += 1;
+        if (200..400).contains(&status) {
+            st.ok_calls += 1;
+        } else {
+            st.err_calls += 1;
+        }
+    }
+}
+
+impl Drop for GatewayKeyLeaseGuard {
+    fn drop(&mut self) {
+        if !self.completed {
+            let mut guard = self.ops.gateway_key_stats.lock();
+            if let Some(st) = guard.get_mut(&self.key_id) {
+                st.inflight = st.inflight.saturating_sub(1);
+            }
+        }
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct PersistedOpsSnapshot {
     sites: HashMap<String, SiteTelemetry>,
@@ -286,6 +338,8 @@ struct PersistedOpsSnapshot {
     upstream_stats: HashMap<String, UpstreamNodeStats>,
     #[serde(default)]
     channel_stats: HashMap<String, ChannelRouteStats>,
+    #[serde(default)]
+    gateway_key_stats: HashMap<String, GatewayKeyRuntimeStats>,
 }
 
 impl SiteTelemetry {
@@ -404,6 +458,7 @@ pub struct OpsState {
     upstream_models: RwLock<HashMap<String, HashSet<String>>>,
     upstream_stats: Mutex<HashMap<String, UpstreamNodeStats>>,
     channel_stats: Mutex<HashMap<String, ChannelRouteStats>>,
+    gateway_key_stats: Mutex<HashMap<String, GatewayKeyRuntimeStats>>,
     pub(crate) breakers: Arc<circuit::RouteBreakerManager>,
     low_balance_alerts: Mutex<HashMap<String, i64>>,
     pool_rr_cursor: AtomicUsize,
@@ -428,6 +483,7 @@ impl OpsState {
         let mut events_deque = VecDeque::new();
         let mut upstream_stats_map: HashMap<String, UpstreamNodeStats> = HashMap::new();
         let mut channel_stats_map: HashMap<String, ChannelRouteStats> = HashMap::new();
+        let mut gk_stats_map: HashMap<String, GatewayKeyRuntimeStats> = HashMap::new();
         let snap_path = cfg.data_dir.join("ops-telemetry-snapshot.json");
         if snap_path.exists() {
             if let Ok(raw) = fs::read_to_string(&snap_path) {
@@ -459,6 +515,12 @@ impl OpsState {
                         cs.inflight = 0;
                         if !cs.minutes.is_empty() || !cs.last_error.is_empty() {
                             channel_stats_map.insert(k, cs);
+                        }
+                    }
+                    for (k, mut gks) in persisted.gateway_key_stats {
+                        gks.inflight = 0;
+                        if gks.total_calls > 0 || gks.rejected_429 > 0 {
+                            gk_stats_map.insert(k, gks);
                         }
                     }
                 }
@@ -515,6 +577,7 @@ impl OpsState {
             upstream_models: RwLock::new(HashMap::new()),
             upstream_stats: Mutex::new(upstream_stats_map),
             channel_stats: Mutex::new(channel_stats_map),
+            gateway_key_stats: Mutex::new(gk_stats_map),
             breakers: circuit::RouteBreakerManager::new(),
             low_balance_alerts: Mutex::new(HashMap::new()),
             pool_rr_cursor: AtomicUsize::new(0),
@@ -2343,6 +2406,7 @@ impl OpsState {
             .unwrap_or_else(|| effective_storage_mode.to_string());
         let active_guard = self.cfg.active_content_guard();
         let gcfg = &active_guard.config;
+        let gk_items = self.build_gateway_keys_list_json();
 
         json!({
             "ok": true,
@@ -2350,6 +2414,12 @@ impl OpsState {
             "discoveredGroups": group_items,
             "discoveredModels": model_items,
             "routes": visible_routes,
+            "gatewayKeys": gk_items,
+            "gatewayAuth": {
+                "requireGatewayKey": self.cfg.active_require_gateway_key(),
+                "allowTrustedPeersCompat": self.cfg.active_allow_trusted_peers_compat(),
+                "brandSlug": self.cfg.brand_slug,
+            },
             "availableRules": rules_json,
             "ruleTemplates": crate::rules::example_rule_templates(),
             "poolMappingPresets": pool_mapping_presets_json(),
@@ -3052,6 +3122,10 @@ impl OpsState {
                 self.cfg.save_web_overrides(&ov).map_err(|e| format!("保存内容拦截配置失败: {}", e))?;
                 self.cfg.apply_web_overrides_live(&ov);
                 self.push_event("ops_control", "[配置中心] 已在线更新内容安全拦截与响应策略并热生效");
+            }
+            "gateway_keys" => {
+                let res = self.apply_gateway_keys_action(body)?;
+                return Ok((res, None));
             }
             _ => return Err("未知的设置分区".into()),
         }
@@ -4958,9 +5032,539 @@ impl OpsState {
                         });
                     }
                 }
+            } else if !u.origin.trim().is_empty() && (!u.api_key.trim().is_empty() || !u.model_map.is_empty()) {
+                return Some(ResolvedPrimaryPool {
+                    pool_id: String::new(),
+                    origin: u.origin.trim().trim_end_matches('/').to_string(),
+                    api_key: u.api_key.trim().to_string(),
+                    model_map: u.model_map.clone(),
+                    is_commercial_relay: !u.self_pool_semantics,
+                });
             }
         }
         None
+    }
+
+    pub fn try_acquire_gateway_key_lease(
+        self: &Arc<Self>,
+        gk: &crate::config::GatewayKeyEntry,
+    ) -> Result<GatewayKeyLeaseGuard, usize> {
+        let now = now_unix_ms();
+        let mut guard = self.gateway_key_stats.lock();
+        let st = guard.entry(gk.id.clone()).or_default();
+        st.last_used_ms = now;
+        if gk.max_inflight > 0 && st.inflight >= gk.max_inflight {
+            st.rejected_429 += 1;
+            return Err(st.inflight);
+        }
+        st.inflight += 1;
+        Ok(GatewayKeyLeaseGuard {
+            ops: self.clone(),
+            key_id: gk.id.clone(),
+            completed: false,
+        })
+    }
+
+    /// Returns `true` when `rc` relies on operator-managed upstream credentials or self-hosted pools
+    /// (as opposed to a pure external commercial BYOK passthrough route with zero managed keys).
+    pub fn route_is_managed(&self, rc: &crate::config::RouteConfig) -> bool {
+        if rc.enable_fallback && self.cfg.active_fallback_key_count() > 0 {
+            return true;
+        }
+        let eff = self.effective_upstreams(rc);
+        let pools = self.pools_cfg.read();
+        for u in eff.iter().filter(|u| u.enabled) {
+            if !u.api_key.trim().is_empty() {
+                return true;
+            }
+            if !u.pool_id.trim().is_empty() {
+                if let Some(p) = pools
+                    .iter()
+                    .find(|p| p.id == u.pool_id.trim() || p.name.eq_ignore_ascii_case(u.pool_id.trim()))
+                {
+                    if !p.effective_relay_key().trim().is_empty() || !p.is_commercial_api_relay() {
+                        return true;
+                    }
+                    if let Ok(parsed) = url::Url::parse(p.effective_relay_origin().trim()) {
+                        if crate::config::is_private_or_local_host(parsed.host_str().unwrap_or("")) {
+                            return true;
+                        }
+                    }
+                } else {
+                    return true;
+                }
+            } else if !u.origin.trim().is_empty() {
+                if let Ok(parsed) = url::Url::parse(u.origin.trim()) {
+                    if crate::config::is_private_or_local_host(parsed.host_str().unwrap_or("")) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    pub fn any_route_is_managed(&self) -> bool {
+        if !self.cfg.active_gateway_keys().is_empty() {
+            return true;
+        }
+        self.cfg
+            .active_routes()
+            .iter()
+            .any(|rc| !rc.internal_alias && self.route_is_managed(rc))
+    }
+
+    /// Checks whether `rc` explicitly claims `model_name` via route/rule/pool/upstream `model_map`,
+    /// explicit non-wildcard `u.models` patterns, or probed `upstream_models`.
+    pub fn route_explicitly_matches_model(&self, rc: &crate::config::RouteConfig, model_name: &str) -> bool {
+        let m = model_name.trim();
+        if m.is_empty() {
+            return false;
+        }
+        if rc.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(m)) {
+            return true;
+        }
+        let rule = self.cfg.resolve_route_rule(rc);
+        if rule.compat.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(m)) {
+            return true;
+        }
+        let is_gem = matches!(rc.kind, crate::config::RouteKind::GeminiDual);
+        let eff = self.effective_upstreams(rc);
+        let pools = self.pools_cfg.read();
+        let probed = self.upstream_models.read();
+        let norm_low = crate::config::normalize_policy_model_key(m).to_ascii_lowercase();
+        let raw_low = m.to_ascii_lowercase();
+
+        for u in eff.iter().filter(|u| u.enabled) {
+            if u.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(m)) {
+                return true;
+            }
+            let has_explicit_pat = u.models.iter().any(|p| {
+                let pt = p.trim();
+                !pt.is_empty() && pt != "*"
+            });
+            if has_explicit_pat && u.matches_model(m, &self.cfg, is_gem) {
+                return true;
+            }
+            let mut orig_to_check = u.origin.trim().trim_end_matches('/').to_ascii_lowercase();
+            if !u.pool_id.trim().is_empty() {
+                if let Some(p) = pools
+                    .iter()
+                    .find(|p| p.enabled && (p.id == u.pool_id.trim() || p.name.eq_ignore_ascii_case(u.pool_id.trim())))
+                {
+                    if p.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(m)) {
+                        return true;
+                    }
+                    orig_to_check = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                }
+            }
+            if !orig_to_check.is_empty() {
+                if let Some(set) = probed.get(&orig_to_check) {
+                    if set.contains(&norm_low) || set.contains(&raw_low) {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Collects the deduplicated, permission-filtered model catalog exposed by `GET /v1/models`
+    /// and `GET /v1beta/models` for an optional `GatewayKeyEntry`.
+    pub fn aggregated_models_for_gateway_key(&self, gk_opt: Option<&crate::config::GatewayKeyEntry>) -> Vec<String> {
+        let mut seen_ci: HashSet<String> = HashSet::new();
+        let mut out: Vec<String> = Vec::new();
+        let mut push_model = |raw: &str| {
+            let clean = raw.trim().trim_start_matches("models/");
+            if clean.is_empty() || clean.contains('*') || clean.contains('?') {
+                return;
+            }
+            if let Some(gk) = gk_opt {
+                if !gk.allows_model(clean) {
+                    return;
+                }
+            }
+            let low = clean.to_ascii_lowercase();
+            if seen_ci.insert(low) {
+                out.push(clean.to_string());
+            }
+        };
+
+        if let Some(gk) = gk_opt {
+            for pat in &gk.allowed_models {
+                push_model(pat);
+            }
+        }
+
+        let active_routes = self.cfg.active_routes();
+        let pools = self.pools_cfg.read();
+        let probed = self.upstream_models.read();
+        let mut allows_all_routes = gk_opt.map_or(true, |gk| {
+            gk.allowed_routes.is_empty() || gk.allowed_routes.iter().any(|r| r.trim() == "*")
+        });
+        let mut has_gemini_dual = false;
+
+        for rc in active_routes.iter().filter(|r| !r.internal_alias) {
+            if let Some(gk) = gk_opt {
+                if !gk.allows_route(&rc.prefix) {
+                    allows_all_routes = false;
+                    continue;
+                }
+            }
+            if matches!(rc.kind, crate::config::RouteKind::GeminiDual) {
+                has_gemini_dual = true;
+            }
+            for k in rc.model_map.keys() {
+                push_model(k);
+            }
+            let rule = self.cfg.resolve_route_rule(rc);
+            for k in rule.compat.model_map.keys() {
+                push_model(k);
+            }
+            for mr in &rc.model_resilience {
+                push_model(&mr.model);
+            }
+            for u in self.effective_upstreams(rc).into_iter().filter(|u| u.enabled) {
+                for pat in &u.models {
+                    push_model(pat);
+                }
+                for k in u.model_map.keys() {
+                    push_model(k);
+                }
+                let mut orig_low = u.origin.trim().trim_end_matches('/').to_ascii_lowercase();
+                if !u.pool_id.trim().is_empty() {
+                    if let Some(p) = pools
+                        .iter()
+                        .find(|p| p.enabled && (p.id == u.pool_id.trim() || p.name.eq_ignore_ascii_case(u.pool_id.trim())))
+                    {
+                        for k in p.model_map.keys() {
+                            push_model(k);
+                        }
+                        orig_low = p.effective_relay_origin().trim().trim_end_matches('/').to_ascii_lowercase();
+                    }
+                }
+                if !orig_low.is_empty() {
+                    if let Some(set) = probed.get(&orig_low) {
+                        for m in set {
+                            push_model(m);
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_gemini_dual {
+            for k in self.cfg.gemini_primary_model_map.keys() {
+                push_model(k);
+            }
+            for k in self.cfg.self_pool_model_map.keys() {
+                push_model(k);
+            }
+        }
+        if allows_all_routes {
+            for entry in self.seen_models.iter() {
+                push_model(entry.key());
+            }
+        }
+
+        out.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+        out
+    }
+
+    pub fn build_gateway_keys_list_json(&self) -> Vec<Value> {
+        let keys = self.cfg.active_gateway_keys();
+        let stats_guard = self.gateway_key_stats.lock();
+        keys.into_iter()
+            .map(|gk| {
+                let st = stats_guard.get(&gk.id).cloned().unwrap_or_default();
+                let san = gk.sanitized_for_admin();
+                json!({
+                    "id": san.id,
+                    "name": san.name,
+                    "hasKey": san.has_key,
+                    "maskedKey": san.masked_key,
+                    "enabled": san.enabled,
+                    "site": san.site,
+                    "defaultRoute": san.default_route,
+                    "allowedRoutes": san.allowed_routes,
+                    "allowedModels": san.allowed_models,
+                    "maxInflight": san.max_inflight,
+                    "stats": {
+                        "inflight": st.inflight,
+                        "totalCalls": st.total_calls,
+                        "okCalls": st.ok_calls,
+                        "errCalls": st.err_calls,
+                        "rejected429": st.rejected_429,
+                        "lastUsedMs": st.last_used_ms,
+                    }
+                })
+            })
+            .collect()
+    }
+
+    pub fn build_gateway_keys_payload(&self) -> Value {
+        json!({
+            "ok": true,
+            "gatewayKeys": self.build_gateway_keys_list_json(),
+            "gatewayAuth": {
+                "requireGatewayKey": self.cfg.active_require_gateway_key(),
+                "allowTrustedPeersCompat": self.cfg.active_allow_trusted_peers_compat(),
+                "brandSlug": self.cfg.brand_slug,
+            }
+        })
+    }
+
+    pub fn apply_gateway_keys_action(&self, body: &Value) -> Result<Value, String> {
+        let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("save").trim();
+        let mut ov = self.cfg.load_web_overrides();
+        let mut keys = self.cfg.active_gateway_keys();
+        let mut issued_key: Option<String> = None;
+        let mut issued_key_id: Option<String> = None;
+
+        match action {
+            "policy" => {
+                if let Some(req_k) = body.get("requireGatewayKey").and_then(|v| v.as_bool()) {
+                    ov.require_gateway_key = Some(req_k);
+                }
+                if let Some(compat) = body.get("allowTrustedPeersCompat").and_then(|v| v.as_bool()) {
+                    ov.allow_trusted_peers_compat = Some(compat);
+                }
+                self.cfg
+                    .save_web_overrides(&ov)
+                    .map_err(|e| format!("保存鉴权策略失败: {}", e))?;
+                self.cfg.apply_web_overrides_live(&ov);
+                self.invalidate_snapshot_caches();
+                self.push_event(
+                    "ops_control",
+                    &format!(
+                        "[网关密钥] 已更新入站鉴权策略（强制鉴权: {} / 受信任节点免密兼容: {}）",
+                        if self.cfg.active_require_gateway_key() { "开" } else { "关" },
+                        if self.cfg.active_allow_trusted_peers_compat() { "开" } else { "关" }
+                    ),
+                );
+            }
+            "toggle" => {
+                let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let target = keys
+                    .iter_mut()
+                    .find(|k| k.id == id)
+                    .ok_or_else(|| "未找到指定的网关密钥".to_string())?;
+                let next_en = body
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(!target.enabled);
+                target.enabled = next_en;
+                let lbl = target.name.clone();
+                ov.gateway_keys = Some(crate::config::normalize_gateway_keys(keys));
+                self.cfg
+                    .save_web_overrides(&ov)
+                    .map_err(|e| format!("保存密钥状态失败: {}", e))?;
+                self.cfg.apply_web_overrides_live(&ov);
+                self.push_event(
+                    "ops_control",
+                    &format!("[网关密钥] 已{}密钥 `{}`", if next_en { "启用" } else { "停用" }, lbl),
+                );
+            }
+            "rotate" => {
+                let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let target = keys
+                    .iter_mut()
+                    .find(|k| k.id == id)
+                    .ok_or_else(|| "未找到指定的网关密钥".to_string())?;
+                let fresh = crate::config::GatewayKeyEntry::generate_random_key(&self.cfg.brand_slug);
+                target.key = fresh.clone();
+                target.has_key = true;
+                target.masked_key = crate::config::GatewayKeyEntry::mask_secret_key(&fresh);
+                let lbl = target.name.clone();
+                let tid = target.id.clone();
+                ov.gateway_keys = Some(crate::config::normalize_gateway_keys(keys));
+                self.cfg
+                    .save_web_overrides(&ov)
+                    .map_err(|e| format!("轮换网关密钥失败: {}", e))?;
+                self.cfg.apply_web_overrides_live(&ov);
+                issued_key = Some(fresh);
+                issued_key_id = Some(tid);
+                self.push_event("ops_control", &format!("[网关密钥] 已重新生成密钥 `{}`（旧密钥立即失效）", lbl));
+            }
+            "delete" => {
+                let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let Some(pos) = keys.iter().position(|k| k.id == id) else {
+                    return Err("未找到指定的网关密钥".into());
+                };
+                let removed = keys.remove(pos);
+                self.gateway_key_stats.lock().remove(id);
+                ov.gateway_keys = Some(crate::config::normalize_gateway_keys(keys));
+                self.cfg
+                    .save_web_overrides(&ov)
+                    .map_err(|e| format!("删除网关密钥失败: {}", e))?;
+                self.cfg.apply_web_overrides_live(&ov);
+                self.push_event("ops_control", &format!("[网关密钥] 已删除密钥 `{}`", removed.name));
+            }
+            "save" => {
+                let src = body.get("keyEntry").or_else(|| body.get("entry")).unwrap_or(body);
+                let raw_id = src.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let existing_idx = if raw_id.is_empty() {
+                    None
+                } else {
+                    keys.iter().position(|k| k.id == raw_id)
+                };
+                let name = src
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    return Err("请输入网关密钥名称（例如：主站聚合接入）".into());
+                }
+                let want_generate = body.get("generate").and_then(|v| v.as_bool()) == Some(true)
+                    || src.get("generate").and_then(|v| v.as_bool()) == Some(true);
+                let raw_custom_key = src
+                    .get("key")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim();
+                let clean_custom_key = crate::config::validate_ascii_header_key("网关密钥", raw_custom_key)?;
+
+                let final_secret = if !clean_custom_key.is_empty() {
+                    if clean_custom_key.len() < 12 {
+                        return Err("自定义网关密钥长度至少需 12 位字符".into());
+                    }
+                    let dup = keys.iter().enumerate().any(|(i, k)| {
+                        Some(i) != existing_idx && verify_secret_constant_time(&clean_custom_key, &k.key)
+                    });
+                    if dup {
+                        return Err("该网关密钥字符串已存在，请勿重复配置".into());
+                    }
+                    let changed = existing_idx
+                        .and_then(|idx| keys.get(idx))
+                        .map_or(true, |old| !verify_secret_constant_time(&clean_custom_key, &old.key));
+                    if changed {
+                        issued_key = Some(clean_custom_key.clone());
+                    }
+                    clean_custom_key
+                } else if want_generate || existing_idx.is_none() {
+                    let fresh = crate::config::GatewayKeyEntry::generate_random_key(&self.cfg.brand_slug);
+                    issued_key = Some(fresh.clone());
+                    fresh
+                } else {
+                    keys[existing_idx.unwrap()].key.clone()
+                };
+
+                let entry_id = if let Some(idx) = existing_idx {
+                    keys[idx].id.clone()
+                } else if !raw_id.is_empty()
+                    && raw_id.len() <= 48
+                    && raw_id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                    && !keys.iter().any(|k| k.id == raw_id)
+                {
+                    raw_id.to_string()
+                } else {
+                    format!("gk_{}", &Uuid::new_v4().simple().to_string()[..8])
+                };
+
+                let enabled = src
+                    .get("enabled")
+                    .and_then(|v| v.as_bool())
+                    .or_else(|| existing_idx.map(|i| keys[i].enabled))
+                    .unwrap_or(true);
+                let site = src
+                    .get("site")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let default_route = src
+                    .get("defaultRoute")
+                    .or_else(|| src.get("default_route"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let allowed_routes: Vec<String> = match src.get("allowedRoutes").or_else(|| src.get("allowed_routes")) {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    Some(Value::String(s)) => s
+                        .split([',', '\n'])
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect(),
+                    _ => vec!["*".to_string()],
+                };
+                let allowed_models: Vec<String> = match src.get("allowedModels").or_else(|| src.get("allowed_models")) {
+                    Some(Value::Array(arr)) => arr
+                        .iter()
+                        .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
+                        .filter(|s| !s.is_empty())
+                        .collect(),
+                    Some(Value::String(s)) => s
+                        .split([',', '\n'])
+                        .map(|p| p.trim().to_string())
+                        .filter(|p| !p.is_empty())
+                        .collect(),
+                    _ => Vec::new(),
+                };
+                let max_inflight = src
+                    .get("maxInflight")
+                    .or_else(|| src.get("max_inflight"))
+                    .and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.trim().parse::<u64>().ok())))
+                    .unwrap_or(0)
+                    .min(10_000) as usize;
+
+                let next_entry = crate::config::GatewayKeyEntry {
+                    id: entry_id.clone(),
+                    name: name.clone(),
+                    key: final_secret,
+                    has_key: true,
+                    masked_key: String::new(),
+                    enabled,
+                    site,
+                    default_route,
+                    allowed_routes,
+                    allowed_models,
+                    max_inflight,
+                };
+                let is_create = existing_idx.is_none();
+                if let Some(idx) = existing_idx {
+                    keys[idx] = next_entry;
+                } else {
+                    keys.push(next_entry);
+                }
+                if issued_key.is_some() {
+                    issued_key_id = Some(entry_id);
+                }
+                ov.gateway_keys = Some(crate::config::normalize_gateway_keys(keys));
+                self.cfg
+                    .save_web_overrides(&ov)
+                    .map_err(|e| format!("保存网关密钥失败: {}", e))?;
+                self.cfg.apply_web_overrides_live(&ov);
+                self.push_event(
+                    "ops_control",
+                    &format!(
+                        "[网关密钥] 已{}密钥 `{}`",
+                        if is_create { "创建" } else { "更新" },
+                        name
+                    ),
+                );
+            }
+            _ => return Err("未知的网关密钥操作类型".into()),
+        }
+
+        let mut payload = self.build_gateway_keys_payload();
+        if let Some(obj) = payload.as_object_mut() {
+            if let Some(ik) = issued_key {
+                obj.insert("issuedKey".into(), Value::String(ik));
+            }
+            if let Some(ik_id) = issued_key_id {
+                obj.insert("issuedKeyId".into(), Value::String(ik_id));
+            }
+        }
+        Ok(payload)
     }
 
     pub fn pool_auth_key_by_id(&self, pool_id: &str) -> Option<String> {
@@ -5077,11 +5681,23 @@ impl OpsState {
                     }
                 }
             }
+            let mut gks_copy = HashMap::new();
+            {
+                let gkg = self.gateway_key_stats.lock();
+                for (k, st) in gkg.iter() {
+                    if st.total_calls > 0 || st.rejected_429 > 0 {
+                        let mut cl = st.clone();
+                        cl.inflight = 0;
+                        gks_copy.insert(k.clone(), cl);
+                    }
+                }
+            }
             PersistedOpsSnapshot {
                 sites: sites_copy,
                 events: evs,
                 upstream_stats: up_copy,
                 channel_stats: ch_copy,
+                gateway_key_stats: gks_copy,
             }
         };
         if let Ok(json_str) = serde_json::to_string(&persisted) {

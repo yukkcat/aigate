@@ -73,6 +73,7 @@ pub fn build_ops_router(ops: Arc<OpsState>) -> Router {
         .route("/ops/self-update", post(handle_ops_self_update_post))
         .route("/ops/self-update/status", get(handle_ops_self_update_status))
         .route("/ops/pools", get(handle_ops_pools_get).post(handle_ops_pools_post))
+        .route("/ops/keys", get(handle_ops_keys_get).post(handle_ops_keys_post))
         .route("/ops/rules", post(handle_ops_rules_post))
         .route("/ops/settings", get(handle_ops_settings_get).post(handle_ops_settings_post))
         .route("/ops/storage/test", post(handle_ops_storage_test))
@@ -842,6 +843,46 @@ async fn handle_ops_pools_post(
             });
             (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
         }
+        Err(err) => (
+            StatusCode::BAD_REQUEST,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(json!({ "ok": false, "error": err })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_ops_keys_get(
+    State(ops): State<Arc<OpsState>>,
+    headers: HeaderMap,
+    Query(q): Query<OpsQueryParams>,
+) -> Response {
+    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
+        )
+            .into_response();
+    }
+    let out = ops.build_gateway_keys_payload();
+    ([(header::CACHE_CONTROL, "no-store")], Json(out)).into_response()
+}
+
+async fn handle_ops_keys_post(
+    State(ops): State<Arc<OpsState>>,
+    headers: HeaderMap,
+    Query(q): Query<OpsQueryParams>,
+    Json(body): Json<Value>,
+) -> Response {
+    if ops.check_ops_auth(&headers, q.token.as_deref()).is_none() {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({ "ok": false, "error": "Unauthorized ops request" })),
+        )
+            .into_response();
+    }
+    match ops.apply_gateway_keys_action(&body) {
+        Ok(out) => (StatusCode::OK, [(header::CACHE_CONTROL, "no-store")], Json(out)).into_response(),
         Err(err) => (
             StatusCode::BAD_REQUEST,
             [(header::CACHE_CONTROL, "no-store")],

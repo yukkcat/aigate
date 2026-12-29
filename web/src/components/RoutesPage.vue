@@ -10,6 +10,8 @@ import {
   resetCircuitBreaker,
   postRuleAction,
   openRuleEditorModal,
+  postGatewayKeyAction,
+  openKeyEditorModal,
   resolveSiteLabel,
 } from "../state/store";
 import { fmtNum, fmtUsd, fmtIsoToCstShort, summarizeFilteredPools, isRelayUpstreamProvider, formatRuleName, formatRuleDesc } from "../utils/format";
@@ -18,16 +20,17 @@ import { t } from "../i18n";
 const subTab = computed({
   get: () => {
     const cur = store.routesSubTab;
-    return cur === "nodes" || cur === "rules" ? cur : "channels";
+    return cur === "nodes" || cur === "keys" || cur === "rules" ? cur : "channels";
   },
   set: (v) => {
-    store.routesSubTab = v === "nodes" || v === "rules" ? v : "channels";
+    store.routesSubTab = v === "nodes" || v === "keys" || v === "rules" ? v : "channels";
   },
 });
 
 const winKey = ref("h1");
 const routeFilter = ref("all");
 const nodeFilter = ref("all");
+const keyFilter = ref("all");
 const ruleFilter = ref("all");
 const expandedCards = ref({});
 
@@ -73,6 +76,8 @@ const upSum = computed(() => telemetryWin.value?.summary || {});
 const upNodes = computed(() => (Array.isArray(telemetryWin.value?.nodes) ? telemetryWin.value.nodes : []));
 const upChannels = computed(() => (Array.isArray(telemetryWin.value?.channels) ? telemetryWin.value.channels : []));
 const availableRulesList = computed(() => (Array.isArray(store.settings.data?.availableRules) ? store.settings.data.availableRules : []));
+const gatewayKeysList = computed(() => (Array.isArray(store.settings.data?.gatewayKeys) ? store.settings.data.gatewayKeys : []));
+const gatewayAuthCfg = computed(() => store.settings.data?.gatewayAuth || { requireGatewayKey: true, allowTrustedPeersCompat: true, brandSlug: "aigate" });
 
 const winOptions = computed(() => [
   { value: "m5", label: t("zoom.m5") },
@@ -83,6 +88,7 @@ const winOptions = computed(() => [
 const subTabOptions = computed(() => [
   { value: "channels", label: t("pools.tabChannels"), count: mergedRoutes.value.length || upChannels.value.length || "" },
   { value: "nodes", label: t("pools.tabNodes"), count: upNodes.value.length || "" },
+  { value: "keys", label: t("gwKeys.tabKeys"), count: gatewayKeysList.value.length || "" },
   { value: "rules", label: t("settings.tabRules"), count: availableRulesList.value.length || "" },
 ]);
 
@@ -784,12 +790,125 @@ function fmtCbRemaining(sec) {
 function hasAnyErr(row) {
   return ((row?.s429 || 0) + (row?.s5xx || 0)) > 0;
 }
+
+/* ============================================================================
+ * Tab 3: Virtual Gateway Keys (sk-aigate-...)
+ * ========================================================================== */
+const enabledKeysCount = computed(() => gatewayKeysList.value.filter((k) => k.enabled !== false).length);
+const disabledKeysCount = computed(() => gatewayKeysList.value.length - enabledKeysCount.value);
+
+const keyFilterOptions = computed(() => [
+  { value: "all", label: t("gwKeys.filterAll"), badges: gatewayKeysList.value.length ? [{ text: String(gatewayKeysList.value.length), tone: "muted" }] : [] },
+  { value: "enabled", label: t("gwKeys.filterEnabled"), badges: [{ text: String(enabledKeysCount.value), tone: enabledKeysCount.value > 0 ? "ok" : "muted" }] },
+  { value: "disabled", label: t("gwKeys.filterDisabled"), badges: [{ text: String(disabledKeysCount.value), tone: "muted" }] },
+]);
+
+const filteredGatewayKeys = computed(() => {
+  if (keyFilter.value === "enabled") return gatewayKeysList.value.filter((k) => k.enabled !== false);
+  if (keyFilter.value === "disabled") return gatewayKeysList.value.filter((k) => k.enabled === false);
+  return gatewayKeysList.value;
+});
+
+const rootV1Endpoint = computed(() => `${window.location.origin}/v1`);
+
+function copyPlainText(val) {
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(() => toast(`${t("updater.copied")}: ${val}`));
+  } else {
+    toast(val);
+  }
+}
+
+function copyIssuedSecret(val) {
+  if (!val) return;
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(val).then(() => toast(t("gwKeys.copiedFullKeyToast")));
+  } else {
+    toast(val);
+  }
+}
+
+function dismissIssuedKeyBanner() {
+  store.settings.lastIssuedKey = null;
+}
+
+function toggleRequireGatewayKey() {
+  const next = !gatewayAuthCfg.value.requireGatewayKey;
+  postGatewayKeyAction(
+    { action: "policy", requireGatewayKey: next },
+    next ? t("gwKeys.toastAuthEnforced") : t("gwKeys.toastAuthDisabled")
+  );
+}
+
+function toggleTrustedPeersCompat() {
+  const next = !gatewayAuthCfg.value.allowTrustedPeersCompat;
+  postGatewayKeyAction(
+    { action: "policy", allowTrustedPeersCompat: next },
+    next ? t("gwKeys.toastCompatOn") : t("gwKeys.toastCompatOff")
+  );
+}
+
+function toggleSingleGatewayKey(gk) {
+  if (!gk || !gk.id) return;
+  const next = gk.enabled === false;
+  postGatewayKeyAction(
+    { action: "toggle", id: gk.id, enabled: next },
+    next ? t("gwKeys.toastKeyEnabled", { name: gk.name }) : t("gwKeys.toastKeyDisabled", { name: gk.name })
+  );
+}
+
+function clickRotateGatewayKey(gk) {
+  if (!gk || !gk.id) return;
+  if (store.settings.pendingRotateKeyId !== gk.id) {
+    store.settings.pendingRotateKeyId = gk.id;
+    setTimeout(() => {
+      if (store.settings.pendingRotateKeyId === gk.id) store.settings.pendingRotateKeyId = "";
+    }, 3200);
+    return;
+  }
+  store.settings.pendingRotateKeyId = "";
+  postGatewayKeyAction({ action: "rotate", id: gk.id }, t("gwKeys.rotatedToast", { name: gk.name }));
+}
+
+function clickDeleteGatewayKey(gk) {
+  if (!gk || !gk.id) return;
+  if (store.settings.pendingDeleteKeyId !== gk.id) {
+    store.settings.pendingDeleteKeyId = gk.id;
+    setTimeout(() => {
+      if (store.settings.pendingDeleteKeyId === gk.id) store.settings.pendingDeleteKeyId = "";
+    }, 3200);
+    return;
+  }
+  store.settings.pendingDeleteKeyId = "";
+  postGatewayKeyAction({ action: "delete", id: gk.id }, t("gwKeys.deletedToast", { name: gk.name }));
+}
+
+function formatKeyRoutesSummary(gk) {
+  const ar = Array.isArray(gk?.allowedRoutes) ? gk.allowedRoutes : ["*"];
+  if (!ar.length || ar.includes("*")) return t("gwKeys.allRoutesShort");
+  return ar.join(", ");
+}
+
+function formatKeyModelsSummary(gk) {
+  const am = Array.isArray(gk?.allowedModels) ? gk.allowedModels : [];
+  if (!am.length) return t("gwKeys.allModelsShort");
+  return am.length > 2 ? `${am.slice(0, 2).join(", ")} +${am.length - 2}` : am.join(", ");
+}
+
+function formatKeyLastUsed(ms) {
+  const n = Number(ms || 0);
+  if (!n) return "—";
+  const d = new Date(n + 8 * 3600000);
+  const iso = d.toISOString();
+  return `${iso.slice(5, 10)} ${iso.slice(11, 19)}`;
+}
 </script>
 
 <template>
   <section class="section-page">
     <!-- Unified Rock-Steady Top Toolbar (Zero Vertical Jump Across All 3 Sub-Tabs) -->
-    <div class="dt-toolbar gw-toolbar" :class="{ 'is-rules-tab': subTab === 'rules' }">
+    <div class="dt-toolbar gw-toolbar" :class="{ 'is-rules-tab': subTab === 'rules' || subTab === 'keys' }">
       <div class="up-toolbar-left">
         <SegmentedTabs v-model="subTab" class="gw-subtabs" :options="subTabOptions" size="sm" />
         <div v-if="subTab === 'channels' && mergedRoutes.length" class="up-filter-select">
@@ -797,6 +916,9 @@ function hasAnyErr(row) {
         </div>
         <div v-else-if="subTab === 'nodes' && upNodes.length" class="up-filter-select">
           <CustomSelect v-model="nodeFilter" :options="nodeFilterOptions" :minWidth="168" />
+        </div>
+        <div v-else-if="subTab === 'keys' && gatewayKeysList.length" class="up-filter-select">
+          <CustomSelect v-model="keyFilter" :options="keyFilterOptions" :minWidth="156" />
         </div>
         <div v-else-if="subTab === 'rules' && availableRulesList.length" class="up-filter-select">
           <CustomSelect v-model="ruleFilter" :options="ruleFilterOptions" :minWidth="160" />
@@ -828,7 +950,7 @@ function hasAnyErr(row) {
           </button>
         </div>
 
-        <SegmentedTabs v-if="subTab !== 'rules'" v-model="winKey" class="gw-win-tabs" :options="winOptions" size="xs" />
+        <SegmentedTabs v-if="subTab !== 'rules' && subTab !== 'keys'" v-model="winKey" class="gw-win-tabs" :options="winOptions" size="xs" />
 
         <button
           v-if="subTab === 'channels'"
@@ -851,6 +973,17 @@ function hasAnyErr(row) {
         >
           <svg class="gw-add-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
           <span class="gw-add-label">{{ t("settings.addUpstreamBtn") }}</span>
+        </button>
+        <button
+          v-else-if="subTab === 'keys'"
+          type="button"
+          class="ka-btn sm primary gw-add-btn"
+          :title="t('gwKeys.newKeyBtn')"
+          :aria-label="t('gwKeys.newKeyBtn')"
+          @click="openKeyEditorModal(null)"
+        >
+          <svg class="gw-add-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.35" stroke-linecap="round"><path d="M12 5v14"/><path d="M5 12h14"/></svg>
+          <span class="gw-add-label">{{ t("gwKeys.newKeyBtn") }}</span>
         </button>
         <button
           v-else
@@ -1845,7 +1978,278 @@ function hasAnyErr(row) {
     </template>
 
     <!-- =====================================================================
-         SUB-TAB 3: PROTOCOL COMPATIBILITY RULES (Unified Cards + Table View)
+         SUB-TAB 3: VIRTUAL GATEWAY KEYS (sk-aigate-... Unified Auth & /v1 Aggregation)
+         ===================================================================== -->
+    <template v-else-if="subTab === 'keys'">
+      <!-- Security Posture & Standard Root /v1 Aggregation Bar -->
+      <div class="st-panel gk-posture-bar">
+        <div class="gk-posture-left">
+          <div class="gk-endpoint-line">
+            <span class="ka-badge ok up-tag">{{ t("gwKeys.unifiedEntryBadge") }}</span>
+            <button
+              type="button"
+              class="ch-copy-pill mono"
+              :title="t('settings.copyLink')"
+              @click="copyPlainText(rootV1Endpoint)"
+            >
+              <span>{{ rootV1Endpoint }}</span>
+              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+            </button>
+            <span class="up-cell-sub">{{ t("gwKeys.postureHint") }}</span>
+          </div>
+        </div>
+        <div class="gk-posture-right">
+          <button
+            type="button"
+            class="choice-chip is-compact"
+            :class="{ 'is-on': gatewayAuthCfg.requireGatewayKey }"
+            :title="t('gwKeys.requireKeyTip')"
+            @click="toggleRequireGatewayKey"
+          >
+            <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+            <span>{{ t("gwKeys.requireKeyToggle") }}</span>
+          </button>
+          <button
+            v-if="gatewayAuthCfg.requireGatewayKey"
+            type="button"
+            class="choice-chip is-compact"
+            :class="{ 'is-on': gatewayAuthCfg.allowTrustedPeersCompat }"
+            :title="t('gwKeys.trustedCompatTip')"
+            @click="toggleTrustedPeersCompat"
+          >
+            <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+            <span>{{ t("gwKeys.trustedCompatToggle") }}</span>
+          </button>
+        </div>
+      </div>
+
+      <!-- One-Time Newly Issued / Rotated Key Copy Banner -->
+      <div v-if="store.settings.lastIssuedKey" class="st-panel gk-issued-banner">
+        <div class="gk-issued-info">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span class="ka-status-dot"></span>
+            <strong>{{ t("gwKeys.issuedBannerTitle", { name: store.settings.lastIssuedKey.name || "Key" }) }}</strong>
+            <span class="up-cell-sub">{{ t("gwKeys.issuedBannerSub") }}</span>
+          </div>
+          <code class="gk-issued-code mono">{{ store.settings.lastIssuedKey.key }}</code>
+        </div>
+        <div class="gk-issued-actions">
+          <button type="button" class="ka-btn sm primary" @click="copyIssuedSecret(store.settings.lastIssuedKey.key)">
+            {{ t("gwKeys.copyFullKeyBtn") }}
+          </button>
+          <button type="button" class="ka-btn sm" @click="dismissIssuedKeyBanner">
+            {{ t("gwKeys.dismissIssuedBtn") }}
+          </button>
+        </div>
+      </div>
+
+      <!-- 3A: Unified 3-Column Gateway Key Cards -->
+      <template v-if="viewMode === 'cards'">
+        <div v-if="!gatewayKeysList.length" class="st-panel up-empty-state">
+          <span>{{ t("gwKeys.emptyHint") }}</span>
+          <button type="button" class="ka-btn sm primary" @click="openKeyEditorModal(null)">{{ t("gwKeys.newKeyBtn") }}</button>
+        </div>
+        <div v-else-if="!filteredGatewayKeys.length" class="st-panel up-empty-state">
+          <span>{{ t("pools.filterEmptyHint") }}</span>
+          <button type="button" class="ka-btn xs" @click="keyFilter = 'all'">{{ t("pools.showAllBtn") }}</button>
+        </div>
+        <div v-else class="up-cards-grid is-uniform">
+          <article
+            v-for="gk in filteredGatewayKeys"
+            :key="gk.id"
+            class="up-card gw-card"
+            :class="{ 'is-disabled': gk.enabled === false }"
+          >
+            <div class="up-card-head">
+              <div class="up-card-title-col">
+                <div class="up-name-row">
+                  <span class="ka-status-dot" :class="gk.enabled === false ? 'muted' : ''"></span>
+                  <strong class="up-card-name" :title="gk.name">{{ gk.name }}</strong>
+                  <span v-if="gk.site" class="ka-badge info up-tag">{{ resolveSiteLabel(gk.site) }}</span>
+                </div>
+                <div class="up-route-sub-line mono">
+                  <span class="ka-badge mono" style="height:19px;padding:0 7px;font-size:10.5px">{{ gk.maskedKey || gk.id }}</span>
+                  <span v-if="gk.defaultRoute" class="ka-badge up-tag mono">{{ gk.defaultRoute }}</span>
+                  <span v-if="(gk.maxInflight || 0) > 0" class="ka-badge up-tag mono">
+                    {{ t("gwKeys.capTag", { cur: gk.stats?.inflight || 0, max: gk.maxInflight }) }}
+                  </span>
+                </div>
+              </div>
+              <span
+                class="ka-badge up-tag"
+                :class="gk.enabled === false ? '' : ((gk.stats?.inflight || 0) > 0 ? 'ok mono' : 'ok')"
+              >
+                <span v-if="gk.enabled !== false" class="tag-dot"></span>
+                {{ gk.enabled === false
+                  ? t("pools.disabled")
+                  : ((gk.stats?.inflight || 0) > 0 ? t("pools.inflightTag", { n: fmtNum(gk.stats.inflight) }) : t("gwKeys.statusActive")) }}
+              </span>
+            </div>
+
+            <div class="gw-card-body">
+              <div class="up-route-topo mono">
+                <span class="up-hop-item is-primary">
+                  <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
+                  <span class="up-hop-tier" aria-hidden="true">{{ t("gwKeys.scopeRouteShort") }}</span>
+                  <span class="up-hop-label" :title="formatKeyRoutesSummary(gk)">{{ formatKeyRoutesSummary(gk) }}</span>
+                </span>
+                <span class="up-hop-item is-backup is-ok">
+                  <span class="up-hop-rail" aria-hidden="true"><span class="up-hop-dot"></span></span>
+                  <span class="up-hop-tier" aria-hidden="true">{{ t("gwKeys.scopeModelShort") }}</span>
+                  <span class="up-hop-label" :title="(gk.allowedModels || []).join(', ')">{{ formatKeyModelsSummary(gk) }}</span>
+                </span>
+              </div>
+            </div>
+
+            <div class="rt-metrics-bar mono">
+              <span class="rt-metric-item">
+                <strong class="rt-metric-val">{{ fmtNum(gk.stats?.totalCalls || 0) }}</strong>
+                <span class="up-muted rt-metric-lbl">{{ t("pools.callsShortLbl") }}</span>
+              </span>
+              <span class="rt-metric-sep">/</span>
+              <span class="rt-metric-item">
+                <strong class="rt-metric-val" style="color:var(--st-ok)">{{ fmtNum(gk.stats?.okCalls || 0) }}</strong>
+                <span class="up-muted rt-metric-lbl">2xx</span>
+              </span>
+              <template v-if="(gk.stats?.rejected429 || 0) > 0">
+                <span class="rt-metric-sep">/</span>
+                <span class="rt-metric-item">
+                  <span class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(gk.stats.rejected429) }}</b></span>
+                </span>
+              </template>
+              <span class="rt-metric-sep">/</span>
+              <span class="rt-metric-item">
+                <span class="up-muted rt-metric-lbl">{{ formatKeyLastUsed(gk.stats?.lastUsedMs) }}</span>
+              </span>
+            </div>
+
+            <div class="up-card-foot">
+              <div class="up-card-foot-left">
+                <button
+                  type="button"
+                  class="choice-chip is-compact"
+                  :class="{ 'is-on': gk.enabled !== false }"
+                  @click="toggleSingleGatewayKey(gk)"
+                >
+                  <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
+                  <span>{{ gk.enabled !== false ? t("gwKeys.statusActive") : t("pools.disabled") }}</span>
+                </button>
+              </div>
+              <div class="up-card-foot-right">
+                <button type="button" class="ka-btn xs" @click="clickRotateGatewayKey(gk)">
+                  {{ store.settings.pendingRotateKeyId === gk.id ? t("gwKeys.confirmRotate") : t("gwKeys.rotateBtn") }}
+                </button>
+                <button type="button" class="ka-btn xs" @click="openKeyEditorModal(gk)">
+                  {{ t("common.edit") }}
+                </button>
+                <button type="button" class="ka-btn xs danger" @click="clickDeleteGatewayKey(gk)">
+                  {{ store.settings.pendingDeleteKeyId === gk.id ? t("common.confirmDelete") : t("common.delete") }}
+                </button>
+              </div>
+            </div>
+          </article>
+        </div>
+      </template>
+
+      <!-- 3B: Table View for Gateway Keys -->
+      <div v-else class="dt-container">
+        <div class="dt-scroll">
+          <div v-if="!gatewayKeysList.length" class="up-empty-state">
+            <span>{{ t("gwKeys.emptyHint") }}</span>
+            <button type="button" class="ka-btn sm primary" @click="openKeyEditorModal(null)">{{ t("gwKeys.newKeyBtn") }}</button>
+          </div>
+          <div v-else-if="!filteredGatewayKeys.length" class="up-empty-state">
+            <span>{{ t("pools.filterEmptyHint") }}</span>
+            <button type="button" class="ka-btn xs" @click="keyFilter = 'all'">{{ t("pools.showAllBtn") }}</button>
+          </div>
+          <table v-else class="dt-table up-table">
+            <colgroup>
+              <col style="width:25%" />
+              <col style="width:25%" />
+              <col style="width:16%" />
+              <col style="width:16%" />
+              <col style="width:18%" />
+            </colgroup>
+            <thead>
+              <tr>
+                <th>{{ t("gwKeys.colKeyName") }}</th>
+                <th>{{ t("gwKeys.colScope") }}</th>
+                <th>{{ t("gwKeys.colSiteCap") }}</th>
+                <th>{{ t("gwKeys.colUsage") }}</th>
+                <th style="text-align:right">{{ t("common.actions") }}</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr
+                v-for="gk in filteredGatewayKeys"
+                :key="gk.id"
+                class="up-row"
+                :class="{ 'is-disabled': gk.enabled === false }"
+              >
+                <td>
+                  <div class="up-cell-stack">
+                    <div class="up-name-row">
+                      <span class="ka-status-dot" :class="gk.enabled === false ? 'muted' : ''"></span>
+                      <strong class="up-node-name" :title="gk.name">{{ gk.name }}</strong>
+                    </div>
+                    <span class="up-cell-sub mono">{{ gk.maskedKey || gk.id }}</span>
+                  </div>
+                </td>
+                <td class="mono">
+                  <div class="up-cell-stack">
+                    <span class="up-cell-clip" :title="formatKeyRoutesSummary(gk)">
+                      {{ formatKeyRoutesSummary(gk) }}<template v-if="gk.defaultRoute"> ({{ gk.defaultRoute }})</template>
+                    </span>
+                    <span class="up-cell-sub up-cell-clip" :title="(gk.allowedModels || []).join(', ')">
+                      {{ formatKeyModelsSummary(gk) }}
+                    </span>
+                  </div>
+                </td>
+                <td class="mono">
+                  <div class="up-cell-stack">
+                    <span>{{ gk.site ? resolveSiteLabel(gk.site) : t("gwKeys.siteAutoShort") }}</span>
+                    <span class="up-cell-sub">
+                      {{ (gk.maxInflight || 0) > 0
+                        ? t("gwKeys.capTag", { cur: gk.stats?.inflight || 0, max: gk.maxInflight })
+                        : t("gwKeys.unlimitedCap") }}
+                    </span>
+                  </div>
+                </td>
+                <td class="mono">
+                  <div class="up-cell-stack">
+                    <div class="up-calls-row">
+                      <strong>{{ fmtNum(gk.stats?.totalCalls || 0) }}</strong>
+                      <span class="up-cell-sub" style="color:var(--st-ok)">2xx {{ fmtNum(gk.stats?.okCalls || 0) }}</span>
+                      <span v-if="(gk.stats?.rejected429 || 0) > 0" class="up-err-chip is-warn"><em>429</em><b>{{ fmtNum(gk.stats.rejected429) }}</b></span>
+                    </div>
+                    <span class="up-cell-sub">{{ formatKeyLastUsed(gk.stats?.lastUsedMs) }}</span>
+                  </div>
+                </td>
+                <td style="text-align:right">
+                  <div class="up-act-cell">
+                    <button type="button" class="ka-btn xs" @click="toggleSingleGatewayKey(gk)">
+                      {{ gk.enabled === false ? t("gwKeys.enableShortBtn") : t("gwKeys.disableShortBtn") }}
+                    </button>
+                    <button type="button" class="ka-btn xs" @click="clickRotateGatewayKey(gk)">
+                      {{ store.settings.pendingRotateKeyId === gk.id ? t("gwKeys.confirmRotate") : t("gwKeys.rotateBtn") }}
+                    </button>
+                    <button type="button" class="ka-btn xs" @click="openKeyEditorModal(gk)">
+                      {{ t("common.edit") }}
+                    </button>
+                    <button type="button" class="ka-btn xs danger" @click="clickDeleteGatewayKey(gk)">
+                      {{ store.settings.pendingDeleteKeyId === gk.id ? t("common.confirmDelete") : t("common.delete") }}
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </template>
+
+    <!-- =====================================================================
+         SUB-TAB 4: PROTOCOL COMPATIBILITY RULES (Unified Cards + Table View)
          ===================================================================== -->
     <template v-else>
       <!-- 3A: Unified 3-Column Rule Cards -->

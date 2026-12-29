@@ -13,10 +13,30 @@
 [auth]
 ops_password = "change_me_ops_password"
 bridge_secret = "change_me_bridge_secret"
+# Enforce inbound Gateway Key (`sk-aigate-...`) authentication for routes using managed upstream keys
+require_gateway_key = true
+# Allow unauthenticated direct requests from loopback / DIRECT_PEER_ALLOW_IPS during zero-drop migration
+allow_trusted_peers_compat = true
 
 [branding]
 title = "AIGate"
 slug = "aigate"
+
+# ------------------------------------------------------------------------------
+# 0. Virtual Gateway Keys (`sk-aigate-...`)
+# Aggregates multiple heterogeneous upstream pools behind one standard `/v1` or `/v1beta` endpoint + single key.
+# Can also be created, rotated, and revoked live in `/ops/dashboard -> Gateway -> Gateway Keys`.
+# ------------------------------------------------------------------------------
+# [[gateway_keys]]
+# id = "gk_main"
+# name = "Primary Downstream Key"
+# key = "sk-aigate-change-me-to-a-36-char-random-secret"
+# enabled = true
+# site = "main"                 # Optional caller attribution site ID for dashboard telemetry
+# default_route = ""            # Optional default route for prefix-less `/v1/*`; empty = auto-match by model
+# allowed_routes = ["*"]        # `["*"]` for all routes, or restrict e.g. `["/openai", "/gemini"]`
+# allowed_models = []           # Optional wildcard model allowlist e.g. `["gemini-*", "gpt-image-*"]`
+# max_inflight = 0              # Optional per-key concurrency limit (`0` = unlimited)
 
 # ------------------------------------------------------------------------------
 # 1. Read-Only New-API Monitor Sites (polls /api/log/, /api/group/, and /api/task)

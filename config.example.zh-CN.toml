@@ -12,10 +12,29 @@
 # 监控台登录密码（保护 /ops/dashboard，留空且未设 OPS_PASSWORD 时启动自动生成随机密码）
 ops_password = "change_me_ops_password"
 bridge_secret = "change_me_bridge_secret"
+# 对托管了上游密钥的聚合路由强制开启入站网关密钥（`sk-aigate-...`）鉴权（默认安全开启）
+require_gateway_key = true
+# 是否允许本机回环与 `DIRECT_PEER_ALLOW_IPS` 受信任对端节点在平滑迁移期免网关密钥直连
+allow_trusted_peers_compat = true
 
 [branding]
 title = "AIGate"
 slug = "aigate"
+
+# ------------------------------------------------------------------------------
+# 0. 虚拟网关聚合密钥（`sk-aigate-...`，也可直接在控制台「路由网关 -> 网关密钥」在线一键生成与管理）
+# 将多套异构上游号池与商业中转聚合为标准无前缀 `/v1` / `/v1beta` 单一地址 + 单一密钥对外提供服务
+# ------------------------------------------------------------------------------
+# [[gateway_keys]]
+# id = "gk_main"
+# name = "生产主站聚合密钥"
+# key = "sk-aigate-change-me-to-a-36-char-random-secret"
+# enabled = true
+# site = "main"                 # 可选：大盘监控归属站点 ID（按密钥精准归属调用量，无需猜来源 IP）
+# default_route = ""            # 可选：无前缀访问 `/v1/*` 时的默认路由（留空则在授权路由内按模型自动路由）
+# allowed_routes = ["*"]        # `["*"]` 表示允许全部路由，也可限定如 `["/openai", "/gemini"]`
+# allowed_models = []           # 可选：模型白名单（支持 `*` 通配符，如 `["gemini-*"]`）
+# max_inflight = 0              # 可选：单密钥最大并发上限（`0` = 不限）
 
 # ------------------------------------------------------------------------------
 # 1. 原版 New-API 监控站点（支持接入 1 个或多个站点，只读轮询 /api/log/、/api/group/ 与 /api/task）

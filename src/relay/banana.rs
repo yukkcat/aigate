@@ -1841,6 +1841,7 @@ async fn handle_banana_relay_inner(
         promoted.priority = 1;
         let mut next_ups = vec![promoted];
         if allow_reverse_fb
+            && !headers.contains_key("x-aigate-gk-authed")
             && !orig_up.is_empty()
             && !orig_up.eq_ignore_ascii_case(&cand_orig)
             && !caller_orig_key.is_empty()

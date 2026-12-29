@@ -74,6 +74,220 @@ fn default_true_bool() -> bool {
     true
 }
 
+fn default_wildcard_vec() -> Vec<String> {
+    vec!["*".to_string()]
+}
+
+/// Virtual Gateway API Key (`sk-aigate-...`) unifying multiple aggregated upstream pools
+/// behind a single credential, optional caller site attribution, route/model scoping, and concurrency cap.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GatewayKeyEntry {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub key: String,
+    #[serde(default, alias = "has_key")]
+    pub has_key: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty", alias = "masked_key")]
+    pub masked_key: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub site: String,
+    #[serde(default, alias = "default_route")]
+    pub default_route: String,
+    #[serde(default = "default_wildcard_vec", alias = "allowed_routes")]
+    pub allowed_routes: Vec<String>,
+    #[serde(default, alias = "allowed_models")]
+    pub allowed_models: Vec<String>,
+    #[serde(default, alias = "max_inflight")]
+    pub max_inflight: usize,
+}
+
+impl Default for GatewayKeyEntry {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            key: String::new(),
+            has_key: false,
+            masked_key: String::new(),
+            enabled: true,
+            site: String::new(),
+            default_route: String::new(),
+            allowed_routes: default_wildcard_vec(),
+            allowed_models: Vec::new(),
+            max_inflight: 0,
+        }
+    }
+}
+
+impl GatewayKeyEntry {
+    pub fn mask_secret_key(raw: &str) -> String {
+        let t = raw.trim();
+        if t.is_empty() {
+            return String::new();
+        }
+        let chars: Vec<char> = t.chars().collect();
+        let n = chars.len();
+        if n <= 10 {
+            return format!("{}****", chars.iter().take(3.min(n)).collect::<String>());
+        }
+        let head_len = if t.starts_with("sk-") { 14.min(n - 4) } else { 6.min(n - 4) };
+        let head: String = chars[..head_len].iter().collect();
+        let tail: String = chars[n - 4..].iter().collect();
+        format!("{}****{}", head, tail)
+    }
+
+    pub fn generate_random_key(brand_slug: &str) -> String {
+        const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+        let clean_slug: String = brand_slug
+            .trim()
+            .to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .take(16)
+            .collect();
+        let pfx = if clean_slug.trim_matches('-').is_empty() {
+            "aigate".to_string()
+        } else {
+            clean_slug.trim_matches('-').to_string()
+        };
+        let u1 = Uuid::new_v4().into_bytes();
+        let u2 = Uuid::new_v4().into_bytes();
+        let u3 = Uuid::new_v4().into_bytes();
+        let mut raw = [0u8; 36];
+        raw[..16].copy_from_slice(&u1);
+        raw[16..32].copy_from_slice(&u2);
+        raw[32..36].copy_from_slice(&u3[..4]);
+        let mut token = String::with_capacity(36);
+        for &b in &raw {
+            token.push(BASE62[(b as usize) % 62] as char);
+        }
+        format!("sk-{}-{}", pfx, token)
+    }
+
+    pub fn allows_route(&self, route_prefix: &str) -> bool {
+        if self.allowed_routes.is_empty() {
+            return true;
+        }
+        let target = format!("/{}", route_prefix.trim().trim_matches('/'));
+        self.allowed_routes.iter().any(|r| {
+            let clean = r.trim();
+            clean == "*"
+                || format!("/{}", clean.trim_matches('/')).eq_ignore_ascii_case(&target)
+        })
+    }
+
+    pub fn allows_model(&self, model: &str) -> bool {
+        let m = model.trim();
+        if m.is_empty() || self.allowed_models.is_empty() {
+            return true;
+        }
+        self.allowed_models.iter().any(|pat| {
+            let p = pat.trim();
+            p == "*" || (!p.is_empty() && crate::rules::wildcard_match_ci(p, m))
+        })
+    }
+
+    pub fn sanitized_for_admin(&self) -> Self {
+        let clean_k = self.key.trim();
+        Self {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            key: String::new(),
+            has_key: !clean_k.is_empty(),
+            masked_key: Self::mask_secret_key(clean_k),
+            enabled: self.enabled,
+            site: self.site.clone(),
+            default_route: self.default_route.clone(),
+            allowed_routes: self.allowed_routes.clone(),
+            allowed_models: self.allowed_models.clone(),
+            max_inflight: self.max_inflight,
+        }
+    }
+}
+
+pub fn normalize_gateway_keys(items: Vec<GatewayKeyEntry>) -> Vec<GatewayKeyEntry> {
+    let mut used_ids: HashSet<String> = HashSet::new();
+    let mut out = Vec::with_capacity(items.len());
+    for (idx, mut item) in items.into_iter().enumerate() {
+        item.key = item.key.trim().to_string();
+        if item.key.is_empty() {
+            continue;
+        }
+        let raw_id = item.id.trim().to_string();
+        let mut eid = if raw_id.is_empty() {
+            format!("gk_{}", idx + 1)
+        } else {
+            raw_id
+        };
+        if used_ids.contains(&eid) {
+            eid = format!("{}_{}", eid, idx + 1);
+        }
+        used_ids.insert(eid.clone());
+        item.id = eid.clone();
+        item.name = if item.name.trim().is_empty() {
+            eid
+        } else {
+            item.name.trim().to_string()
+        };
+        item.has_key = true;
+        item.masked_key = GatewayKeyEntry::mask_secret_key(&item.key);
+        item.site = item.site.trim().to_string();
+        let dr = item.default_route.trim().trim_end_matches('/').to_string();
+        item.default_route = if dr.is_empty() || dr == "*" {
+            String::new()
+        } else if dr.starts_with('/') {
+            dr
+        } else {
+            format!("/{}", dr)
+        };
+        let mut norm_routes = Vec::new();
+        for r in item.allowed_routes {
+            let t = r.trim().trim_end_matches('/');
+            if t.is_empty() {
+                continue;
+            }
+            if t == "*" {
+                norm_routes = vec!["*".to_string()];
+                break;
+            }
+            let p = if t.starts_with('/') {
+                t.to_string()
+            } else {
+                format!("/{}", t)
+            };
+            if !norm_routes.iter().any(|x: &String| x.eq_ignore_ascii_case(&p)) {
+                norm_routes.push(p);
+            }
+        }
+        if norm_routes.is_empty() {
+            norm_routes.push("*".to_string());
+        }
+        if !item.default_route.is_empty()
+            && !norm_routes.iter().any(|r| r == "*" || r.eq_ignore_ascii_case(&item.default_route))
+        {
+            norm_routes.push(item.default_route.clone());
+        }
+        item.allowed_routes = norm_routes;
+        let mut norm_models = Vec::new();
+        for m in item.allowed_models {
+            let clean = m.trim().to_string();
+            if !clean.is_empty() && !norm_models.iter().any(|x: &String| x.eq_ignore_ascii_case(&clean)) {
+                norm_models.push(clean);
+            }
+        }
+        item.allowed_models = norm_models;
+        item.max_inflight = item.max_inflight.min(5000);
+        out.push(item);
+    }
+    out
+}
+
 fn default_upstream_priority() -> u32 {
     1
 }
@@ -1165,6 +1379,12 @@ pub struct WebSettingsOverride {
     pub storage: Option<StorageOverrideConfig>,
     #[serde(default)]
     pub content_guard: Option<ContentGuardConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gateway_keys: Option<Vec<GatewayKeyEntry>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_gateway_key: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub allow_trusted_peers_compat: Option<bool>,
     #[serde(default)]
     pub custom_groups: Vec<String>,
     #[serde(default)]
@@ -1387,6 +1607,8 @@ struct TomlFileConfig {
     #[serde(default)]
     fallback: Option<TomlFallback>,
     #[serde(default)]
+    gateway_keys: Vec<GatewayKeyEntry>,
+    #[serde(default)]
     pools: Vec<PoolConfigEntry>,
     #[serde(default)]
     routes: Vec<RouteConfig>,
@@ -1396,6 +1618,8 @@ struct TomlFileConfig {
 struct TomlAuth {
     ops_password: Option<String>,
     bridge_secret: Option<String>,
+    require_gateway_key: Option<bool>,
+    allow_trusted_peers_compat: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1681,6 +1905,9 @@ pub struct HotConfig {
     pub local_media_ttl_hours: u64,
     pub max_video_ingest_bytes: u64,
     pub content_guard: Arc<CompiledContentGuard>,
+    pub gateway_keys: Vec<GatewayKeyEntry>,
+    pub require_gateway_key: bool,
+    pub allow_trusted_peers_compat: bool,
     pub reload_generation: u64,
 }
 
@@ -2315,6 +2542,17 @@ impl AppConfig {
 
         let mut backfill_image_usage = env_bool(&["BACKFILL_IMAGE_USAGE"], false);
         let mut eff_ops_secret = ops_token.clone();
+        let mut require_gateway_key = toml_cfg
+            .auth
+            .as_ref()
+            .and_then(|a| a.require_gateway_key)
+            .unwrap_or_else(|| env_bool(&["REQUIRE_GATEWAY_KEY"], true));
+        let mut allow_trusted_peers_compat = toml_cfg
+            .auth
+            .as_ref()
+            .and_then(|a| a.allow_trusted_peers_compat)
+            .unwrap_or_else(|| env_bool(&["ALLOW_TRUSTED_PEERS_COMPAT"], true));
+        let mut gateway_keys = normalize_gateway_keys(toml_cfg.gateway_keys.clone());
 
         if let Some(v) = &web_ov.dedicated_site_origin {
             dedicated_site_origin = trim_slash(v);
@@ -2349,6 +2587,21 @@ impl AppConfig {
         }
         if let Some(b) = web_ov.backfill_image_usage {
             backfill_image_usage = b;
+        }
+        if let Some(b) = web_ov.require_gateway_key {
+            require_gateway_key = b;
+        }
+        if let Some(b) = web_ov.allow_trusted_peers_compat {
+            allow_trusted_peers_compat = b;
+        }
+        if let Some(ref ov_keys) = web_ov.gateway_keys {
+            gateway_keys = normalize_gateway_keys(ov_keys.clone());
+        }
+        let mut extra_scrub_kw = extra_scrub_kw;
+        for gk in &gateway_keys {
+            if gk.key.len() >= 8 {
+                extra_scrub_kw.push(gk.key.clone());
+            }
         }
 
         let scrubber = UpstreamScrubber::new(&all_origins_for_scrub, &extra_scrub_kw, &brand_slug);
@@ -2397,6 +2650,9 @@ impl AppConfig {
             local_media_ttl_hours: eff_ttl_hours,
             max_video_ingest_bytes: eff_max_video_bytes,
             content_guard: eff_guard,
+            gateway_keys,
+            require_gateway_key,
+            allow_trusted_peers_compat,
             reload_generation: 1,
         });
 
@@ -2659,6 +2915,17 @@ impl AppConfig {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| get_str(&["OPS_PASSWORD", "OPS_DASHBOARD_TOKEN", "OPS_API_TOKEN"], &self.ops_token));
         let mut backfill_image_usage = get_bool(&["BACKFILL_IMAGE_USAGE"], self.backfill_image_usage);
+        let mut require_gateway_key = toml_cfg
+            .auth
+            .as_ref()
+            .and_then(|a| a.require_gateway_key)
+            .unwrap_or_else(|| get_bool(&["REQUIRE_GATEWAY_KEY"], true));
+        let mut allow_trusted_peers_compat = toml_cfg
+            .auth
+            .as_ref()
+            .and_then(|a| a.allow_trusted_peers_compat)
+            .unwrap_or_else(|| get_bool(&["ALLOW_TRUSTED_PEERS_COMPAT"], true));
+        let mut gateway_keys = normalize_gateway_keys(toml_cfg.gateway_keys.clone());
 
         *self.web_overrides_cache.write() = None;
         let web_ov = self.load_web_overrides();
@@ -2709,6 +2976,21 @@ impl AppConfig {
         }
         if let Some(b) = web_ov.backfill_image_usage {
             backfill_image_usage = b;
+        }
+        if let Some(b) = web_ov.require_gateway_key {
+            require_gateway_key = b;
+        }
+        if let Some(b) = web_ov.allow_trusted_peers_compat {
+            allow_trusted_peers_compat = b;
+        }
+        if let Some(ref ov_keys) = web_ov.gateway_keys {
+            gateway_keys = normalize_gateway_keys(ov_keys.clone());
+        }
+        let mut extra_scrub_kw = extra_scrub_kw;
+        for gk in &gateway_keys {
+            if gk.key.len() >= 8 {
+                extra_scrub_kw.push(gk.key.clone());
+            }
         }
         let scrubber = UpstreamScrubber::new(&all_origins_for_scrub, &extra_scrub_kw, &self.brand_slug);
         let base_r2_acc = get_str(&["R2_ACCOUNT_ID"], &self.r2.account_id);
@@ -2786,6 +3068,9 @@ impl AppConfig {
                 local_media_ttl_hours: eff_ttl_hours,
                 max_video_ingest_bytes: eff_max_video_bytes,
                 content_guard: eff_guard,
+                gateway_keys,
+                require_gateway_key,
+                allow_trusted_peers_compat,
                 reload_generation: gen,
             }));
             gen
@@ -2807,6 +3092,57 @@ impl AppConfig {
             return h.toml_pools.clone();
         }
         Vec::new()
+    }
+
+    pub fn active_gateway_keys(&self) -> Vec<GatewayKeyEntry> {
+        if let Some(h) = self.hot.read().as_ref() {
+            return h.gateway_keys.clone();
+        }
+        if let Some(ov_keys) = self.load_web_overrides().gateway_keys {
+            return normalize_gateway_keys(ov_keys);
+        }
+        Vec::new()
+    }
+
+    pub fn active_require_gateway_key(&self) -> bool {
+        if let Some(h) = self.hot.read().as_ref() {
+            return h.require_gateway_key;
+        }
+        self.load_web_overrides().require_gateway_key.unwrap_or(true)
+    }
+
+    pub fn active_allow_trusted_peers_compat(&self) -> bool {
+        if let Some(h) = self.hot.read().as_ref() {
+            return h.allow_trusted_peers_compat;
+        }
+        self.load_web_overrides().allow_trusted_peers_compat.unwrap_or(true)
+    }
+
+    pub fn find_matching_gateway_key(&self, candidate_secret: &str) -> Option<GatewayKeyEntry> {
+        let cand = candidate_secret.trim();
+        if cand.is_empty() {
+            return None;
+        }
+        let keys = self.active_gateway_keys();
+        let mut matched: Option<GatewayKeyEntry> = None;
+        for entry in keys {
+            if verify_secret_constant_time(cand, &entry.key) && matched.is_none() {
+                matched = Some(entry);
+            }
+        }
+        matched
+    }
+
+    pub fn is_explicitly_configured_peer_ip(&self, ip: IpAddr) -> bool {
+        let canonical = match ip {
+            IpAddr::V6(v6) => v6.to_ipv4_mapped().map(IpAddr::V4).unwrap_or(IpAddr::V6(v6)),
+            other => other,
+        };
+        let s = canonical.to_string();
+        if let Some(h) = self.hot.read().as_ref() {
+            return h.direct_peer_allow_ips.contains(&s) || h.dedicated_peer_ips.contains(&s);
+        }
+        self.direct_peer_allow_ips.contains(&s) || self.dedicated_peer_ips.contains(&s)
     }
 
     pub fn active_dedicated_newapi_auth(&self) -> (String, String, String) {
@@ -3417,6 +3753,9 @@ impl AppConfig {
                 local_media_ttl_hours: cur.local_media_ttl_hours,
                 max_video_ingest_bytes: cur.max_video_ingest_bytes,
                 content_guard: cur.content_guard.clone(),
+                gateway_keys: cur.gateway_keys.clone(),
+                require_gateway_key: cur.require_gateway_key,
+                allow_trusted_peers_compat: cur.allow_trusted_peers_compat,
                 reload_generation: cur.reload_generation + 1,
             };
             *guard = Some(Arc::new(next_hot));
@@ -3457,6 +3796,9 @@ impl AppConfig {
                 local_media_ttl_hours: env_usize(&["LOCAL_MEDIA_TTL_HOURS"], 48) as u64,
                 max_video_ingest_bytes: (env_usize(&["MAX_VIDEO_INGEST_MB"], 300).clamp(16, 1024) as u64) * 1024 * 1024,
                 content_guard: Arc::new(CompiledContentGuard::compile(ContentGuardConfig::default())),
+                gateway_keys: Vec::new(),
+                require_gateway_key: true,
+                allow_trusted_peers_compat: true,
                 reload_generation: 1,
             })
         });
@@ -3466,10 +3808,20 @@ impl AppConfig {
         materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut next_routes, &mut next_reg);
         apply_rule_defaults_to_routes(&mut next_routes, &next_reg);
 
+        let next_gateway_keys = match ov.gateway_keys.as_ref() {
+            Some(list) => normalize_gateway_keys(list.clone()),
+            None => cur.gateway_keys.clone(),
+        };
+        let mut scrub_kw = self.scrubber.extra_keywords.clone();
+        for gk in &next_gateway_keys {
+            if gk.key.len() >= 8 {
+                scrub_kw.push(gk.key.clone());
+            }
+        }
         let mut allowed = cur.allowed_upstream_origins.clone();
         let mut scrub_list: Vec<String> = allowed.iter().cloned().collect();
         collect_route_and_disk_pool_origins(&self.data_dir, &next_routes, &mut allowed, &mut scrub_list);
-        let next_scrubber = UpstreamScrubber::new(&scrub_list, &self.scrubber.extra_keywords, &self.brand_slug);
+        let next_scrubber = UpstreamScrubber::new(&scrub_list, &scrub_kw, &self.brand_slug);
         let base_ttl = env_usize(&["LOCAL_MEDIA_TTL_HOURS"], 48) as u64;
         let base_max_mb = env_usize(&["MAX_VIDEO_INGEST_MB"], 300).clamp(16, 1024) as u64;
         let (eff_r2, eff_pub_img, eff_pub_media, eff_ttl_hours, eff_max_video_bytes) = resolve_effective_storage(
@@ -3548,6 +3900,11 @@ impl AppConfig {
             local_media_ttl_hours: eff_ttl_hours,
             max_video_ingest_bytes: eff_max_video_bytes,
             content_guard: eff_guard,
+            gateway_keys: next_gateway_keys,
+            require_gateway_key: ov.require_gateway_key.unwrap_or(cur.require_gateway_key),
+            allow_trusted_peers_compat: ov
+                .allow_trusted_peers_compat
+                .unwrap_or(cur.allow_trusted_peers_compat),
             reload_generation: cur.reload_generation + 1,
         };
         *guard = Some(Arc::new(next_hot));

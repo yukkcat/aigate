@@ -388,11 +388,21 @@ pub async fn handle_async_image_submit(
         .unwrap_or("")
         .trim()
         .to_string();
-    if auth.is_empty() && goog_key.is_empty() {
+    let caller_hash_hdr = headers
+        .get("x-aigate-caller-hash")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if auth.is_empty() && goog_key.is_empty() && caller_hash_hdr.is_empty() {
         return json_error(StatusCode::UNAUTHORIZED, "Missing Authorization header", "authentication_error");
     }
 
-    let auth_hash = TaskStore::hash_auth(if !auth.is_empty() { &auth } else { &goog_key });
+    let auth_hash = if !caller_hash_hdr.is_empty() {
+        caller_hash_hdr
+    } else {
+        TaskStore::hash_auth(if !auth.is_empty() { &auth } else { &goog_key })
+    };
     let public_origin = extract_public_origin(&headers, &state.cfg);
     let raw_ct = headers
         .get(header::CONTENT_TYPE)
@@ -663,14 +673,62 @@ pub async fn handle_async_image_submit(
     }
 
     tracker.set_model(&model_name);
-    let route_prefix = infer_async_route_prefix(
+    let authed_gk = headers
+        .get("x-aigate-gk-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(|id| state.cfg.active_gateway_keys().into_iter().find(|k| k.id == id));
+    if let Some(ref gk) = authed_gk {
+        if !gk.allows_model(&model_name) {
+            return json_error(
+                StatusCode::FORBIDDEN,
+                &format!("Gateway API key is not authorized for model `{}`", model_name),
+                "permission_error",
+            );
+        }
+    }
+    let eff_explicit_route = if !explicit_route.is_empty() {
+        explicit_route.clone()
+    } else if let Some(ref gk) = authed_gk {
+        gk.default_route.clone()
+    } else {
+        String::new()
+    };
+    let mut route_prefix = infer_async_route_prefix(
         &model_name,
-        &explicit_route,
+        &eff_explicit_route,
         &upstream_origin,
         site,
         &headers,
         &state.cfg,
     );
+    if let Some(ref gk) = authed_gk {
+        if !gk.allows_route(&route_prefix) {
+            if eff_explicit_route.is_empty() {
+                if let Some(alt) = state
+                    .cfg
+                    .active_routes()
+                    .into_iter()
+                    .find(|r| !r.internal_alias && gk.allows_route(&r.prefix))
+                {
+                    route_prefix = alt.prefix;
+                } else {
+                    return json_error(
+                        StatusCode::FORBIDDEN,
+                        "Gateway API key is not authorized for this route",
+                        "permission_error",
+                    );
+                }
+            } else {
+                return json_error(
+                    StatusCode::FORBIDDEN,
+                    "Gateway API key is not authorized for this route",
+                    "permission_error",
+                );
+            }
+        }
+    }
     let sub_endpoint = if is_edit_action {
         "/v1/images/edits"
     } else {
@@ -734,6 +792,9 @@ pub async fn handle_async_image_submit(
     let auto_switched_to_self = target_rc.as_ref().map_or(false, |r| r.is_self_pool) && !incoming_is_self;
 
     let mut bg_headers = HeaderMap::new();
+    if headers.contains_key("x-aigate-gk-authed") {
+        bg_headers.insert("x-aigate-gk-authed", HeaderValue::from_static("1"));
+    }
     if auto_switched_to_self {
         if let Some(as2_key) = state.cfg.pick_fallback_key(None) {
             if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", as2_key)) {
@@ -1089,7 +1150,12 @@ pub async fn handle_async_image_query(state: &GatewayState, headers: &HeaderMap,
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .trim();
-    if auth.is_empty() && goog_key.is_empty() {
+    let caller_hash_hdr = headers
+        .get("x-aigate-caller-hash")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .trim();
+    if auth.is_empty() && goog_key.is_empty() && caller_hash_hdr.is_empty() {
         return json_error(StatusCode::UNAUTHORIZED, "Missing Authorization header", "authentication_error");
     }
 
@@ -1097,7 +1163,11 @@ pub async fn handle_async_image_query(state: &GatewayState, headers: &HeaderMap,
         return json_error(StatusCode::NOT_FOUND, "Task not found", "invalid_request_error");
     };
 
-    let caller_hash = TaskStore::hash_auth(if !auth.is_empty() { auth } else { goog_key });
+    let caller_hash = if !caller_hash_hdr.is_empty() {
+        caller_hash_hdr.to_string()
+    } else {
+        TaskStore::hash_auth(if !auth.is_empty() { auth } else { goog_key })
+    };
     if let Some(stored_hash) = record.get("auth_hash").and_then(|v| v.as_str()) {
         if !stored_hash.is_empty() && stored_hash != caller_hash {
             return json_error(StatusCode::NOT_FOUND, "Task not found", "invalid_request_error");

@@ -12,6 +12,7 @@ import RuleEditorModal from "./components/RuleEditorModal.vue";
 import SiteEditorModal from "./components/SiteEditorModal.vue";
 import PoolEditorModal from "./components/PoolEditorModal.vue";
 import PoolSpecModal from "./components/PoolSpecModal.vue";
+import KeyEditorModal from "./components/KeyEditorModal.vue";
 import UpdateModal from "./components/UpdateModal.vue";
 import { store, toast, IS_GUEST_PAGE, getActiveSeriesSlice, refreshStats, switchSite, openSettingsForSiteToken, dismissToast } from "./state/store";
 import { t } from "./i18n";
@@ -109,7 +110,7 @@ function tryCloseModalByEsc(key) {
 function onKeydown(e) {
   if (e.key === "Escape" && !e.defaultPrevented) {
     // Follow exact visual z-index stack: modal-top-3 -> modal-top-2 -> modal-top -> base
-    const order = ["poolSpec", "ruleEditor", "poolEditor", "channelEditor", "siteEditor", "updater", "settings"];
+    const order = ["poolSpec", "ruleEditor", "poolEditor", "keyEditor", "channelEditor", "siteEditor", "updater", "settings"];
     for (const key of order) {
       if (store.modals[key]) {
         tryCloseModalByEsc(key);
@@ -131,6 +132,7 @@ const anyModalOpen = computed(() =>
       store.modals.ruleEditor ||
       store.modals.siteEditor ||
       store.modals.poolEditor ||
+      store.modals.keyEditor ||
       store.modals.poolSpec
   )
 );
@@ -230,6 +232,7 @@ onBeforeUnmount(() => {
       <SiteEditorModal />
       <PoolEditorModal />
       <PoolSpecModal />
+      <KeyEditorModal />
       <UpdateModal />
     </template>
 
