@@ -1641,7 +1641,6 @@ async fn handle_banana_relay_inner(
         }
     }
 
-    let initial_is_self_pool = route_cfg.is_self_pool;
     let caller_orig_key = extract_bearer_or_key(&auth, &goog_key, &query_key);
     let caller_bearer_norm = if caller_orig_key.is_empty() {
         auth.clone()
@@ -1717,7 +1716,6 @@ async fn handle_banana_relay_inner(
                         upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
                         route_cfg.is_self_pool = binding.self_pool_semantics;
                         route_cfg.enable_fallback = false;
-                        route_cfg.enable_reverse_fallback = false;
                         active_pool_id = binding.pool_id.clone();
                         let (bound_br, bound_rk) = crate::relay::video_adapter::resolve_bound_upstream_auth(
                             state,
@@ -1780,7 +1778,6 @@ async fn handle_banana_relay_inner(
                     upstream_origin = binding.upstream_origin.trim().trim_end_matches('/').to_string();
                     route_cfg.is_self_pool = binding.self_pool_semantics;
                     route_cfg.enable_fallback = false;
-                    route_cfg.enable_reverse_fallback = false;
                     active_pool_id = binding.pool_id.clone();
                     let (bound_br, bound_rk) = crate::relay::video_adapter::resolve_bound_upstream_auth(
                         state,
@@ -1804,8 +1801,7 @@ async fn handle_banana_relay_inner(
     let mut switch_to_self_pool = |m_hint: &str,
                                    rc: &mut RouteConfig,
                                    up: &mut String,
-                                   mm_slot: &mut Option<HashMap<String, String>>,
-                                   allow_reverse_fb: bool|
+                                   mm_slot: &mut Option<HashMap<String, String>>|
      -> bool {
         let mut tmp_plan = state.ops.begin_upstream_dispatch(rc, m_hint, true);
         let top_p = tmp_plan.top_priority();
@@ -1827,7 +1823,6 @@ async fn handle_banana_relay_inner(
         if let Some(ref pid) = cand.pool_id {
             *active_pool_cell.lock() = pid.clone();
         }
-        let orig_up = up.trim().to_string();
         let cand_orig = cand.origin.clone();
         let cand_key = cand.api_key.clone();
         let cand_self_pool = cand.self_pool_semantics;
@@ -1835,32 +1830,12 @@ async fn handle_banana_relay_inner(
         let cand_entry = cand.entry.clone();
         drop(cand);
 
-        *up = cand_orig.clone();
+        *up = cand_orig;
         rc.is_self_pool = cand_self_pool;
         let mut promoted = cand_entry;
         promoted.priority = 1;
-        let mut next_ups = vec![promoted];
-        if allow_reverse_fb
-            && !headers.contains_key("x-aigate-gk-authed")
-            && !orig_up.is_empty()
-            && !orig_up.eq_ignore_ascii_case(&cand_orig)
-            && !caller_orig_key.is_empty()
-        {
-            next_ups.push(crate::config::RouteUpstreamEntry {
-                id: "u_reverse_fb".into(),
-                priority: 2,
-                weight: 1,
-                origin: orig_up,
-                self_pool_semantics: false,
-                enabled: true,
-                ..Default::default()
-            });
-            rc.enable_reverse_fallback = true;
-        } else {
-            rc.enable_reverse_fallback = false;
-            rc.enable_fallback = false;
-        }
-        rc.upstreams = next_ups;
+        rc.enable_fallback = false;
+        rc.upstreams = vec![promoted];
         if rc.dual_protocol && !is_gemini_endpoint && rule_delivery_mode != "r2_url" {
             rc.force_url = false;
         }
@@ -1897,7 +1872,7 @@ async fn handle_banana_relay_inner(
             is_internal_fallback,
         )
     {
-        switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false);
+        switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map);
     }
 
     let mut target_sub_path = if let Some(ref pinned_p) = pinned_op_sub_path {
@@ -1924,13 +1899,6 @@ async fn handle_banana_relay_inner(
     let mut forward_ct = raw_ct.clone();
     let mut forward_body = raw_bytes.clone();
 
-    let reverse_fb_key = headers
-        .get("x-primary-fallback-key")
-        .or_else(|| headers.get("x-fallback-primary-key"))
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-
     let check_fallback_allowed = |m_hint: &str, rc: &RouteConfig, is_shrink: bool| -> (bool, String) {
         let (grp, _) = resolve_banana_policy_group(&headers, site, rc, sub_path, m_hint, &state.cfg, &ctrl_snap);
         if is_internal_fallback || !ctrl_snap.fallback_enabled {
@@ -1947,18 +1915,11 @@ async fn handle_banana_relay_inner(
                 return (false, grp);
             }
         } else {
-            if !rc.enable_fallback && !rc.enable_reverse_fallback {
+            if !rc.enable_fallback {
                 return (false, grp);
             }
             if !rc.has_explicit_chain() {
                 return (false, grp);
-            }
-        }
-        if rc.enable_reverse_fallback {
-            let has_rev_key = reverse_fb_key.is_some()
-                || (!initial_is_self_pool && !caller_orig_key.is_empty());
-            if has_rev_key {
-                return (true, grp);
             }
         }
         let (cap_ok, _) = state.ops.route_supports_model_fallback(rc, m_hint);
@@ -1993,8 +1954,6 @@ async fn handle_banana_relay_inner(
     };
 
     // Helper closure to walk the route's unified upstream dispatch table (priority 1 -> 2 -> 3 ...)
-    let rev_fb_key_cl = reverse_fb_key.clone();
-    let caller_orig_key_cl = caller_orig_key.clone();
     let dispatch_fallback_chain = |reason: &str,
                                    m_hint: &str,
                                    fb_grp: &str,
@@ -2014,15 +1973,8 @@ async fn handle_banana_relay_inner(
         let sub_s = sub_path.to_string();
         let site_s = site.to_string();
         let q_clean = strip_query_key(query);
-        let rev_key_opt = rev_fb_key_cl.clone().or_else(|| {
-            if !initial_is_self_pool && !caller_orig_key_cl.is_empty() {
-                Some(caller_orig_key_cl.clone())
-            } else {
-                None
-            }
-        });
         async move {
-            let allow_cascade = is_shrink || base_rc.enable_fallback || base_rc.enable_reverse_fallback;
+            let allow_cascade = is_shrink || base_rc.enable_fallback;
             let mut preleased = preleased_target;
             let mut plan = existing_plan.unwrap_or_else(|| {
                 let mut p = st_cl.ops.begin_upstream_dispatch(&base_rc, &m_s, allow_cascade);
@@ -2075,12 +2027,7 @@ async fn handle_banana_relay_inner(
             };
             let fb_start = now_unix_ms();
             let base_rule = st_cl.cfg.resolve_route_rule(&base_rc);
-            let is_pure_reverse = base_rc.enable_reverse_fallback && !base_rc.enable_fallback;
-            let base_retries = if is_pure_reverse {
-                1
-            } else {
-                base_rc.effective_fallback_retries(rule_max_retries)
-            };
+            let base_retries = base_rc.effective_fallback_retries(rule_max_retries);
             let max_attempts = base_retries.max(plan.entries().len().min(6)).clamp(1, 8);
             let mut prev_key: Option<String> = None;
             let mut last_fb_outcome = String::from("no_matching_pool");
@@ -2095,15 +2042,10 @@ async fn handle_banana_relay_inner(
                     }
                     break;
                 }
-                let mut picked = preleased.take().or_else(|| {
+                let picked = preleased.take().or_else(|| {
                     plan.next_target(cascade_status, &cascade_reason, prev_key.as_deref(), true)
                 });
-                if let Some(ref mut cand) = picked {
-                    if !cand.self_pool_semantics && cand.api_key.is_empty() && !cand.is_top_tier {
-                        if let Some(rk) = rev_key_opt.clone() {
-                            cand.api_key = rk;
-                        }
-                    }
+                if let Some(ref cand) = picked {
                     if cand.pool_id.is_none() && !cand.api_key.is_empty() {
                         prev_key = Some(cand.api_key.clone());
                     }
@@ -2123,8 +2065,6 @@ async fn handle_banana_relay_inner(
                             | "x-upstream-origin"
                             | "x-model-map"
                             | "x-bridge-token"
-                            | "x-primary-fallback-key"
-                            | "x-fallback-primary-key"
                             | "x-aigate-fb-pool-id"
                             | "x-aigate-last-hop"
                             | "content-length"
@@ -2181,7 +2121,6 @@ async fn handle_banana_relay_inner(
                 let mut fb_rc = base_rc.clone();
                 fb_rc.is_self_pool = cand.self_pool_semantics;
                 fb_rc.enable_fallback = false;
-                fb_rc.enable_reverse_fallback = false;
                 fb_rc.upstreams = vec![crate::config::RouteUpstreamEntry {
                     id: cand.entry_id.clone(),
                     priority: 1,
@@ -2366,7 +2305,7 @@ async fn handle_banana_relay_inner(
                     &ctrl_snap,
                     is_internal_fallback,
                 ) {
-                    switched_json = switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false);
+                    switched_json = switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map);
                     if is_any_gemini_model_path {
                         target_sub_path = rewrite_gemini_subpath_model(sub_path, route_cfg.is_self_pool, model_map.as_ref(), state);
                     }
@@ -3129,7 +3068,7 @@ async fn handle_banana_relay_inner(
                     Some(&tmp_fields),
                     &ctrl_snap,
                     is_internal_fallback,
-                ) && switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map, false) {
+                ) && switch_to_self_pool(&model_hint, &mut route_cfg, &mut upstream_origin, &mut model_map) {
                     needs_rebuild = true;
                 }
                 tracker.set_model(&model_hint);
@@ -4237,7 +4176,6 @@ async fn handle_banana_relay_inner(
                                     upstream_op_name: if is_op { raw_id } else { String::new() },
                                     upstream_origin: upstream_origin.trim().trim_end_matches('/').to_string(),
                                     pool_id: win_pool,
-                                    use_fallback_key: false,
                                     self_pool_semantics: route_cfg.is_self_pool,
                                     model: model_hint.clone(),
                                     auth_hash,
@@ -4256,7 +4194,6 @@ async fn handle_banana_relay_inner(
                         &eff_auth,
                         &eff_goog_key,
                         &bound_pool_for_files,
-                        false,
                         &public_origin,
                     )
                     .await;
@@ -4288,7 +4225,6 @@ async fn handle_banana_relay_inner(
                                 upstream_op_name: String::new(),
                                 upstream_origin: upstream_origin.trim().trim_end_matches('/').to_string(),
                                 pool_id: win_pool,
-                                use_fallback_key: false,
                                 self_pool_semantics: route_cfg.is_self_pool,
                                 model: model_hint.clone(),
                                 auth_hash,

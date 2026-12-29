@@ -61,26 +61,6 @@ pub fn is_builtin_rule_id(id: &str) -> bool {
     )
 }
 
-/// Returns an editable custom `RuleDef` (`builtin = false`) for legacy rule IDs previously used by
-/// active routes so upgrading deployments automatically materialize them into `./data/rules/*.toml`
-/// without polluting fresh open-source installations.
-pub fn legacy_custom_rule_template(id: &str) -> Option<RuleDef> {
-    let clean = id.trim();
-    let raw = match clean {
-        "openai-ext" => EXAMPLE_OPENAI_EXTENDED,
-        "openai-codex" => EXAMPLE_PROMPT_RATIO_INJECT,
-        "openai-json-url" => EXAMPLE_JSON_URL_OBJ_ARRAY,
-        "openai-json-single" => EXAMPLE_JSON_URL_SINGLE_MULTI,
-        "video-async-generic" => EXAMPLE_VIDEO_ASYNC_ADAPTER,
-        "image-async-generic" => EXAMPLE_IMAGE_ASYNC_ADAPTER,
-        _ => return None,
-    };
-    let mut parsed = toml::from_str::<RuleDef>(raw).ok()?;
-    parsed.id = clean.to_string();
-    parsed.builtin = false;
-    Some(parsed)
-}
-
 /// Returns curated non-standard protocol adapter templates bundled from `examples/rules/*.toml`
 /// for one-click initialization in the Rule Editor UI without polluting active `data/rules/`.
 pub fn example_rule_templates() -> Vec<RuleDef> {
@@ -1457,21 +1437,14 @@ mod tests {
         assert!(reg.contains_key("gemini-standard"));
         assert!(!reg["openai-image"].description.is_empty());
 
-        for legacy_id in [
-            "openai-ext",
-            "openai-codex",
-            "openai-json-url",
-            "openai-json-single",
-            "video-async-generic",
-            "image-async-generic",
-        ] {
-            let tpl = legacy_custom_rule_template(legacy_id).expect(legacy_id);
-            assert!(!tpl.builtin);
-            assert_eq!(tpl.id, legacy_id);
-        }
-        assert!(legacy_custom_rule_template("video-async-generic").unwrap().video_async.is_active());
-        let ia_tpl = legacy_custom_rule_template("image-async-generic").unwrap();
-        assert!(ia_tpl.image_async.is_active());
+        let examples = example_rule_templates();
+        assert_eq!(examples.len(), 7);
+        assert!(examples.iter().all(|tpl| !tpl.builtin && !tpl.id.is_empty()));
+        assert!(examples.iter().any(|tpl| tpl.video_async.is_active()));
+        let ia_tpl = examples
+            .iter()
+            .find(|tpl| tpl.image_async.is_active())
+            .expect("image_async example template");
         let sample_poll = json!({
             "data": {
                 "status": "completed",

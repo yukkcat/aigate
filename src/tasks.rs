@@ -378,8 +378,6 @@ pub struct VideoTaskBinding {
     #[serde(default)]
     pub pool_id: String,
     #[serde(default)]
-    pub use_fallback_key: bool,
-    #[serde(default)]
     pub self_pool_semantics: bool,
     #[serde(default)]
     pub model: String,
@@ -512,7 +510,6 @@ mod tests {
             upstream_op_name: "models/gemini-omni-1.2-flash/operations/omni-1~omni-2".into(),
             upstream_origin: "http://127.0.0.1:2048".into(),
             pool_id: "pool-2".into(),
-            use_fallback_key: false,
             self_pool_semantics: true,
             model: "gemini-omni-1.2-flash".into(),
             auth_hash: TaskStore::hash_auth("sk-user"),

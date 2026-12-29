@@ -1,7 +1,5 @@
 use crate::ops::poller::PoolConfigEntry;
-use crate::rules::{
-    is_builtin_rule_id, is_valid_rule_id, legacy_custom_rule_template, load_rule_registry_multi, RuleDef,
-};
+use crate::rules::{is_builtin_rule_id, is_valid_rule_id, load_rule_registry_multi, RuleDef};
 use anyhow::{anyhow, Context, Result};
 use parking_lot::RwLock;
 use regex::Regex;
@@ -12,7 +10,7 @@ use std::env;
 use std::fs;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use subtle::ConstantTimeEq;
 use tracing::warn;
@@ -58,8 +56,6 @@ pub enum RouteKind {
         alias = "openai_images",
         alias = "open_ai_images",
         alias = "openai-images",
-        alias = "seedream",
-        alias = "grok",
         alias = "custom_json",
         alias = "custom-json"
     )]
@@ -609,8 +605,6 @@ pub struct RouteConfig {
     #[serde(default)]
     pub size_intercept_enabled: bool,
     #[serde(default)]
-    pub enable_reverse_fallback: bool,
-    #[serde(default)]
     pub fallback_retries: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_sec: Option<u64>,
@@ -628,8 +622,6 @@ pub struct RouteConfig {
     pub family: String,
     #[serde(default)]
     pub in_draw_group: bool,
-    #[serde(default)]
-    pub internal_alias: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
@@ -759,7 +751,7 @@ impl RouteConfig {
     }
 
     pub fn has_failover_target(&self) -> bool {
-        self.has_explicit_chain() || self.enable_reverse_fallback
+        self.has_explicit_chain()
     }
 }
 
@@ -1027,8 +1019,6 @@ pub struct RuntimeControls {
     pub fallback_models: BTreeMap<String, bool>,
     #[serde(default, skip_serializing)]
     pub group_models: BTreeMap<String, BTreeMap<String, bool>>,
-    #[serde(default, skip_serializing)]
-    pub prefer_self_pool_sites: BTreeMap<String, bool>,
     #[serde(default)]
     pub guest_mode_enabled: bool,
     #[serde(default)]
@@ -1070,7 +1060,6 @@ impl Default for RuntimeControls {
             fallback_groups: BTreeMap::new(),
             fallback_models: BTreeMap::new(),
             group_models: BTreeMap::new(),
-            prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: false,
             guest_hidden_sites: Vec::new(),
             video_rehost_enabled: false,
@@ -1358,18 +1347,6 @@ pub struct WebSettingsOverride {
     #[serde(default)]
     pub monitor_sites: Option<Vec<MonitorSiteEntry>>,
     #[serde(default)]
-    pub dedicated_site_origin: Option<String>,
-    #[serde(default)]
-    pub dedicated_site_access_token: Option<String>,
-    #[serde(default)]
-    pub dedicated_site_user_id: Option<String>,
-    #[serde(default)]
-    pub api_site_origin: Option<String>,
-    #[serde(default)]
-    pub api_site_access_token: Option<String>,
-    #[serde(default)]
-    pub api_site_user_id: Option<String>,
-    #[serde(default)]
     pub feishu_webhook_url: Option<String>,
     #[serde(default)]
     pub ops_password: Option<String>,
@@ -1624,15 +1601,6 @@ struct TomlAuth {
 
 #[derive(Debug, Clone, Default, Deserialize)]
 struct TomlMonitor {
-    newapi_origin: Option<String>,
-    newapi_access_token: Option<String>,
-    newapi_user_id: Option<String>,
-    dedicated_origin: Option<String>,
-    dedicated_access_token: Option<String>,
-    dedicated_user_id: Option<String>,
-    api_origin: Option<String>,
-    api_access_token: Option<String>,
-    api_user_id: Option<String>,
     #[serde(default)]
     sites: Vec<MonitorSiteEntry>,
 }
@@ -1647,9 +1615,6 @@ struct TomlBranding {
 #[derive(Debug, Clone, Default, Deserialize)]
 struct TomlFallback {
     enabled: Option<bool>,
-    origin: Option<String>,
-    #[serde(default)]
-    keys: Vec<String>,
     timeout_ms: Option<u64>,
     concurrency_limit: Option<usize>,
     size_detect_enabled: Option<bool>,
@@ -1880,8 +1845,6 @@ pub struct HotConfig {
     pub direct_peer_allow_ips: HashSet<String>,
     pub dedicated_peer_ips: HashSet<String>,
     pub gemini_primary_origin: String,
-    pub fallback_origin: String,
-    pub fallback_keys: Vec<String>,
     pub fallback_timeout_ms: u64,
     pub group_aliases: BTreeMap<String, String>,
     pub routes: Vec<RouteConfig>,
@@ -1889,14 +1852,6 @@ pub struct HotConfig {
     pub toml_pools: Vec<PoolConfigEntry>,
     pub allowed_upstream_origins: HashSet<String>,
     pub scrubber: UpstreamScrubber,
-    pub dedicated_site_origin: String,
-    pub dedicated_site_ops_key: String,
-    pub dedicated_site_access_token: String,
-    pub dedicated_site_user_id: String,
-    pub api_site_origin: String,
-    pub api_site_ops_key: String,
-    pub api_site_access_token: String,
-    pub api_site_user_id: String,
     pub monitor_sites: Option<Vec<MonitorSiteEntry>>,
     pub backfill_image_usage: bool,
     pub r2: R2Config,
@@ -1935,9 +1890,6 @@ pub struct AppConfig {
     pub public_dashboard_base: String,
     pub r2: R2Config,
     pub gemini_primary_origin: String,
-    pub fallback_origin: String,
-    pub fallback_keys: Vec<String>,
-    pub fallback_key_cursor: AtomicUsize,
     pub fallback_timeout_ms: u64,
     pub routes: Vec<RouteConfig>,
     pub fallback_group_defs: Vec<FallbackGroupDef>,
@@ -1949,10 +1901,6 @@ pub struct AppConfig {
     pub scrubber: UpstreamScrubber,
     pub feishu: FeishuConfig,
     pub media_bridge_poll_origin: String,
-    pub dedicated_site_origin: String,
-    pub dedicated_site_ops_key: String,
-    pub api_site_origin: String,
-    pub api_site_ops_key: String,
     pub backfill_image_usage: bool,
     pub hot: RwLock<Option<Arc<HotConfig>>>,
     pub web_overrides_cache: RwLock<Option<WebSettingsOverride>>,
@@ -2254,7 +2202,7 @@ impl AppConfig {
         let internal_ops_key = env_str(&["INTERNAL_OPS_KEY", "OPS_METRICS_KEY"], "aigate_internal_ops_key");
         let rules_dir = PathBuf::from(env_str(&["RULES_DIR"], "./rules"));
         let data_rules_dir = data_dir.join("rules");
-        let mut rule_registry = load_rule_registry_multi(&[rules_dir.as_path(), data_rules_dir.as_path()]);
+        let rule_registry = load_rule_registry_multi(&[rules_dir.as_path(), data_rules_dir.as_path()]);
 
         let public_media_origin = trim_slash(&env_str(&["PUBLIC_MEDIA_ORIGIN"], &format!("http://127.0.0.1:{}", port)));
         let public_image_origin = trim_slash(&env_str(&["PUBLIC_IMAGE_ORIGIN"], ""));
@@ -2287,34 +2235,6 @@ impl AppConfig {
             &["OPENAI_UPSTREAM_ORIGIN", "OPENAI_PRIMARY_ORIGIN"],
             "https://api.openai.com",
         ));
-        let fallback_origin = trim_slash(
-            &toml_cfg
-                .fallback
-                .as_ref()
-                .and_then(|f| f.origin.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| env_str(&["FALLBACK_UPSTREAM_ORIGIN"], "")),
-        );
-        let raw_fb_keys = env_str(&["FALLBACK_UPSTREAM_KEY"], "");
-        let mut fallback_keys: Vec<String> = toml_cfg
-            .fallback
-            .as_ref()
-            .map(|f| {
-                f.keys
-                    .iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        if fallback_keys.is_empty() && !raw_fb_keys.is_empty() {
-            fallback_keys = raw_fb_keys
-                .replace(',', "\n")
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect();
-        }
         let fallback_timeout_ms = toml_cfg
             .fallback
             .as_ref()
@@ -2330,9 +2250,8 @@ impl AppConfig {
         let mut routes = if !toml_cfg.routes.is_empty() {
             toml_cfg.routes.clone()
         } else {
-            build_default_routes(&openai_primary_origin, &gemini_primary_origin, &fallback_origin)
+            build_default_routes(&openai_primary_origin, &gemini_primary_origin)
         };
-        materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut routes, &mut rule_registry);
         apply_rule_defaults_to_routes(&mut routes, &rule_registry);
 
         let fallback_group_defs = if let Some(fb) = &toml_cfg.fallback {
@@ -2367,7 +2286,6 @@ impl AppConfig {
             fallback_groups: fb_groups_map,
             fallback_models: fb_models_map,
             group_models: BTreeMap::new(),
-            prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: env_bool(&["GUEST_MODE_ENABLED"], false),
             guest_hidden_sites: env_str(&["GUEST_HIDDEN_SITES"], "")
                 .split(',')
@@ -2451,7 +2369,7 @@ impl AppConfig {
                 }
             }
         }
-        for orig in [&gemini_primary_origin, &openai_primary_origin, &fallback_origin] {
+        for orig in [&gemini_primary_origin, &openai_primary_origin] {
             let clean = trim_slash(orig);
             if !clean.is_empty() {
                 allowed_origins.insert(clean.clone());
@@ -2477,13 +2395,7 @@ impl AppConfig {
 
         if let Some(mut ov_routes) = web_ov.routes.clone() {
             if !ov_routes.is_empty() {
-                for tr in &routes {
-                    if tr.internal_alias && !ov_routes.iter().any(|nr| nr.prefix == tr.prefix) {
-                        ov_routes.push(tr.clone());
-                    }
-                }
                 ov_routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
-                materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut ov_routes, &mut rule_registry);
                 apply_rule_defaults_to_routes(&mut ov_routes, &rule_registry);
                 collect_route_and_disk_pool_origins(&data_dir, &ov_routes, &mut allowed_origins, &mut all_origins_for_scrub);
                 routes = ov_routes;
@@ -2504,41 +2416,11 @@ impl AppConfig {
             feishu.webhook_url = wh.trim().to_string();
         }
 
-        let mon_toml = toml_cfg.monitor.as_ref();
-        let toml_monitor_sites = mon_toml
+        let toml_monitor_sites = toml_cfg
+            .monitor
+            .as_ref()
             .map(|m| m.sites.clone())
             .filter(|v| !v.is_empty());
-        let mut dedicated_site_origin = trim_slash(
-            &mon_toml
-                .and_then(|m| m.dedicated_origin.clone().or_else(|| m.newapi_origin.clone()))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| env_str(&["NEWAPI_ORIGIN"], "")),
-        );
-        let dedicated_site_ops_key = env_str(&["INTERNAL_OPS_KEY"], "");
-        let mut dedicated_site_access_token = mon_toml
-            .and_then(|m| m.dedicated_access_token.clone().or_else(|| m.newapi_access_token.clone()))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| env_str(&["NEWAPI_ACCESS_TOKEN"], ""));
-        let mut dedicated_site_user_id = mon_toml
-            .and_then(|m| m.dedicated_user_id.clone().or_else(|| m.newapi_user_id.clone()))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| env_str(&["NEWAPI_USER_ID"], "1"));
-
-        let mut api_site_origin = trim_slash(
-            &mon_toml
-                .and_then(|m| m.api_origin.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_default(),
-        );
-        let api_site_ops_key = String::new();
-        let mut api_site_access_token = mon_toml
-            .and_then(|m| m.api_access_token.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_default();
-        let mut api_site_user_id = mon_toml
-            .and_then(|m| m.api_user_id.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "1".into());
 
         let mut backfill_image_usage = env_bool(&["BACKFILL_IMAGE_USAGE"], false);
         let mut eff_ops_secret = ops_token.clone();
@@ -2554,32 +2436,6 @@ impl AppConfig {
             .unwrap_or_else(|| env_bool(&["ALLOW_TRUSTED_PEERS_COMPAT"], true));
         let mut gateway_keys = normalize_gateway_keys(toml_cfg.gateway_keys.clone());
 
-        if let Some(v) = &web_ov.dedicated_site_origin {
-            dedicated_site_origin = trim_slash(v);
-        }
-        if let Some(v) = &web_ov.dedicated_site_access_token {
-            if !v.trim().is_empty() {
-                dedicated_site_access_token = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.dedicated_site_user_id {
-            if !v.trim().is_empty() {
-                dedicated_site_user_id = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.api_site_origin {
-            api_site_origin = trim_slash(v);
-        }
-        if let Some(v) = &web_ov.api_site_access_token {
-            if !v.trim().is_empty() {
-                api_site_access_token = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.api_site_user_id {
-            if !v.trim().is_empty() {
-                api_site_user_id = v.trim().to_string();
-            }
-        }
         if let Some(v) = &web_ov.ops_password {
             if !v.trim().is_empty() {
                 eff_ops_secret = v.trim().to_string();
@@ -2625,8 +2481,6 @@ impl AppConfig {
             direct_peer_allow_ips: direct_peer_allow_ips.clone(),
             dedicated_peer_ips: dedicated_peer_ips.clone(),
             gemini_primary_origin: gemini_primary_origin.clone(),
-            fallback_origin: fallback_origin.clone(),
-            fallback_keys: fallback_keys.clone(),
             fallback_timeout_ms,
             group_aliases,
             routes: routes.clone(),
@@ -2634,14 +2488,6 @@ impl AppConfig {
             toml_pools: toml_cfg.pools.clone(),
             allowed_upstream_origins: allowed_origins.clone(),
             scrubber: UpstreamScrubber::new(&all_origins_for_scrub, &extra_scrub_kw, &brand_slug),
-            dedicated_site_origin: dedicated_site_origin.clone(),
-            dedicated_site_ops_key: dedicated_site_ops_key.clone(),
-            dedicated_site_access_token,
-            dedicated_site_user_id,
-            api_site_origin: api_site_origin.clone(),
-            api_site_ops_key: api_site_ops_key.clone(),
-            api_site_access_token,
-            api_site_user_id,
             monitor_sites: initial_monitor_sites,
             backfill_image_usage,
             r2: eff_r2,
@@ -2680,9 +2526,6 @@ impl AppConfig {
             public_dashboard_base,
             r2,
             gemini_primary_origin,
-            fallback_origin,
-            fallback_keys,
-            fallback_key_cursor: AtomicUsize::new(0),
             fallback_timeout_ms,
             routes,
             fallback_group_defs,
@@ -2694,10 +2537,6 @@ impl AppConfig {
             scrubber,
             feishu,
             media_bridge_poll_origin: trim_slash(&env_str(&["MEDIA_BRIDGE_ORIGIN"], &format!("http://127.0.0.1:{}", port))),
-            dedicated_site_origin,
-            dedicated_site_ops_key,
-            api_site_origin,
-            api_site_ops_key,
             backfill_image_usage,
             hot: RwLock::new(Some(initial_hot)),
             web_overrides_cache: RwLock::new(Some(web_ov)),
@@ -2785,38 +2624,6 @@ impl AppConfig {
             &["OPENAI_UPSTREAM_ORIGIN", "OPENAI_PRIMARY_ORIGIN"],
             "https://api.openai.com",
         ));
-        let fallback_origin = trim_slash(
-            &toml_cfg
-                .fallback
-                .as_ref()
-                .and_then(|f| f.origin.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| get_str(&["FALLBACK_UPSTREAM_ORIGIN"], &self.fallback_origin)),
-        );
-        let raw_fb_keys = get_str(&["FALLBACK_UPSTREAM_KEY"], "");
-        let toml_fb_keys: Vec<String> = toml_cfg
-            .fallback
-            .as_ref()
-            .map(|f| {
-                f.keys
-                    .iter()
-                    .map(|s| s.trim().to_string())
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let fallback_keys: Vec<String> = if !toml_fb_keys.is_empty() {
-            toml_fb_keys
-        } else if !raw_fb_keys.is_empty() {
-            raw_fb_keys
-                .replace(',', "\n")
-                .lines()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .collect()
-        } else {
-            self.fallback_keys.clone()
-        };
         let fallback_timeout_ms = toml_cfg
             .fallback
             .as_ref()
@@ -2830,14 +2637,13 @@ impl AppConfig {
 
         let rules_dir = PathBuf::from(get_str(&["RULES_DIR"], "./rules"));
         let data_rules_dir = self.data_dir.join("rules");
-        let mut rule_registry = load_rule_registry_multi(&[rules_dir.as_path(), data_rules_dir.as_path()]);
+        let rule_registry = load_rule_registry_multi(&[rules_dir.as_path(), data_rules_dir.as_path()]);
 
         let mut routes = if !toml_cfg.routes.is_empty() {
             toml_cfg.routes
         } else {
-            build_default_routes(&openai_primary_origin, &gemini_primary_origin, &fallback_origin)
+            build_default_routes(&openai_primary_origin, &gemini_primary_origin)
         };
-        materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut routes, &mut rule_registry);
         apply_rule_defaults_to_routes(&mut routes, &rule_registry);
 
         let mut allowed_origins = HashSet::new();
@@ -2852,7 +2658,7 @@ impl AppConfig {
                 }
             }
         }
-        for orig in [&gemini_primary_origin, &openai_primary_origin, &fallback_origin] {
+        for orig in [&gemini_primary_origin, &openai_primary_origin] {
             let clean = trim_slash(orig);
             if !clean.is_empty() {
                 allowed_origins.insert(clean.clone());
@@ -2872,41 +2678,11 @@ impl AppConfig {
             .filter(|s| !s.is_empty())
             .collect();
 
-        let mon_toml = toml_cfg.monitor.as_ref();
-        let toml_monitor_sites = mon_toml
+        let toml_monitor_sites = toml_cfg
+            .monitor
+            .as_ref()
             .map(|m| m.sites.clone())
             .filter(|v| !v.is_empty());
-        let mut dedicated_site_origin = trim_slash(
-            &mon_toml
-                .and_then(|m| m.dedicated_origin.clone().or_else(|| m.newapi_origin.clone()))
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| get_str(&["NEWAPI_ORIGIN"], &self.dedicated_site_origin)),
-        );
-        let dedicated_site_ops_key = get_str(&["INTERNAL_OPS_KEY"], &self.dedicated_site_ops_key);
-        let mut dedicated_site_access_token = mon_toml
-            .and_then(|m| m.dedicated_access_token.clone().or_else(|| m.newapi_access_token.clone()))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| get_str(&["NEWAPI_ACCESS_TOKEN"], ""));
-        let mut dedicated_site_user_id = mon_toml
-            .and_then(|m| m.dedicated_user_id.clone().or_else(|| m.newapi_user_id.clone()))
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| get_str(&["NEWAPI_USER_ID"], "1"));
-
-        let mut api_site_origin = trim_slash(
-            &mon_toml
-                .and_then(|m| m.api_origin.clone())
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| self.api_site_origin.clone()),
-        );
-        let api_site_ops_key = self.api_site_ops_key.clone();
-        let mut api_site_access_token = mon_toml
-            .and_then(|m| m.api_access_token.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_default();
-        let mut api_site_user_id = mon_toml
-            .and_then(|m| m.api_user_id.clone())
-            .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| "1".into());
 
         let mut ops_secret = toml_cfg
             .auth
@@ -2931,42 +2707,10 @@ impl AppConfig {
         let web_ov = self.load_web_overrides();
         if let Some(mut ov_routes) = web_ov.routes {
             if !ov_routes.is_empty() {
-                for tr in &routes {
-                    if tr.internal_alias && !ov_routes.iter().any(|nr| nr.prefix == tr.prefix) {
-                        ov_routes.push(tr.clone());
-                    }
-                }
                 ov_routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
-                materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut ov_routes, &mut rule_registry);
                 apply_rule_defaults_to_routes(&mut ov_routes, &rule_registry);
                 collect_route_and_disk_pool_origins(&self.data_dir, &ov_routes, &mut allowed_origins, &mut all_origins_for_scrub);
                 routes = ov_routes;
-            }
-        }
-        if let Some(v) = &web_ov.dedicated_site_origin {
-            dedicated_site_origin = trim_slash(v);
-        }
-        if let Some(v) = &web_ov.dedicated_site_access_token {
-            if !v.trim().is_empty() {
-                dedicated_site_access_token = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.dedicated_site_user_id {
-            if !v.trim().is_empty() {
-                dedicated_site_user_id = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.api_site_origin {
-            api_site_origin = trim_slash(v);
-        }
-        if let Some(v) = &web_ov.api_site_access_token {
-            if !v.trim().is_empty() {
-                api_site_access_token = v.trim().to_string();
-            }
-        }
-        if let Some(v) = &web_ov.api_site_user_id {
-            if !v.trim().is_empty() {
-                api_site_user_id = v.trim().to_string();
             }
         }
         if let Some(v) = &web_ov.ops_password {
@@ -3043,8 +2787,6 @@ impl AppConfig {
                 direct_peer_allow_ips,
                 dedicated_peer_ips,
                 gemini_primary_origin,
-                fallback_origin,
-                fallback_keys,
                 fallback_timeout_ms,
                 group_aliases,
                 routes,
@@ -3052,14 +2794,6 @@ impl AppConfig {
                 toml_pools: toml_cfg.pools,
                 allowed_upstream_origins: allowed_origins,
                 scrubber,
-                dedicated_site_origin,
-                dedicated_site_ops_key,
-                dedicated_site_access_token,
-                dedicated_site_user_id,
-                api_site_origin,
-                api_site_ops_key,
-                api_site_access_token,
-                api_site_user_id,
                 monitor_sites: web_ov.monitor_sites.or(toml_monitor_sites),
                 backfill_image_usage,
                 r2: eff_r2,
@@ -3145,80 +2879,17 @@ impl AppConfig {
         self.direct_peer_allow_ips.contains(&s) || self.dedicated_peer_ips.contains(&s)
     }
 
-    pub fn active_dedicated_newapi_auth(&self) -> (String, String, String) {
-        if let Some(h) = self.hot.read().as_ref() {
-            return (
-                h.dedicated_site_origin.clone(),
-                h.dedicated_site_access_token.clone(),
-                h.dedicated_site_user_id.clone(),
-            );
-        }
-        (self.dedicated_site_origin.clone(), String::new(), "1".into())
-    }
-
-    pub fn active_api_newapi_auth(&self) -> (String, String, String) {
-        if let Some(h) = self.hot.read().as_ref() {
-            return (
-                h.api_site_origin.clone(),
-                h.api_site_access_token.clone(),
-                h.api_site_user_id.clone(),
-            );
-        }
-        (self.api_site_origin.clone(), String::new(), "1".into())
-    }
-
     pub fn active_monitor_sites(&self) -> Vec<MonitorSiteEntry> {
         if let Some(h) = self.hot.read().as_ref() {
-            if let Some(sites) = &h.monitor_sites {
-                return sites.clone();
-            }
+            return h.monitor_sites.clone().unwrap_or_default();
         }
-        let (ded_orig, ded_tok, ded_uid) = self.active_dedicated_newapi_auth();
-        let (_, ded_ops) = self.active_dedicated_site();
-        let (api_orig, api_tok, api_uid) = self.active_api_newapi_auth();
-        let (_, api_ops) = self.active_api_site();
-        let mut out = Vec::new();
-        if !ded_orig.trim().is_empty() {
-            out.push(MonitorSiteEntry {
-                id: "dedicated".into(),
-                name: "默认主站".into(),
-                provider: "new-api".into(),
-                origin: ded_orig,
-                user_id: if ded_uid.trim().is_empty() { "1".into() } else { ded_uid },
-                access_token: ded_tok,
-                ops_key: ded_ops,
-                enabled: true,
-                enabled_groups: Vec::new(),
-                hidden_groups: Vec::new(),
-            });
-        }
-        if !api_orig.trim().is_empty() {
-            out.push(MonitorSiteEntry {
-                id: "api".into(),
-                name: "扩展站点".into(),
-                provider: "new-api".into(),
-                origin: api_orig,
-                user_id: if api_uid.trim().is_empty() { "1".into() } else { api_uid },
-                access_token: api_tok,
-                ops_key: api_ops,
-                enabled: true,
-                enabled_groups: Vec::new(),
-                hidden_groups: Vec::new(),
-            });
-        }
-        out
+        self.load_web_overrides().monitor_sites.unwrap_or_default()
     }
 
     pub fn resolve_route_rule(&self, rc: &RouteConfig) -> RuleDef {
         let raw_rule = rc.rule.trim();
-        let mapped_rule = match raw_rule {
-            "openai-strict" => "openai-image",
-            "seedream" => "openai-json-url",
-            "grok" => "openai-json-single",
-            other => other,
-        };
-        let rule_id = if !mapped_rule.is_empty() {
-            mapped_rule
+        let rule_id = if !raw_rule.is_empty() {
+            raw_rule
         } else {
             match rc.kind {
                 RouteKind::GeminiDual => "gemini-dual",
@@ -3245,7 +2916,6 @@ impl AppConfig {
         loaded
             .get(rule_id)
             .cloned()
-            .or_else(|| legacy_custom_rule_template(rule_id))
             .unwrap_or_else(|| RuleDef {
                 id: rule_id.to_string(),
                 name: rule_id.to_string(),
@@ -3297,39 +2967,11 @@ impl AppConfig {
         self.gemini_primary_origin.clone()
     }
 
-    pub fn active_fallback_origin(&self) -> String {
-        if let Some(h) = self.hot.read().as_ref() {
-            return h.fallback_origin.clone();
-        }
-        self.fallback_origin.clone()
-    }
-
-    pub fn active_fallback_key_count(&self) -> usize {
-        if let Some(h) = self.hot.read().as_ref() {
-            return h.fallback_keys.len();
-        }
-        self.fallback_keys.len()
-    }
-
     pub fn active_fallback_timeout_ms(&self) -> u64 {
         if let Some(h) = self.hot.read().as_ref() {
             return h.fallback_timeout_ms;
         }
         self.fallback_timeout_ms
-    }
-
-    pub fn active_dedicated_site(&self) -> (String, String) {
-        if let Some(h) = self.hot.read().as_ref() {
-            return (h.dedicated_site_origin.clone(), h.dedicated_site_ops_key.clone());
-        }
-        (self.dedicated_site_origin.clone(), self.dedicated_site_ops_key.clone())
-    }
-
-    pub fn active_api_site(&self) -> (String, String) {
-        if let Some(h) = self.hot.read().as_ref() {
-            return (h.api_site_origin.clone(), h.api_site_ops_key.clone());
-        }
-        (self.api_site_origin.clone(), self.api_site_ops_key.clone())
     }
 
     pub fn active_backfill_image_usage(&self) -> bool {
@@ -3391,26 +3033,6 @@ impl AppConfig {
 
     pub fn b64_token_prefix(&self) -> String {
         format!("__{}_b64__:", self.brand_slug.trim().to_ascii_lowercase())
-    }
-
-    pub fn pick_fallback_key(&self, exclude: Option<&str>) -> Option<String> {
-        let hot_guard = self.hot.read();
-        let keys = match hot_guard.as_ref() {
-            Some(h) => &h.fallback_keys,
-            None => &self.fallback_keys,
-        };
-        if keys.is_empty() {
-            return None;
-        }
-        let len = keys.len();
-        let start = self.fallback_key_cursor.fetch_add(1, Ordering::Relaxed) % len;
-        for offset in 0..len {
-            let candidate = &keys[(start + offset) % len];
-            if exclude.map_or(true, |ex| ex != candidate) {
-                return Some(candidate.clone());
-            }
-        }
-        Some(keys[start].clone())
     }
 
     pub fn is_allowed_direct_peer_ip(&self, ip: IpAddr) -> bool {
@@ -3700,7 +3322,7 @@ impl AppConfig {
         if is_builtin_rule_id(id) {
             return Err(anyhow!("内置预设规则 `{}` 不可删除", id));
         }
-        if self.active_routes().iter().any(|r| !r.internal_alias && r.rule.trim() == id) {
+        if self.active_routes().iter().any(|r| r.rule.trim() == id) {
             return Err(anyhow!("规则 `{}` 当前正被渠道引用，请先切换对应渠道的规则后再删除", id));
         }
         let p = self.data_dir.join("rules").join(format!("{}.toml", id));
@@ -3724,8 +3346,6 @@ impl AppConfig {
                 direct_peer_allow_ips: cur.direct_peer_allow_ips.clone(),
                 dedicated_peer_ips: cur.dedicated_peer_ips.clone(),
                 gemini_primary_origin: cur.gemini_primary_origin.clone(),
-                fallback_origin: cur.fallback_origin.clone(),
-                fallback_keys: cur.fallback_keys.clone(),
                 fallback_timeout_ms: cur.fallback_timeout_ms,
                 group_aliases: cur.group_aliases.clone(),
                 routes: next_routes,
@@ -3737,14 +3357,6 @@ impl AppConfig {
                     &self.scrubber.extra_keywords,
                     &self.brand_slug,
                 ),
-                dedicated_site_origin: cur.dedicated_site_origin.clone(),
-                dedicated_site_ops_key: cur.dedicated_site_ops_key.clone(),
-                dedicated_site_access_token: cur.dedicated_site_access_token.clone(),
-                dedicated_site_user_id: cur.dedicated_site_user_id.clone(),
-                api_site_origin: cur.api_site_origin.clone(),
-                api_site_ops_key: cur.api_site_ops_key.clone(),
-                api_site_access_token: cur.api_site_access_token.clone(),
-                api_site_user_id: cur.api_site_user_id.clone(),
                 monitor_sites: cur.monitor_sites.clone(),
                 backfill_image_usage: cur.backfill_image_usage,
                 r2: cur.r2.clone(),
@@ -3771,8 +3383,6 @@ impl AppConfig {
                 direct_peer_allow_ips: self.direct_peer_allow_ips.clone(),
                 dedicated_peer_ips: self.dedicated_peer_ips.clone(),
                 gemini_primary_origin: self.gemini_primary_origin.clone(),
-                fallback_origin: self.fallback_origin.clone(),
-                fallback_keys: self.fallback_keys.clone(),
                 fallback_timeout_ms: self.fallback_timeout_ms,
                 group_aliases: BTreeMap::new(),
                 routes: self.routes.clone(),
@@ -3780,14 +3390,6 @@ impl AppConfig {
                 toml_pools: Vec::new(),
                 allowed_upstream_origins: self.allowed_upstream_origins.clone(),
                 scrubber: UpstreamScrubber::new(&[], &self.scrubber.extra_keywords, &self.brand_slug),
-                dedicated_site_origin: self.dedicated_site_origin.clone(),
-                dedicated_site_ops_key: self.dedicated_site_ops_key.clone(),
-                dedicated_site_access_token: String::new(),
-                dedicated_site_user_id: "1".into(),
-                api_site_origin: self.api_site_origin.clone(),
-                api_site_ops_key: self.api_site_ops_key.clone(),
-                api_site_access_token: String::new(),
-                api_site_user_id: "1".into(),
                 monitor_sites: None,
                 backfill_image_usage: self.backfill_image_usage,
                 r2: self.r2.clone(),
@@ -3803,9 +3405,8 @@ impl AppConfig {
             })
         });
 
-        let mut next_reg = cur.rule_registry.clone();
+        let next_reg = cur.rule_registry.clone();
         let mut next_routes = ov.routes.clone().unwrap_or_else(|| cur.routes.clone());
-        materialize_referenced_legacy_custom_rules(&data_rules_dir, &mut next_routes, &mut next_reg);
         apply_rule_defaults_to_routes(&mut next_routes, &next_reg);
 
         let next_gateway_keys = match ov.gateway_keys.as_ref() {
@@ -3847,8 +3448,6 @@ impl AppConfig {
             direct_peer_allow_ips: cur.direct_peer_allow_ips.clone(),
             dedicated_peer_ips: cur.dedicated_peer_ips.clone(),
             gemini_primary_origin: cur.gemini_primary_origin.clone(),
-            fallback_origin: cur.fallback_origin.clone(),
-            fallback_keys: cur.fallback_keys.clone(),
             fallback_timeout_ms: cur.fallback_timeout_ms,
             group_aliases: cur.group_aliases.clone(),
             routes: next_routes,
@@ -3856,42 +3455,6 @@ impl AppConfig {
             toml_pools: cur.toml_pools.clone(),
             allowed_upstream_origins: allowed,
             scrubber: next_scrubber,
-            dedicated_site_origin: ov
-                .dedicated_site_origin
-                .as_ref()
-                .map(|s| trim_slash(s))
-                .unwrap_or_else(|| cur.dedicated_site_origin.clone()),
-            dedicated_site_ops_key: cur.dedicated_site_ops_key.clone(),
-            dedicated_site_access_token: ov
-                .dedicated_site_access_token
-                .as_ref()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cur.dedicated_site_access_token.clone()),
-            dedicated_site_user_id: ov
-                .dedicated_site_user_id
-                .as_ref()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cur.dedicated_site_user_id.clone()),
-            api_site_origin: ov
-                .api_site_origin
-                .as_ref()
-                .map(|s| trim_slash(s))
-                .unwrap_or_else(|| cur.api_site_origin.clone()),
-            api_site_ops_key: cur.api_site_ops_key.clone(),
-            api_site_access_token: ov
-                .api_site_access_token
-                .as_ref()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cur.api_site_access_token.clone()),
-            api_site_user_id: ov
-                .api_site_user_id
-                .as_ref()
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(|| cur.api_site_user_id.clone()),
             monitor_sites: ov.monitor_sites.clone().or_else(|| cur.monitor_sites.clone()),
             backfill_image_usage: ov.backfill_image_usage.unwrap_or(cur.backfill_image_usage),
             r2: eff_r2,
@@ -3978,16 +3541,6 @@ pub fn apply_controls_patch(ctrl: &mut RuntimeControls, patch: &serde_json::Valu
     }
     if let Some(v) = patch.get("videoRehostEnabled").and_then(|v| v.as_bool()) {
         ctrl.video_rehost_enabled = v;
-    }
-    if let Some(obj) = patch.get("preferSelfPoolSites").and_then(|v| v.as_object()) {
-        for (k, val) in obj {
-            let clean_site = k.trim().to_ascii_lowercase();
-            if !clean_site.is_empty() {
-                if let Some(b) = val.as_bool() {
-                    ctrl.prefer_self_pool_sites.insert(clean_site, b);
-                }
-            }
-        }
     }
     if let Some(obj) = patch.get("sizeDetectGroups").and_then(|v| v.as_object()) {
         for (k, val) in obj {
@@ -4260,7 +3813,6 @@ pub fn default_self_pool_model_map() -> HashMap<String, String> {
 pub fn build_default_routes(
     openai_primary: &str,
     gemini_primary: &str,
-    fallback_origin: &str,
 ) -> Vec<RouteConfig> {
     let oai_orig = if openai_primary.trim().is_empty() {
         "https://api.openai.com"
@@ -4272,9 +3824,8 @@ pub fn build_default_routes(
     } else {
         gemini_primary.trim()
     };
-    let fb_orig = fallback_origin.trim();
 
-    let mut gem_upstreams = vec![RouteUpstreamEntry {
+    let gem_upstreams = vec![RouteUpstreamEntry {
         id: "u_1".into(),
         priority: 1,
         weight: 1,
@@ -4283,17 +3834,6 @@ pub fn build_default_routes(
         enabled: true,
         ..Default::default()
     }];
-    if !fb_orig.is_empty() {
-        gem_upstreams.push(RouteUpstreamEntry {
-            id: "u_2".into(),
-            priority: 2,
-            weight: 1,
-            origin: fb_orig.into(),
-            self_pool_semantics: true,
-            enabled: true,
-            ..Default::default()
-        });
-    }
 
     vec![
         RouteConfig {
@@ -4330,7 +3870,6 @@ pub fn build_default_routes(
             keep_ext_fields: false,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: default_circuit_breaker_threshold(),
@@ -4340,7 +3879,6 @@ pub fn build_default_routes(
             metric_route_id: "openai_main".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "gemini_main".into(),
@@ -4366,9 +3904,8 @@ pub fn build_default_routes(
             keep_external_url: false,
             inject_ratio_prompt: false,
             keep_ext_fields: false,
-            enable_fallback: !fb_orig.is_empty(),
+            enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: default_circuit_breaker_threshold(),
@@ -4378,39 +3915,8 @@ pub fn build_default_routes(
             metric_route_id: "gemini_main".into(),
             family: "banana".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
     ]
-}
-
-pub fn materialize_referenced_legacy_custom_rules(
-    data_rules_dir: &Path,
-    routes: &mut [RouteConfig],
-    registry: &mut HashMap<String, RuleDef>,
-) {
-    for rc in routes.iter_mut() {
-        match rc.rule.trim() {
-            "openai-strict" => rc.rule = "openai-image".to_string(),
-            "seedream" => rc.rule = "openai-json-url".to_string(),
-            "grok" => rc.rule = "openai-json-single".to_string(),
-            _ => {}
-        }
-        let rid = rc.rule.trim().to_string();
-        if rid.is_empty() || registry.contains_key(&rid) {
-            continue;
-        }
-        if let Some(tpl) = legacy_custom_rule_template(&rid) {
-            let dst = data_rules_dir.join(format!("{}.toml", rid));
-            if !dst.exists() {
-                if fs::create_dir_all(data_rules_dir).is_ok() {
-                    if let Ok(raw) = toml::to_string_pretty(&tpl) {
-                        let _ = fs::write(&dst, raw);
-                    }
-                }
-            }
-            registry.insert(rid, tpl);
-        }
-    }
 }
 
 pub fn apply_rule_defaults_to_routes(routes: &mut [RouteConfig], registry: &HashMap<String, RuleDef>) {
@@ -4421,19 +3927,9 @@ pub fn apply_rule_defaults_to_routes(routes: &mut [RouteConfig], registry: &Hash
         if rc.label.trim().is_empty() {
             rc.label = rc.id.clone();
         }
-        match rc.rule.trim() {
-            "openai-strict" => rc.rule = "openai-image".to_string(),
-            "seedream" => rc.rule = "openai-json-url".to_string(),
-            "grok" => rc.rule = "openai-json-single".to_string(),
-            _ => {}
-        }
         let rule_key = rc.rule.trim();
         if !rule_key.is_empty() {
-            let resolved_opt = registry
-                .get(rule_key)
-                .cloned()
-                .or_else(|| legacy_custom_rule_template(rule_key));
-            if let Some(rule) = resolved_opt {
+            if let Some(rule) = registry.get(rule_key) {
                 rc.kind = match rule.protocol.trim().to_ascii_lowercase().as_str() {
                     "gemini_dual" | "gemini" | "gemini_standard" | "gemini-standard" => RouteKind::GeminiDual,
                     _ => RouteKind::OpenAi,

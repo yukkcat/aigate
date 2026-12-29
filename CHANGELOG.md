@@ -2,6 +2,17 @@
 
 All notable changes to **AIGate** are documented in this file.
 
+## [v0.3.1] - 2026-12-30
+
+### 清理早期历史兼容包袱与网关密钥状态栏布局优化
+
+- **彻底移除 `v0.3.0` 之前遗留的三类历史兼容代码（净减 700+ 行冗余实现）**：
+  - **旧项目名前缀请求头清理**：移除 `x-gate2api-site`、`x-gate2api-ops-key`、`x-gate2api-backfill-usage` 遗留请求头分支，统一使用标准 `x-<brand>-*` / `x-aigate-*` 请求头；
+  - **早期固定双站点字段清理**：移除 `dedicated_site_origin` / `api_site_origin`、`dedicated_origin` / `newapi_origin` / `api_origin`、`NEWAPI_ORIGIN` 环境变量及 `/ops/settings` 中 `dedicatedOrigin` / `apiOrigin` 等固定双站点兼容字段，100% 收口至动态多站点 `monitor_sites`（`[[monitor.sites]]` / `monitorSites`）数组；
+  - **早期全局兜底密钥、反向回退、隐藏别名路由与旧规则映射清理**：移除全局 `[fallback] origin` / `keys`（`FALLBACK_UPSTREAM_ORIGIN` / `FALLBACK_UPSTREAM_KEY`、`pick_fallback_key`）、`prefer_self_pool_sites` / `enable_reverse_fallback`（含 `x-primary-fallback-key` 反向回退分支）、`RouteConfig.internal_alias` 隐藏别名路由机制，以及 `openai-strict` / `seedream` / `grok` 旧规则 ID 自动改写与 `legacy_custom_rule_template` 隐式规则物化代码，所有上游地址与密钥严格归属 `pools` 或 `route.upstreams`，所有路由与自定义规则显式透明。
+- **修复控制台「网关密钥」顶部状态栏在 `.st-panel` 列方向继承下的高度撑开问题**：
+  - 显式声明 `.st-panel.gk-posture-bar` 与 `.st-panel.gk-issued-banner` 为横向单行弹性布局（`flex-direction: row`），消除 `flex-basis` 作用于纵向高度导致的空白留白。
+
 ## [v0.3.0] - 2026-12-30
 
 ### 虚拟网关密钥（`sk-aigate-...`）统一入站鉴权、无前缀根路径 `/v1` 与 `/v1beta` 聚合路由及熔断器修复

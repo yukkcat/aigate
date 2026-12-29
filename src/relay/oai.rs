@@ -2507,7 +2507,6 @@ pub async fn handle_oai_relay(
     let mut active_upstream_origin = effective_upstream_origin.clone();
     let mut winning_auth = effective_primary_auth.clone();
     let mut winning_pool_id = primary_pool_id.clone();
-    let mut winning_used_fb_key = false;
     let mut buffered_json_resp: Option<(StatusCode, String, String)> = None;
     let mut primary_net_err_reason = String::new();
     let mut primary_net_pub_err: Option<(StatusCode, &'static str)> = None;
@@ -2802,15 +2801,11 @@ pub async fn handle_oai_relay(
                 };
                 let cand_pool_id = cand.pool_id.clone().unwrap_or_default();
                 let cand_orig = cand.origin.clone();
-                let mut cand_used_global_fb = false;
                 let cand_auth = if cand.api_key.is_empty() {
                     auth.clone()
                 } else {
                     if cand_pool_id.is_empty() {
                         prev_key = Some(cand.api_key.clone());
-                        if cand.entry.api_key.trim() != cand.api_key.trim() {
-                            cand_used_global_fb = true;
-                        }
                     }
                     format!("Bearer {}", cand.api_key)
                 };
@@ -2888,7 +2883,6 @@ pub async fn handle_oai_relay(
                             active_upstream_origin = cand_orig;
                             winning_auth = cand_auth;
                             winning_pool_id = cand_pool_id;
-                            winning_used_fb_key = cand_used_global_fb;
                             buffered_json_resp = Some((fb_st, fb_ct, fb_txt));
                             rescued = true;
                             last_fb_outcome = "ok".into();
@@ -3207,7 +3201,6 @@ pub async fn handle_oai_relay(
                                     upstream_op_name: String::new(),
                                     upstream_origin: active_upstream_origin.clone(),
                                     pool_id: winning_pool_id.clone(),
-                                    use_fallback_key: winning_used_fb_key,
                                     self_pool_semantics: true,
                                     model: model_name.clone(),
                                     auth_hash,
@@ -3253,7 +3246,6 @@ pub async fn handle_oai_relay(
                                 upstream_op_name: String::new(),
                                 upstream_origin: active_upstream_origin.clone(),
                                 pool_id: winning_pool_id.clone(),
-                                use_fallback_key: winning_used_fb_key,
                                 self_pool_semantics: true,
                                 model: model_name.clone(),
                                 auth_hash,

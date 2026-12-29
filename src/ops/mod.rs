@@ -1276,7 +1276,6 @@ impl OpsState {
 
     pub async fn refresh_upstream_models(&self) {
         let mut targets: HashMap<String, (String, Vec<String>, bool)> = HashMap::new();
-        let def_fb_key = self.cfg.pick_fallback_key(None).unwrap_or_default();
         let entries = self.pools_cfg.read().clone();
 
         for r in self.cfg.active_routes() {
@@ -1311,11 +1310,6 @@ impl OpsState {
                     if !p.auth_key.trim().is_empty() && !candidate_keys.contains(&p.auth_key.trim().to_string()) {
                         candidate_keys.push(p.auth_key.trim().to_string());
                     }
-                    if !p.is_relay_upstream() && candidate_keys.is_empty() && !def_fb_key.trim().is_empty() {
-                        candidate_keys.push(def_fb_key.trim().to_string());
-                    }
-                } else if candidate_keys.is_empty() && !def_fb_key.trim().is_empty() {
-                    candidate_keys.push(def_fb_key.trim().to_string());
                 }
                 targets
                     .entry(clean.to_ascii_lowercase())
@@ -1428,7 +1422,7 @@ impl OpsState {
     }
 
     pub fn route_fallback_targets(&self, rc: &crate::config::RouteConfig) -> Vec<(String, String)> {
-        if !rc.enable_fallback && !rc.enable_reverse_fallback && !rc.size_intercept_enabled {
+        if !rc.enable_fallback && !rc.size_intercept_enabled {
             return Vec::new();
         }
         let eff = self.effective_upstreams(rc);
@@ -1531,7 +1525,7 @@ impl OpsState {
     }
 
     pub fn route_supports_model_fallback(&self, rc: &crate::config::RouteConfig, model_name: &str) -> (bool, String) {
-        if !rc.enable_fallback && !rc.enable_reverse_fallback && !rc.size_intercept_enabled {
+        if !rc.enable_fallback && !rc.size_intercept_enabled {
             return (false, "未启用兜底".into());
         }
         let eff = self.effective_upstreams(rc);
@@ -1630,9 +1624,6 @@ impl OpsState {
         // Pass 1: check routes explicitly bound to this group/channel first (works for image, video, and text alike)
         let mut matched_explicit = false;
         for r in active_routes {
-            if r.internal_alias {
-                continue;
-            }
             let r_fg = r.fallback_group.trim();
             let r_lbl = r.label.trim();
             let r_id = r.id.trim();
@@ -1662,9 +1653,6 @@ impl OpsState {
 
         // Pass 2: for dynamic `/@group/` sub-groups sharing general routes, check protocol-compatible failover routes
         for r in active_routes {
-            if r.internal_alias {
-                continue;
-            }
             if !self.route_matches_model_protocol(r, model_name) {
                 continue;
             }
@@ -2019,7 +2007,7 @@ impl OpsState {
         let mut site_label_seen: HashSet<String> = HashSet::new();
         let default_hint_prefix = active_routes
             .iter()
-            .find(|r| !r.internal_alias && !self.route_fallback_targets(r).is_empty())
+            .find(|r| !self.route_fallback_targets(r).is_empty())
             .or_else(|| active_routes.first())
             .map(|r| r.prefix.clone())
             .unwrap_or_else(|| "/openai".to_string());
@@ -2115,9 +2103,6 @@ impl OpsState {
         // 1. Primary source of truth: every configured gateway channel with backup pool(s) / backup origin
         let mut first_fb_target_lbl = String::new();
         for r in &active_routes {
-            if r.internal_alias {
-                continue;
-            }
             let targets = self.route_fallback_targets(r);
             if targets.is_empty() {
                 continue;
@@ -2349,7 +2334,6 @@ impl OpsState {
 
         let visible_routes: Vec<crate::config::RouteConfig> = active_routes
             .iter()
-            .filter(|r| !r.internal_alias)
             .map(|r| {
                 let mut cloned = r.clone();
                 for u in &mut cloned.upstreams {
@@ -2387,8 +2371,6 @@ impl OpsState {
                 .collect()
         };
 
-        let (ded_orig, ded_tok, ded_uid) = self.cfg.active_dedicated_newapi_auth();
-        let (api_orig, api_tok, api_uid) = self.cfg.active_api_newapi_auth();
         let wh = self.feishu.webhook_url();
 
         let active_r2 = self.cfg.active_r2();
@@ -2462,12 +2444,6 @@ impl OpsState {
             },
             "sources": {
                 "monitorSites": monitor_sites_json,
-                "dedicatedOrigin": ded_orig,
-                "dedicatedUserId": ded_uid,
-                "hasDedicatedToken": !ded_tok.trim().is_empty(),
-                "apiOrigin": api_orig,
-                "apiUserId": api_uid,
-                "hasApiToken": !api_tok.trim().is_empty(),
                 "hasFeishuWebhook": !wh.trim().is_empty(),
                 "feishuConfigured": self.feishu.is_configured(),
                 "backfillImageUsage": self.cfg.active_backfill_image_usage(),
@@ -2578,7 +2554,6 @@ impl OpsState {
                     .cfg
                     .active_routes()
                     .into_iter()
-                    .filter(|r| !r.internal_alias)
                     .map(|mut r| {
                         for u in &mut r.upstreams {
                             u.has_api_key = !u.api_key.trim().is_empty();
@@ -2716,36 +2691,6 @@ impl OpsState {
                     }
                     parsed_routes.push(rc);
                 }
-                // Preserve internal_alias routes & sync unified upstreams from their visible sibling route
-                let visible_snapshot = parsed_routes.clone();
-                for old_rc in existing_all {
-                    if old_rc.internal_alias && !parsed_routes.iter().any(|nr| nr.prefix == old_rc.prefix) {
-                        let mut kept = old_rc.clone();
-                        let sibling = visible_snapshot
-                            .iter()
-                            .find(|r| {
-                                !r.internal_alias
-                                    && !r.upstreams.is_empty()
-                                    && r.kind == kept.kind
-                                    && r.is_self_pool == kept.is_self_pool
-                                    && r.dual_protocol
-                            })
-                            .or_else(|| {
-                                visible_snapshot.iter().find(|r| {
-                                    !r.internal_alias
-                                        && !r.upstreams.is_empty()
-                                        && r.kind == kept.kind
-                                        && r.is_self_pool == kept.is_self_pool
-                                })
-                            });
-                        if let Some(sib) = sibling {
-                            kept.upstreams = sib.upstreams.clone();
-                            kept.enable_fallback = sib.enable_fallback;
-                            kept.timeout_sec = sib.timeout_sec;
-                        }
-                        parsed_routes.push(kept);
-                    }
-                }
                 // Sort longest prefix first so `/openai-ext` always matches before `/openai`
                 parsed_routes.sort_by(|a, b| b.prefix.len().cmp(&a.prefix.len()));
                 let mut ov = self.cfg.load_web_overrides();
@@ -2852,48 +2797,6 @@ impl OpsState {
                         _ => return Err("未知的站点操作类型".into()),
                     }
                     ov.monitor_sites = Some(sites);
-                }
-
-                if let Some(orig) = body.get("dedicatedOrigin").and_then(|v| v.as_str()) {
-                    let t = orig.trim();
-                    if t.is_empty() {
-                        ov.dedicated_site_origin = Some(String::new());
-                    } else {
-                        ov.dedicated_site_origin = Some(validate_pool_origin_url(t).map_err(|e| format!("主站 New-API 地址无效: {}", e))?);
-                    }
-                }
-                if let Some(uid) = body.get("dedicatedUserId").and_then(|v| v.as_str()) {
-                    if !uid.trim().is_empty() {
-                        ov.dedicated_site_user_id = Some(uid.trim().to_string());
-                    }
-                }
-                if body.get("clearDedicatedToken").and_then(|v| v.as_bool()) == Some(true) {
-                    ov.dedicated_site_access_token = Some(String::new());
-                } else if let Some(tok) = body.get("dedicatedAccessToken").and_then(|v| v.as_str()) {
-                    if !tok.trim().is_empty() {
-                        ov.dedicated_site_access_token = Some(tok.trim().to_string());
-                    }
-                }
-
-                if let Some(orig) = body.get("apiOrigin").and_then(|v| v.as_str()) {
-                    let t = orig.trim();
-                    if t.is_empty() {
-                        ov.api_site_origin = Some(String::new());
-                    } else {
-                        ov.api_site_origin = Some(validate_pool_origin_url(t).map_err(|e| format!("站点二 New-API 地址无效: {}", e))?);
-                    }
-                }
-                if let Some(uid) = body.get("apiUserId").and_then(|v| v.as_str()) {
-                    if !uid.trim().is_empty() {
-                        ov.api_site_user_id = Some(uid.trim().to_string());
-                    }
-                }
-                if body.get("clearApiToken").and_then(|v| v.as_bool()) == Some(true) {
-                    ov.api_site_access_token = Some(String::new());
-                } else if let Some(tok) = body.get("apiAccessToken").and_then(|v| v.as_str()) {
-                    if !tok.trim().is_empty() {
-                        ov.api_site_access_token = Some(tok.trim().to_string());
-                    }
                 }
 
                 if body.get("clearFeishuWebhook").and_then(|v| v.as_bool()) == Some(true) {
@@ -3955,9 +3858,6 @@ impl OpsState {
             let active_routes_for_attr = self.cfg.active_routes();
             let mut unmapped_gid_meta: HashMap<String, (String, String)> = HashMap::new();
             for r in &active_routes_for_attr {
-                if r.internal_alias {
-                    continue;
-                }
                 let r_fg = r.fallback_group.trim();
                 if !r_fg.is_empty() {
                     let fg_canon = crate::relay::canonicalize_group_tag(r_fg, &self.cfg);
@@ -5068,9 +4968,6 @@ impl OpsState {
     /// Returns `true` when `rc` relies on operator-managed upstream credentials or self-hosted pools
     /// (as opposed to a pure external commercial BYOK passthrough route with zero managed keys).
     pub fn route_is_managed(&self, rc: &crate::config::RouteConfig) -> bool {
-        if rc.enable_fallback && self.cfg.active_fallback_key_count() > 0 {
-            return true;
-        }
         let eff = self.effective_upstreams(rc);
         let pools = self.pools_cfg.read();
         for u in eff.iter().filter(|u| u.enabled) {
@@ -5111,7 +5008,7 @@ impl OpsState {
         self.cfg
             .active_routes()
             .iter()
-            .any(|rc| !rc.internal_alias && self.route_is_managed(rc))
+            .any(|rc| self.route_is_managed(rc))
     }
 
     /// Checks whether `rc` explicitly claims `model_name` via route/rule/pool/upstream `model_map`,
@@ -5204,7 +5101,7 @@ impl OpsState {
         });
         let mut has_gemini_dual = false;
 
-        for rc in active_routes.iter().filter(|r| !r.internal_alias) {
+        for rc in &active_routes {
             if let Some(gk) = gk_opt {
                 if !gk.allows_route(&rc.prefix) {
                     allows_all_routes = false;
@@ -5580,12 +5477,24 @@ impl OpsState {
             .filter(|k| !k.is_empty())
     }
 
+    pub fn pool_auth_key_by_origin(&self, origin: &str) -> Option<String> {
+        let clean = origin.trim().trim_end_matches('/');
+        if clean.is_empty() {
+            return None;
+        }
+        let entries = self.pools_cfg.read();
+        entries
+            .iter()
+            .find(|p| p.enabled && p.effective_relay_origin().trim().trim_end_matches('/').eq_ignore_ascii_case(clean))
+            .map(|p| p.effective_relay_key())
+            .filter(|k| !k.is_empty())
+    }
+
     pub fn check_internal_key(&self, headers: &HeaderMap) -> bool {
         let brand_ops = self.cfg.header_ops_key();
         let provided = headers
             .get(brand_ops.as_str())
             .or_else(|| headers.get("x-aigate-ops-key"))
-            .or_else(|| headers.get("x-gate2api-ops-key"))
             .or_else(|| headers.get("x-ops-metrics-key"))
             .and_then(|v| v.to_str().ok())
             .unwrap_or("")
@@ -6338,12 +6247,7 @@ impl OpsState {
         let cur_min = now_ms.div_euclid(60_000);
         let pools_cfg = self.pools_cfg.read().clone();
         let pool_snaps = self.pool_snaps.read().clone();
-        let routes: Vec<crate::config::RouteConfig> = self
-            .cfg
-            .active_routes()
-            .into_iter()
-            .filter(|r| !r.internal_alias)
-            .collect();
+        let routes = self.cfg.active_routes();
         let up_stats = self.upstream_stats.lock().clone();
         let ch_stats = self.channel_stats.lock().clone();
 
@@ -6781,7 +6685,7 @@ impl OpsState {
                     .filter(|u| u.effective_priority() > top_pri)
                     .collect();
                 let has_chain = eff_ups.len() >= 2;
-                let has_failover = has_chain && (r.enable_fallback || r.enable_reverse_fallback);
+                let has_failover = has_chain && r.enable_fallback;
                 let mut chain_health: Vec<Value> = Vec::new();
                 let mut lower_by_pri: BTreeMap<u32, Vec<&crate::config::RouteUpstreamEntry>> = BTreeMap::new();
                 for u in &lower_ups {
@@ -6992,9 +6896,6 @@ fn build_route_catalog_from_cfg(cfg: &AppConfig) -> Vec<RouteCatalogItem> {
     let mut weight = 10i32;
 
     for r in cfg.active_routes() {
-        if r.internal_alias && r.dual_protocol {
-            continue;
-        }
         if r.dual_protocol {
             if r.is_self_pool {
                 if seen_ids.insert("banana_as".into()) {
@@ -7041,9 +6942,6 @@ fn build_route_catalog_from_cfg(cfg: &AppConfig) -> Vec<RouteCatalogItem> {
                     weight += 10;
                 }
             }
-            continue;
-        }
-        if r.internal_alias {
             continue;
         }
         let mid = if !r.metric_route_id.trim().is_empty() {
@@ -7556,7 +7454,6 @@ mod tests {
             keep_ext_fields: false,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -7566,7 +7463,6 @@ mod tests {
             metric_route_id: "test".into(),
             family: "banana".into(),
             in_draw_group: false,
-            internal_alias: false,
         };
 
         // Pool-based upstream targeting a new-api commercial relay must clear self_pool_semantics

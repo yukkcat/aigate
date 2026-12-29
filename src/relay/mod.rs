@@ -276,16 +276,9 @@ async fn resolve_root_standard_route(
 ) -> Result<crate::config::RouteConfig, Response> {
     let all_active = state.cfg.active_routes();
     let mut candidates: Vec<crate::config::RouteConfig> = all_active
-        .iter()
-        .filter(|r| !r.internal_alias && gk_opt.map_or(true, |gk| gk.allows_route(&r.prefix)))
-        .cloned()
+        .into_iter()
+        .filter(|r| gk_opt.map_or(true, |gk| gk.allows_route(&r.prefix)))
         .collect();
-    if candidates.is_empty() {
-        candidates = all_active
-            .into_iter()
-            .filter(|r| gk_opt.map_or(true, |gk| gk.allows_route(&r.prefix)))
-            .collect();
-    }
     if candidates.is_empty() {
         return Err(json_error(
             StatusCode::FORBIDDEN,
@@ -533,7 +526,6 @@ pub fn detect_request_site(headers: &HeaderMap, cfg: &AppConfig) -> String {
     if let Some(explicit) = headers
         .get(brand_hdr.as_str())
         .or_else(|| headers.get("x-aigate-site"))
-        .or_else(|| headers.get("x-gate2api-site"))
         .or_else(|| headers.get("x-site"))
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_ascii_lowercase())
@@ -1810,7 +1802,6 @@ pub fn should_backfill_image_usage(headers: &HeaderMap, cfg: &AppConfig) -> bool
     if let Some(hv) = headers
         .get("x-backfill-usage")
         .or_else(|| headers.get("x-aigate-backfill-usage"))
-        .or_else(|| headers.get("x-gate2api-backfill-usage"))
         .and_then(|v| v.to_str().ok())
     {
         let s = hv.trim().to_ascii_lowercase();

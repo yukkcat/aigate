@@ -259,14 +259,6 @@ function defaultRuleForProtoMode(mode) {
   }
 }
 
-function normalizeLegacyRuleId(rid) {
-  const clean = String(rid || "").trim();
-  if (clean === "openai-strict") return "openai-image";
-  if (clean === "seedream") return "openai-json-url";
-  if (clean === "grok") return "openai-json-single";
-  return clean;
-}
-
 function defaultFolderForProtoMode(mode) {
   switch (mode) {
     case "gemini_dual":
@@ -280,7 +272,7 @@ function defaultFolderForProtoMode(mode) {
 }
 
 function inferChannelProtoMode(ch) {
-  const rid = normalizeLegacyRuleId(ch?.rule);
+  const rid = String(ch?.rule || "").trim();
   if (rid) {
     const found = allRules.value.find((r) => r.id === rid);
     if (found) return classifyRuleCategory(found);
@@ -538,7 +530,7 @@ watch(
         prefix: ch.prefix || "/openai",
         protoMode: pMode,
         kind: k,
-        rule: normalizeLegacyRuleId(ch.rule) || defaultRuleForProtoMode(pMode),
+        rule: String(ch.rule || "").trim() || defaultRuleForProtoMode(pMode),
         upstreams: hydrateUpstreamsFromRoute(ch),
         enable_fallback: Boolean(ch.enable_fallback),
         size_intercept_enabled: Boolean(ch.size_intercept_enabled),

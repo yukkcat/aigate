@@ -850,7 +850,7 @@ pub async fn handle_image_async_relay(
     let mut primary_ops_fault = false;
 
     let (cap_ok, _) = state.ops.route_supports_model_fallback(route_cfg, &model_name);
-    let can_failover = (route_cfg.enable_fallback || route_cfg.enable_reverse_fallback)
+    let can_failover = route_cfg.enable_fallback
         && cap_ok
         && !headers.contains_key("x-upstream-origin");
 

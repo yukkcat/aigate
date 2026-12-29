@@ -47,6 +47,30 @@ fn make_fake_png(width: u32, height: u32) -> Vec<u8> {
     out
 }
 
+fn seed_example_custom_rules(data_dir: &std::path::Path) {
+    let rules_dir = if data_dir.file_name().and_then(|s| s.to_str()) == Some("rules") {
+        data_dir.to_path_buf()
+    } else {
+        data_dir.join("rules")
+    };
+    std::fs::create_dir_all(&rules_dir).unwrap();
+    for (id, src_file) in [
+        ("openai-ext", "examples/rules/openai-extended-passthrough.toml"),
+        ("openai-codex", "examples/rules/prompt-ratio-inject.toml"),
+        ("openai-json-url", "examples/rules/json-url-object-array.toml"),
+        ("openai-json-single", "examples/rules/json-url-single-and-multi.toml"),
+    ] {
+        let dst = rules_dir.join(format!("{}.toml", id));
+        if !dst.exists() {
+            let raw = std::fs::read_to_string(src_file).unwrap();
+            let mut parsed: aigate::rules::RuleDef = toml::from_str(&raw).unwrap();
+            parsed.id = id.to_string();
+            parsed.builtin = false;
+            std::fs::write(&dst, toml::to_string_pretty(&parsed).unwrap()).unwrap();
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct MockUpstreamState {
     primary_mode: Arc<Mutex<String>>,
@@ -411,7 +435,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     }
     let fb_models = BTreeMap::new();
 
-    let mk_gem = |id: &str, prefix: &str, orig: &str, is_self: bool, dual: bool, fb64: bool, furl: bool, rev_fb: bool, grp: &str, df_models: Vec<String>| RouteConfig {
+    let mk_gem = |id: &str, prefix: &str, orig: &str, is_self: bool, dual: bool, fb64: bool, furl: bool, grp: &str, df_models: Vec<String>| RouteConfig {
         id: id.into(),
         label: grp.into(),
         prefix: prefix.into(),
@@ -431,14 +455,15 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
                 enabled: true,
                 ..Default::default()
             }];
-            let fb_o: String = if is_self && !rev_fb { String::new() } else if rev_fb { pri_origin.clone() } else { fb_origin.clone() };
+            let fb_o: String = if is_self { String::new() } else { fb_origin.clone() };
             if !fb_o.trim().is_empty() {
                 v.push(RouteUpstreamEntry {
                     id: "u_2".into(),
                     priority: 2,
                     weight: 1,
                     origin: fb_o,
-                    self_pool_semantics: !(rev_fb),
+                    api_key: "fb_key_alpha".into(),
+                    self_pool_semantics: true,
                     enabled: true,
                     ..Default::default()
                 });
@@ -462,7 +487,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         keep_ext_fields: false,
         enable_fallback: !is_self,
         size_intercept_enabled: false,
-        enable_reverse_fallback: rev_fb,
         fallback_retries: None,
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -472,13 +496,12 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
         metric_route_id: if is_self { "banana_as".into() } else if furl { "banana_url".into() } else { "banana_b64".into() },
         family: "banana".into(),
         in_draw_group: grp == "画图分组",
-        internal_alias: !dual,
     };
 
     let routes = vec![
-        mk_gem("banana_as_dual", "/banana-as-dual", &fb_origin, true, true, false, false, false, "香蕉分组", Vec::new()),
-        mk_gem("banana_as_url", "/banana-as-url", &fb_origin, true, false, false, true, true, "香蕉分组", Vec::new()),
-        mk_gem("banana_as", "/banana-as", &fb_origin, true, false, false, false, false, "香蕉分组", Vec::new()),
+        mk_gem("banana_as_dual", "/banana-as-dual", &fb_origin, true, true, false, false, "香蕉分组", Vec::new()),
+        mk_gem("banana_as_url", "/banana-as-url", &fb_origin, true, false, false, true, "香蕉分组", Vec::new()),
+        mk_gem("banana_as", "/banana-as", &fb_origin, true, false, false, false, "香蕉分组", Vec::new()),
         mk_gem(
             "banana_dual",
             "/banana-dual",
@@ -487,11 +510,10 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             true,
             false,
             false,
-            false,
             "香蕉分组",
             vec!["*lite*".into(), "*2.5-flash*".into(), "image-alias".into()],
         ),
-        mk_gem("banana_b64", "/banana-b64", &pri_origin, false, false, true, false, false, "香蕉-base64", Vec::new()),
+        mk_gem("banana_b64", "/banana-b64", &pri_origin, false, false, true, false, "香蕉-base64", Vec::new()),
         RouteConfig {
             id: "oai_codex".into(),
             label: "gpt-image codex".into(),
@@ -528,7 +550,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             keep_ext_fields: false,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -538,7 +559,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             metric_route_id: "oai_codex".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
         RouteConfig {
             id: "seedream".into(),
@@ -576,7 +596,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -586,7 +605,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             metric_route_id: "seedream".into(),
             family: "other_image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "grok".into(),
@@ -624,7 +642,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -634,7 +651,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             metric_route_id: "grok".into(),
             family: "other_image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
@@ -681,9 +697,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: fb_origin.clone(),
-        fallback_keys: vec!["fb_key_alpha".into(), "fb_key_beta".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: default_fallback_group_defs(),
@@ -696,7 +709,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             fallback_groups: fb_groups,
             fallback_models: fb_models,
             group_models: BTreeMap::new(),
-            prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: false,
             guest_hidden_sites: Vec::new(),
             video_rehost_enabled: false,
@@ -728,10 +740,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -739,6 +747,7 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     });
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     cfg.save_web_overrides(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -1126,18 +1135,6 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     assert_eq!(dims.height, 2048);
     *mock_st.primary_mode.lock() = "ok".into();
 
-    // 4e. Reverse fallback on /banana-as-url: self-pool fails 503 -> rescued by primary via x-primary-fallback-key
-    *mock_st.fallback_mode.lock() = "fail_503".into();
-    let rev_resp = http
-        .post(format!("{}/banana-as-url/v1/images/generations", gw_base))
-        .header("Authorization", "Bearer self_pool_key")
-        .header("x-primary-fallback-key", "primary_rescue_key")
-        .json(&json!({ "model": "image-alias-2", "prompt": "reverse rescue" }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(rev_resp.status(), StatusCode::OK);
-    *mock_st.fallback_mode.lock() = "ok".into();
 
     // =========================================================================
     // TEST 5: /oai-codex + /f/{key} 206 Partial Content Range, /seedream, /grok & /async-image/* Fanout
@@ -1436,8 +1433,8 @@ async fn test_full_multiprotocol_gateway_failover_and_ops_suite() {
     std::fs::write(
         &env_file,
         format!(
-            "GEMINI_UPSTREAM_ORIGIN={}\nFALLBACK_UPSTREAM_ORIGIN={}\nOPENAI_UPSTREAM_ORIGIN={}\nBACKFILL_IMAGE_USAGE=true\nDIRECT_PEER_ALLOW_IPS=203.0.113.88\n",
-            pri_origin, fb_origin, codex_origin
+            "GEMINI_UPSTREAM_ORIGIN={}\nOPENAI_UPSTREAM_ORIGIN={}\nBACKFILL_IMAGE_USAGE=true\nDIRECT_PEER_ALLOW_IPS=203.0.113.88\n",
+            pri_origin, codex_origin
         ),
     )
     .unwrap();
@@ -1920,6 +1917,7 @@ async fn test_four_pillars_login_cookie_newapi_log_custom_json_and_multipool_fai
     let tmp = TempDir::new().unwrap();
     let rules_dir = tmp.path().join("rules");
     std::fs::create_dir_all(&rules_dir).unwrap();
+    seed_example_custom_rules(&rules_dir);
 
     let config_toml_path = tmp.path().join("config.toml");
     std::fs::write(
@@ -1934,10 +1932,14 @@ bridge_secret = "pillar_bridge_secret"
 title = "AIGate Pillar Console"
 slug = "aigate"
 
-[monitor]
-newapi_origin = "http://{newapi_addr}"
-newapi_access_token = "mock_newapi_root_token"
-newapi_user_id = "1"
+[[monitor.sites]]
+id = "dedicated"
+name = "默认主站"
+provider = "new-api"
+origin = "http://{newapi_addr}"
+access_token = "mock_newapi_root_token"
+user_id = "1"
+enabled = true
 
 [fallback]
 enabled = true
@@ -2057,9 +2059,6 @@ enabled = true
             image_bucket: String::new(),
         },
         gemini_primary_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: default_fallback_group_defs(),
@@ -2072,7 +2071,6 @@ enabled = true
             fallback_groups: BTreeMap::new(),
             fallback_models: BTreeMap::new(),
             group_models: BTreeMap::new(),
-            prefer_self_pool_sites: BTreeMap::new(),
             guest_mode_enabled: false,
             guest_hidden_sites: Vec::new(),
             video_rehost_enabled: false,
@@ -2104,10 +2102,6 @@ enabled = true
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -2115,6 +2109,7 @@ enabled = true
     });
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     cfg.reload_from_env_file(Some(&env_path)).unwrap();
 
@@ -2499,7 +2494,7 @@ enabled = true
         .await
         .unwrap();
     assert_eq!(settings_snap["ok"], true);
-    assert_eq!(settings_snap["sources"]["hasDedicatedToken"], true);
+    assert_eq!(settings_snap["monitorSites"][0]["hasAccessToken"], true);
 
     let disc_grps = settings_snap["discoveredGroups"].as_array().unwrap();
     assert!(
@@ -2648,7 +2643,6 @@ fn test_unified_per_group_model_fallback_isolation() {
             "api:香蕉分组".into(),
             BTreeMap::from([("gemini-3-pro-image-preview".into(), false)]),
         )]),
-        prefer_self_pool_sites: BTreeMap::new(),
         guest_mode_enabled: false,
         guest_hidden_sites: Vec::new(),
         video_rehost_enabled: false,
@@ -2786,9 +2780,6 @@ async fn test_custom_rule_crud_declarative_json_mapping_and_native_async_local_s
             image_bucket: String::new(),
         },
         gemini_primary_origin: vendor_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -2814,10 +2805,6 @@ async fn test_custom_rule_crud_declarative_json_mapping_and_native_async_local_s
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -2825,6 +2812,7 @@ async fn test_custom_rule_crud_declarative_json_mapping_and_native_async_local_s
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride::default());
 
@@ -3062,9 +3050,6 @@ async fn test_video_24h_streaming_solidification_range_serving_and_trusted_cdn_b
             image_bucket: String::new(),
         },
         gemini_primary_origin: vendor_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -3085,10 +3070,6 @@ async fn test_video_24h_streaming_solidification_range_serving_and_trusted_cdn_b
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -3096,6 +3077,7 @@ async fn test_video_24h_streaming_solidification_range_serving_and_trusted_cdn_b
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride::default());
 
@@ -3371,7 +3353,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -3381,7 +3362,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             metric_route_id: "oai_nofb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
         RouteConfig {
             id: "oai_withfb".into(),
@@ -3410,7 +3390,8 @@ async fn test_upstream_ops_fault_masking_and_failover() {
                         priority: 2,
                         weight: 1,
                         origin: fb_o,
-                        self_pool_semantics: !(false),
+                        api_key: "sk-fb-test".into(),
+                        self_pool_semantics: true,
                         enabled: true,
                         ..Default::default()
                     });
@@ -3434,7 +3415,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -3444,7 +3424,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             metric_route_id: "oai_withfb".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
         RouteConfig {
             id: "gem_nofb".into(),
@@ -3482,7 +3461,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             keep_ext_fields: false,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -3492,7 +3470,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             metric_route_id: "gem_nofb".into(),
             family: "banana".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
     ];
 
@@ -3532,9 +3509,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: fb_origin.clone(),
-        fallback_keys: vec!["sk-fb-test".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -3555,10 +3529,6 @@ async fn test_upstream_ops_fault_masking_and_failover() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -3566,6 +3536,7 @@ async fn test_upstream_ops_fault_masking_and_failover() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -3840,7 +3811,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             label: "GPT-Image AD".into(),
             prefix: "/oai-ad".into(),
             kind: RouteKind::OpenAi,
-            rule: "openai-strict".into(),
+            rule: "openai-image".into(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             upstreams: vec![RouteUpstreamEntry {
@@ -3871,7 +3842,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             keep_ext_fields: false,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -3881,7 +3851,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             metric_route_id: "oai_ad".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
         RouteConfig {
             id: "oai_passthrough".into(),
@@ -3919,7 +3888,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -3929,7 +3897,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             metric_route_id: "oai_passthrough".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
     ];
 
@@ -3965,9 +3932,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -3993,10 +3957,6 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -4004,6 +3964,7 @@ async fn test_oai_strict_upstream_full_5_protocol_bridge_chat_responses_and_mult
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -4327,7 +4288,8 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
                         priority: 2,
                         weight: 1,
                         origin: fb_o,
-                        self_pool_semantics: !(false),
+                        api_key: "sk-self-pool-key".into(),
+                        self_pool_semantics: true,
                         enabled: true,
                         ..Default::default()
                     });
@@ -4352,7 +4314,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             keep_ext_fields: false,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -4362,7 +4323,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "oai_dual".into(),
@@ -4390,7 +4350,8 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
                         priority: 2,
                         weight: 1,
                         origin: fb_o,
-                        self_pool_semantics: !(false),
+                        api_key: "sk-self-pool-key".into(),
+                        self_pool_semantics: true,
                         enabled: true,
                         ..Default::default()
                     });
@@ -4415,7 +4376,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             keep_ext_fields: false,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(1),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -4425,14 +4385,12 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             metric_route_id: "oai_dual".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
     let mut ctrl = RuntimeControls::default();
     ctrl.fallback_enabled = true;
     ctrl.fallback_concurrency_limit = 60;
-    ctrl.prefer_self_pool_sites.insert("api".into(), true);
 
     let cfg_arc = Arc::new(AppConfig {
         run_mode: RunMode::All,
@@ -4466,9 +4424,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: primary_origin.clone(),
-        fallback_origin: self_origin.clone(),
-        fallback_keys: vec!["sk-self-pool-key".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -4489,10 +4444,6 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -4500,6 +4451,7 @@ async fn test_site_prefer_self_pool_with_reverse_fallback_and_instant_toggle() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -4786,7 +4738,8 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
                     priority: 2,
                     weight: 1,
                     origin: fb_o,
-                    self_pool_semantics: !(false),
+                    api_key: "sk-backup-key".into(),
+                    self_pool_semantics: true,
                     enabled: true,
                     ..Default::default()
                 });
@@ -4811,7 +4764,6 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         keep_ext_fields: false,
         enable_fallback: true,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -4821,7 +4773,6 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
         metric_route_id: "oai_v014".into(),
         family: "gpt_image".into(),
         in_draw_group: true,
-        internal_alias: false,
     };
 
     let mut ctrl = RuntimeControls::default();
@@ -4860,9 +4811,6 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: primary_origin.clone(),
-        fallback_origin: backup_origin.clone(),
-        fallback_keys: vec!["sk-backup-key".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: vec![route.clone()],
         fallback_group_defs: Vec::new(),
@@ -4883,10 +4831,6 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -4894,6 +4838,7 @@ async fn test_v014_channel_prefer_backup_hot_storage_and_content_guard() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(vec![route.clone()]),
@@ -5378,7 +5323,8 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
                     priority: 2,
                     weight: 1,
                     origin: fb_o,
-                    self_pool_semantics: !(false),
+                    api_key: "sk-video-backup".into(),
+                    self_pool_semantics: true,
                     enabled: true,
                     ..Default::default()
                 });
@@ -5403,7 +5349,6 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         keep_ext_fields: false,
         enable_fallback: true,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: Some(1),
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -5413,7 +5358,6 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
         metric_route_id: "vid_custom".into(),
         family: "video".into(),
         in_draw_group: false,
-        internal_alias: false,
     };
 
     let mut ctrl = RuntimeControls::default();
@@ -5453,9 +5397,6 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
             image_bucket: String::new(),
         },
         gemini_primary_origin: primary_origin.clone(),
-        fallback_origin: backup_origin.clone(),
-        fallback_keys: vec!["sk-video-backup".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: vec![route.clone()],
         fallback_group_defs: Vec::new(),
@@ -5476,10 +5417,6 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -5487,6 +5424,7 @@ async fn test_v015_declarative_video_async_adapter_failover_and_content_stream()
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(vec![route]),
@@ -5716,7 +5654,6 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         keep_ext_fields: true,
         enable_fallback: false,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -5726,7 +5663,6 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
         metric_route_id: "banana_url".into(),
         family: "banana".into(),
         in_draw_group: true,
-        internal_alias: false,
     }];
 
     let cfg_arc = Arc::new(AppConfig {
@@ -5761,9 +5697,6 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -5789,10 +5722,6 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -5800,6 +5729,7 @@ async fn test_banana_gemini_dual_unifies_all_6_protocols_to_native_gemini() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -6042,7 +5972,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             label: "OAI Strict Fanout".into(),
             prefix: "/oai".into(),
             kind: RouteKind::OpenAi,
-            rule: "openai-strict".into(),
+            rule: "openai-image".into(),
         model_map: std::collections::BTreeMap::new(),
             oss_origin: String::new(),
             upstreams: vec![RouteUpstreamEntry {
@@ -6073,7 +6003,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -6083,7 +6012,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             metric_route_id: "oai_f".into(),
             family: "image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "gem_dual_f".into(),
@@ -6121,7 +6049,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             keep_ext_fields: true,
             enable_fallback: false,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -6131,7 +6058,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             metric_route_id: "gem_f".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
@@ -6167,9 +6093,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -6195,10 +6118,6 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -6206,6 +6125,7 @@ async fn e2e_multi_image_fanout_matrix_and_partial_and_healthz() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
     cfg_arc.apply_web_overrides_live(&aigate::config::WebSettingsOverride {
         routes: Some(routes),
@@ -6514,7 +6434,8 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
                         priority: 2,
                         weight: 1,
                         origin: fb_o,
-                        self_pool_semantics: !(false),
+                        api_key: "sk-backup1-local".into(),
+                        self_pool_semantics: true,
                         enabled: true,
                         ..Default::default()
                     });
@@ -6539,7 +6460,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -6549,7 +6469,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             metric_route_id: "banana_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "banana_as_dual".into(),
@@ -6587,7 +6506,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -6597,7 +6515,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             metric_route_id: "banana_as_dual".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
@@ -6633,9 +6550,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: bk1_origin.clone(),
-        fallback_keys: vec!["sk-backup1-local".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -6659,10 +6573,6 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -6670,6 +6580,7 @@ async fn e2e_banana_two_tier_backup_pool_cascade_and_model_allowlist() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -7021,7 +6932,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(4),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -7031,7 +6941,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             metric_route_id: "oai_chain".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "gem_chain".into(),
@@ -7069,7 +6978,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(3),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -7079,7 +6987,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             metric_route_id: "gem_chain".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
@@ -7115,9 +7022,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -7141,10 +7045,6 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -7152,6 +7052,7 @@ async fn e2e_v017_ordered_fallback_chain_openai_and_gemini_model_map_and_status_
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -7473,9 +7374,6 @@ async fn e2e_v018_custom_json_pool_declarative_rendering_and_v2_protocol() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -7501,10 +7399,6 @@ async fn e2e_v018_custom_json_pool_declarative_rendering_and_v2_protocol() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -7512,6 +7406,7 @@ async fn e2e_v018_custom_json_pool_declarative_rendering_and_v2_protocol() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -7765,9 +7660,6 @@ async fn e2e_v020_newapi_sub2api_balance_and_upstream_channel_telemetry() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -7791,10 +7683,6 @@ async fn e2e_v020_newapi_sub2api_balance_and_upstream_channel_telemetry() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -7802,6 +7690,7 @@ async fn e2e_v020_newapi_sub2api_balance_and_upstream_channel_telemetry() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -8180,9 +8069,6 @@ async fn e2e_v0273_thought_image_filter_and_requested_n_cap() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: gem_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: vec![
             serde_json::from_value::<RouteConfig>(json!({
@@ -8240,10 +8126,6 @@ async fn e2e_v0273_thought_image_filter_and_requested_n_cap() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -8251,6 +8133,7 @@ async fn e2e_v0273_thought_image_filter_and_requested_n_cap() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     cfg.hot = RwLock::new(None);
     let cfg_arc = Arc::new(cfg);
@@ -8511,9 +8394,6 @@ async fn e2e_v0274_gemini_text_upstream_url_scrub_and_rehost() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: gem_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: vec![serde_json::from_value::<RouteConfig>(json!({
             "id": "banana_dual",
@@ -8553,10 +8433,6 @@ async fn e2e_v0274_gemini_text_upstream_url_scrub_and_rehost() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -8564,6 +8440,7 @@ async fn e2e_v0274_gemini_text_upstream_url_scrub_and_rehost() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -8880,9 +8757,6 @@ async fn e2e_banana_layer_separation_strict_schema_and_async_billing() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: fb_origin.clone(),
-        fallback_keys: vec!["self_pool_key_1".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: vec![serde_json::from_value::<RouteConfig>(json!({
             "id": "banana_dual",
@@ -8892,7 +8766,7 @@ async fn e2e_banana_layer_separation_strict_schema_and_async_billing() {
             "rule": "gemini-dual",
             "upstreams": [
                 { "id": "u_1", "priority": 1, "weight": 1, "origin": pri_origin, "self_pool_semantics": false, "enabled": true },
-                { "id": "u_2", "priority": 2, "weight": 1, "origin": fb_origin, "self_pool_semantics": true, "enabled": true }
+                { "id": "u_2", "priority": 2, "weight": 1, "origin": fb_origin, "api_key": "self_pool_key_1", "self_pool_semantics": true, "enabled": true }
             ],
             "folder": "img",
             "enable_fallback": true,
@@ -8928,10 +8802,6 @@ async fn e2e_banana_layer_separation_strict_schema_and_async_billing() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -8939,6 +8809,7 @@ async fn e2e_banana_layer_separation_strict_schema_and_async_billing() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -9235,29 +9106,11 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
         }))
         .unwrap(),
     ];
-    let mut reg = aigate::rules::load_rule_registry_multi(&[]);
+    let reg = aigate::rules::load_rule_registry_multi(&[]);
     assert_eq!(reg.len(), 6, "only the 6 standard protocol base rules must be built-in");
-    let mig_dir = tmp.path().join("mig_rules");
-    let mut mig_routes = vec![
-        serde_json::from_value::<RouteConfig>(json!({
-            "id": "legacy_strict",
-            "prefix": "/leg-strict",
-            "rule": "openai-strict",
-            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }]
-        }))
-        .unwrap(),
-        serde_json::from_value::<RouteConfig>(json!({
-            "id": "legacy_jurl",
-            "prefix": "/leg-jurl",
-            "rule": "openai-json-url",
-            "upstreams": [{ "id": "u_1", "priority": 1, "weight": 1, "origin": oai_origin, "enabled": true }]
-        }))
-        .unwrap(),
-    ];
-    aigate::config::materialize_referenced_legacy_custom_rules(&mig_dir, &mut mig_routes, &mut reg);
-    assert_eq!(mig_routes[0].rule, "openai-image", "openai-strict must normalize to openai-image");
-    assert!(mig_dir.join("openai-json-url.toml").exists(), "referenced legacy custom rule must materialize to disk");
-    assert!(!reg["openai-json-url"].builtin, "materialized rule must be editable custom rule");
+    let templates = aigate::rules::example_rule_templates();
+    assert_eq!(templates.len(), 7, "all 7 curated non-standard protocol templates must load cleanly");
+    assert!(templates.iter().all(|t| !t.builtin), "example rule templates must be editable custom rules");
 
     aigate::config::apply_rule_defaults_to_routes(&mut routes, &reg);
     assert_eq!(routes[0].kind, aigate::config::RouteKind::OpenAi);
@@ -9295,9 +9148,6 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: gem_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -9323,10 +9173,6 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -9334,6 +9180,7 @@ async fn test_five_protocol_categories_and_standard_passthrough_rules() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -9665,9 +9512,6 @@ async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -9693,10 +9537,6 @@ async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -9704,6 +9544,7 @@ async fn e2e_dual_protocol_video_cross_bridge_and_sticky_failover() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -10086,9 +9927,6 @@ async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -10113,10 +9951,6 @@ async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -10124,6 +9958,7 @@ async fn e2e_unified_keyword_failover_and_fallback_safety_audit() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -10387,9 +10222,6 @@ async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: mj_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -10414,10 +10246,6 @@ async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -10425,6 +10253,7 @@ async fn e2e_declarative_image_async_full_protocols_and_rehosting() {
     };
     std::fs::create_dir_all(&cfg.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    seed_example_custom_rules(&cfg.data_dir);
     std::fs::create_dir_all(&cfg.local_storage_dir).unwrap();
     let cfg_arc = Arc::new(cfg);
 
@@ -10915,9 +10744,6 @@ async fn e2e_sub2api_site_crud_polling_and_public_status() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: String::new(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -10941,10 +10767,6 @@ async fn e2e_sub2api_site_crud_polling_and_public_status() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -10952,6 +10774,7 @@ async fn e2e_sub2api_site_crud_polling_and_public_status() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -11225,7 +11048,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         keep_ext_fields: true,
         enable_fallback: true,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: Some(2),
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -11235,7 +11057,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
         metric_route_id: "banana_chain_400".into(),
         family: "banana".into(),
         in_draw_group: true,
-        internal_alias: false,
     }];
 
     let cfg_arc = Arc::new(AppConfig {
@@ -11270,9 +11091,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: routes.clone(),
         fallback_group_defs: Vec::new(),
@@ -11296,10 +11114,6 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -11307,6 +11121,7 @@ async fn e2e_banana_commercial_relay_semantics_and_tier1_400_cascades_to_tier2()
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -11524,7 +11339,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -11534,7 +11348,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             metric_route_id: "banana_as_dual_test".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
         RouteConfig {
             id: "banana_dual_comm_test".into(),
@@ -11583,7 +11396,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             keep_ext_fields: true,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: Some(2),
             timeout_sec: None,
             circuit_breaker_threshold: 5,
@@ -11593,7 +11405,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             metric_route_id: "banana_dual_comm_test".into(),
             family: "banana".into(),
             in_draw_group: true,
-            internal_alias: false,
         },
     ];
 
@@ -11629,9 +11440,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: s1_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -11655,10 +11463,6 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -11666,6 +11470,7 @@ async fn e2e_banana_strict_config_routing_and_model_version_restore() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -11909,7 +11714,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         keep_ext_fields: false,
         enable_fallback: false,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -11919,7 +11723,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         metric_route_id: "seed_oai".into(),
         family: "openai".into(),
         in_draw_group: false,
-        internal_alias: false,
     }];
 
     let cfg_arc = Arc::new(AppConfig {
@@ -11954,9 +11757,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 600_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -11982,10 +11782,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -11993,6 +11789,7 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -12179,7 +11976,6 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         "fallbackGroups",
         "fallbackModels",
         "groupModels",
-        "preferSelfPoolSites",
         "sizeDetectGroups",
         "sizeInterceptGroups",
         "sizeInterceptModels",
@@ -12188,13 +11984,12 @@ async fn e2e_v019_channel_key_validation_fetch_models_primary_inheritance_and_ro
         assert!(!ctrl_obj.contains_key(dead_k), "zombie key `{}` must not be emitted", dead_k);
     }
     let legacy_disk: RuntimeControls = serde_json::from_str(
-        r#"{"fallbackEnabled":true,"fallbackGroups":{"g1":true},"preferSelfPoolSites":{"api":true},"fallbackConcurrencyLimit":60,"sizeDetectEnabled":true,"sizeInterceptEnabled":false,"alertsEnabled":true,"alertsMutedUntilMs":0}"#,
+        r#"{"fallbackEnabled":true,"fallbackGroups":{"g1":true},"fallbackConcurrencyLimit":60,"sizeDetectEnabled":true,"sizeInterceptEnabled":false,"alertsEnabled":true,"alertsMutedUntilMs":0}"#,
     )
     .expect("legacy ops-monitor-config.json must still deserialize cleanly");
     assert!(legacy_disk.fallback_enabled);
     let reserialized = serde_json::to_value(&legacy_disk).unwrap();
     assert!(reserialized.get("fallbackGroups").is_none());
-    assert!(reserialized.get("preferSelfPoolSites").is_none());
 
     // 8. Verify per-route timeout_sec helper behavior
     let active_routes = cfg_arc.active_routes();
@@ -12420,7 +12215,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             keep_ext_fields: false,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 2,
@@ -12430,7 +12224,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             metric_route_id: "banana_as".into(),
             family: "banana".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
         RouteConfig {
             id: "cb_oai".into(),
@@ -12471,7 +12264,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             keep_ext_fields: false,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: 2,
@@ -12481,7 +12273,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             metric_route_id: "oai_self".into(),
             family: "gpt_image".into(),
             in_draw_group: false,
-            internal_alias: false,
         },
     ];
 
@@ -12517,9 +12308,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: pri_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -12545,10 +12333,6 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -12556,6 +12340,7 @@ async fn e2e_circuit_breaker_spillover_and_health_exclude_codes() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::builder().no_proxy().build().unwrap();
@@ -12761,6 +12546,7 @@ async fn e2e_gemini_dual_rule_r2_url_forces_url_even_for_image_modality() {
     let data_dir = tmp_dir.join("data");
     let rules_dir = data_dir.join("rules");
     std::fs::create_dir_all(&rules_dir).unwrap();
+    seed_example_custom_rules(&rules_dir);
     std::fs::create_dir_all(data_dir.join("tasks")).unwrap();
     std::fs::create_dir_all(data_dir.join("storage")).unwrap();
 
@@ -12851,7 +12637,6 @@ delivery_mode = "r2_url"
         keep_ext_fields: false,
         enable_fallback: false,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -12861,7 +12646,6 @@ delivery_mode = "r2_url"
         metric_route_id: "gem_url".into(),
         family: "banana".into(),
         in_draw_group: false,
-        internal_alias: false,
     }];
 
     let cfg_arc = Arc::new(AppConfig {
@@ -12896,9 +12680,6 @@ delivery_mode = "r2_url"
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -12919,10 +12700,6 @@ delivery_mode = "r2_url"
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -13037,6 +12814,7 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
     let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_relay_ext_{}", uuid::Uuid::new_v4().simple()));
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
+    seed_example_custom_rules(&data_dir);
 
     let routes = vec![RouteConfig {
         id: "banana_as_api".into(),
@@ -13074,7 +12852,6 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         keep_ext_fields: false,
         enable_fallback: false,
         size_intercept_enabled: false,
-        enable_reverse_fallback: false,
         fallback_retries: None,
         timeout_sec: None,
         circuit_breaker_threshold: 5,
@@ -13084,7 +12861,6 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
         metric_route_id: "banana_as_api".into(),
         family: "banana".into(),
         in_draw_group: false,
-        internal_alias: false,
     }];
 
     let cfg_arc = Arc::new(AppConfig {
@@ -13119,9 +12895,6 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
             image_bucket: String::new(),
         },
         gemini_primary_origin: up_origin.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes,
         fallback_group_defs: Vec::new(),
@@ -13142,10 +12915,6 @@ async fn e2e_relay_only_self_pool_forwards_extended_svg_and_upscale_on_openai_br
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -13290,6 +13059,7 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
     let tmp_dir = std::env::temp_dir().join(format!("aigate_e2e_lb_{}", uuid::Uuid::new_v4().simple()));
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
+    seed_example_custom_rules(&data_dir);
 
     let cfg_arc = Arc::new(AppConfig {
         run_mode: RunMode::All,
@@ -13323,9 +13093,6 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: orig_a.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -13346,10 +13113,6 @@ async fn e2e_route_level_weighted_and_round_robin_load_balancing() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -13548,6 +13311,7 @@ async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap(
 
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
+    seed_example_custom_rules(&data_dir);
 
     let cfg_arc = Arc::new(AppConfig {
         run_mode: RunMode::All,
@@ -13581,9 +13345,6 @@ async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap(
             image_bucket: String::new(),
         },
         gemini_primary_origin: orig_1.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: vec!["sk-fb-global".into()],
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -13607,10 +13368,6 @@ async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap(
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -13618,6 +13375,7 @@ async fn e2e_v020_unified_upstreams_tiered_overflow_breaker_and_global_pool_cap(
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();
@@ -13987,6 +13745,7 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
 
     let data_dir = tmp_dir.join("data");
     std::fs::create_dir_all(&data_dir).unwrap();
+    seed_example_custom_rules(&data_dir);
 
     let cfg_arc = Arc::new(AppConfig {
         run_mode: RunMode::All,
@@ -14020,9 +13779,6 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
             image_bucket: String::new(),
         },
         gemini_primary_origin: orig_gem.clone(),
-        fallback_origin: String::new(),
-        fallback_keys: Vec::new(),
-        fallback_key_cursor: AtomicUsize::new(0),
         fallback_timeout_ms: 15_000,
         routes: Vec::new(),
         fallback_group_defs: Vec::new(),
@@ -14043,10 +13799,6 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
             encrypt_key: String::new(),
         },
         media_bridge_poll_origin: gw_base.clone(),
-        dedicated_site_origin: String::new(),
-        dedicated_site_ops_key: String::new(),
-        api_site_origin: String::new(),
-        api_site_ops_key: String::new(),
         backfill_image_usage: false,
         hot: RwLock::new(None),
         web_overrides_cache: RwLock::new(None),
@@ -14054,6 +13806,7 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
     });
     std::fs::create_dir_all(&cfg_arc.tasks_dir).unwrap();
     std::fs::create_dir_all(&cfg_arc.data_dir).unwrap();
+    seed_example_custom_rules(&cfg_arc.data_dir);
     std::fs::create_dir_all(&cfg_arc.local_storage_dir).unwrap();
 
     let http = Client::new();

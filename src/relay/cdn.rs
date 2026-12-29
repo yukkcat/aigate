@@ -319,7 +319,7 @@ fn infer_async_route_prefix(
         }
         for r in &active {
             let fo = r.first_origin();
-            if !r.internal_alias && !fo.is_empty() && up.starts_with(fo) {
+            if !fo.is_empty() && up.starts_with(fo) {
                 return r.prefix.clone();
             }
         }
@@ -333,14 +333,13 @@ fn infer_async_route_prefix(
 
     let m = model_name.trim().to_ascii_lowercase();
     for r in &active {
-        if !r.internal_alias
-            && (r.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(&m))
-                || cfg
-                    .resolve_route_rule(r)
-                    .compat
-                    .model_map
-                    .keys()
-                    .any(|k| k.trim().eq_ignore_ascii_case(&m)))
+        if r.model_map.keys().any(|k| k.trim().eq_ignore_ascii_case(&m))
+            || cfg
+                .resolve_route_rule(r)
+                .compat
+                .model_map
+                .keys()
+                .any(|k| k.trim().eq_ignore_ascii_case(&m))
         {
             return r.prefix.clone();
         }
@@ -351,14 +350,14 @@ fn infer_async_route_prefix(
         || cfg.gemini_primary_model_map.contains_key(&m)
         || cfg.self_pool_model_map.contains_key(&m);
     if wants_gemini {
-        if let Some(r) = active.iter().find(|r| !r.internal_alias && r.kind == RouteKind::GeminiDual && !r.is_self_pool) {
+        if let Some(r) = active.iter().find(|r| r.kind == RouteKind::GeminiDual && !r.is_self_pool) {
             return r.prefix.clone();
         }
         if let Some(r) = active.iter().find(|r| r.kind == RouteKind::GeminiDual) {
             return r.prefix.clone();
         }
     }
-    if let Some(r) = active.iter().find(|r| !r.internal_alias && r.kind == RouteKind::OpenAi) {
+    if let Some(r) = active.iter().find(|r| r.kind == RouteKind::OpenAi) {
         return r.prefix.clone();
     }
     active.first().map(|r| r.prefix.clone()).unwrap_or_else(|| "/openai".into())
@@ -710,7 +709,7 @@ pub async fn handle_async_image_submit(
                     .cfg
                     .active_routes()
                     .into_iter()
-                    .find(|r| !r.internal_alias && gk.allows_route(&r.prefix))
+                    .find(|r| gk.allows_route(&r.prefix))
                 {
                     route_prefix = alt.prefix;
                 } else {
@@ -782,28 +781,16 @@ pub async fn handle_async_image_submit(
             "server_error",
         );
     }
-    let fb_orig_active = state.cfg.active_fallback_origin();
-    let incoming_is_self = (!fb_orig_active.is_empty() && upstream_origin.starts_with(&fb_orig_active))
-        || state
-            .cfg
-            .active_routes()
-            .iter()
-            .any(|r| r.is_self_pool && (explicit_route == r.prefix || upstream_origin.ends_with(&r.prefix)));
+    let incoming_is_self = state
+        .cfg
+        .active_routes()
+        .iter()
+        .any(|r| r.is_self_pool && (explicit_route == r.prefix || upstream_origin.ends_with(&r.prefix)));
     let auto_switched_to_self = target_rc.as_ref().map_or(false, |r| r.is_self_pool) && !incoming_is_self;
 
     let mut bg_headers = HeaderMap::new();
     if headers.contains_key("x-aigate-gk-authed") {
         bg_headers.insert("x-aigate-gk-authed", HeaderValue::from_static("1"));
-    }
-    if auto_switched_to_self {
-        if let Some(as2_key) = state.cfg.pick_fallback_key(None) {
-            if let Ok(hv) = HeaderValue::from_str(&format!("Bearer {}", as2_key)) {
-                bg_headers.insert(header::AUTHORIZATION, hv);
-            }
-            if let Ok(hv) = HeaderValue::from_str(&as2_key) {
-                bg_headers.insert("x-goog-api-key", hv);
-            }
-        }
     }
     if !bg_headers.contains_key(header::AUTHORIZATION) {
         if !auth.is_empty() {

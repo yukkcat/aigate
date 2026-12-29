@@ -217,9 +217,7 @@ pub fn resolve_bound_upstream_auth(
                 return (format!("Bearer {}", k), k);
             }
         }
-    }
-    if binding.use_fallback_key {
-        if let Some(k) = state.cfg.pick_fallback_key(None) {
+        if let Some(k) = state.ops.pool_auth_key_by_origin(b_orig) {
             return (format!("Bearer {}", k), k);
         }
     }
@@ -252,7 +250,6 @@ fn resolve_record_poll_auth(
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string(),
-        use_fallback_key: rec.get("use_fallback_key").and_then(|v| v.as_bool()) == Some(true),
         self_pool_semantics: true,
         model: String::new(),
         auth_hash: String::new(),
@@ -922,7 +919,6 @@ pub async fn extract_and_solidify_gemini_operation_videos(
     upstream_bearer: &str,
     upstream_raw_key: &str,
     pool_id: &str,
-    use_fallback_key: bool,
     public_origin: &str,
 ) -> (Vec<String>, Vec<String>) {
     let mut out_urls = Vec::new();
@@ -1053,7 +1049,6 @@ pub async fn extract_and_solidify_gemini_operation_videos(
                                     upstream_op_name: sub_only.to_string(),
                                     upstream_origin: clean_up_origin.to_string(),
                                     pool_id: pool_id.to_string(),
-                                    use_fallback_key,
                                     self_pool_semantics: true,
                                     model: String::new(),
                                     auth_hash: String::new(),
@@ -1230,7 +1225,6 @@ struct WinningVideoSubmit {
     bearer_auth: String,
     raw_key: String,
     pool_id: String,
-    used_fallback_key: bool,
     effective_model: String,
 }
 
@@ -1392,14 +1386,10 @@ where
                 }
 
                 let cand_pool_id = target.pool_id.clone().unwrap_or_default();
-                let mut used_global_fb_key = false;
                 let (cand_bearer, cand_raw_k) = if !target.api_key.trim().is_empty() {
                     let k = target.api_key.trim().to_string();
                     if cand_pool_id.is_empty() {
                         prev_key = Some(k.clone());
-                        if target.entry.api_key.trim() != k {
-                            used_global_fb_key = true;
-                        }
                     }
                     (format!("Bearer {}", k), k)
                 } else {
@@ -1452,7 +1442,6 @@ where
                                 bearer_auth: cand_bearer,
                                 raw_key: cand_raw_k,
                                 pool_id: cand_pool_id,
-                                used_fallback_key: used_global_fb_key,
                                 effective_model: step_model,
                             });
                         }
@@ -1623,7 +1612,6 @@ where
                     bearer_auth: primary_bearer.to_string(),
                     raw_key: pri_raw_key,
                     pool_id: primary_pool_id.to_string(),
-                    used_fallback_key: false,
                     effective_model: mapped_primary_model.to_string(),
                 });
             }
@@ -1790,7 +1778,6 @@ async fn poll_and_update_record(
             rec["error_message"] = Value::String(clean_err);
         } else if is_done {
             let rec_pool_id = rec.get("backup_pool_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let rec_fb_key = rec.get("use_fallback_key").and_then(|v| v.as_bool()).unwrap_or(false);
             let (urls, raw_up_urls) = extract_and_solidify_gemini_operation_videos(
                 &mut parsed,
                 state,
@@ -1800,7 +1787,6 @@ async fn poll_and_update_record(
                 &poll_bearer,
                 &poll_raw_key,
                 &rec_pool_id,
-                rec_fb_key,
                 public_origin,
             )
             .await;
@@ -2423,7 +2409,6 @@ pub async fn handle_video_async_adapter(
                         &win.bearer_auth,
                         &win.raw_key,
                         &win.pool_id,
-                        win.used_fallback_key,
                         public_origin,
                     )
                     .await;
@@ -2458,7 +2443,6 @@ pub async fn handle_video_async_adapter(
                     "upstream_task_id": op_name.unwrap_or_else(|| vid_id.clone()),
                     "upstream_origin": win.origin,
                     "backup_pool_id": win.pool_id,
-                    "use_fallback_key": win.used_fallback_key,
                     "auth_hash": auth_hash,
                     "model": base_model,
                     "size": req_size,
@@ -2672,7 +2656,6 @@ pub async fn handle_video_async_adapter(
                 "upstream_task_id": upstream_task_id.unwrap_or_else(|| vid_id.clone()),
                 "upstream_origin": win.origin,
                 "backup_pool_id": win.pool_id,
-                "use_fallback_key": win.used_fallback_key,
                 "auth_hash": auth_hash,
                 "model": win.effective_model,
                 "size": req_size,
@@ -2717,7 +2700,6 @@ pub async fn handle_video_async_adapter(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(upstream_origin);
                 let eff_pool = bound.as_ref().map(|b| b.pool_id.as_str()).unwrap_or("");
-                let eff_fb_k = bound.as_ref().map(|b| b.use_fallback_key).unwrap_or(false);
                 let eff_up_id = bound
                     .as_ref()
                     .filter(|b| !b.upstream_op_name.is_empty())
@@ -2731,7 +2713,6 @@ pub async fn handle_video_async_adapter(
                         "upstream_task_id": eff_up_id,
                         "upstream_origin": eff_orig,
                         "backup_pool_id": eff_pool,
-                        "use_fallback_key": eff_fb_k,
                         "model": bound.as_ref().map(|b| b.model.as_str()).unwrap_or(""),
                         "size": "",
                         "seconds": "",
@@ -2780,7 +2761,6 @@ pub async fn handle_video_async_adapter(
                     .filter(|s| !s.is_empty())
                     .unwrap_or(upstream_origin);
                 let eff_pool = bound.as_ref().map(|b| b.pool_id.as_str()).unwrap_or("");
-                let eff_fb_k = bound.as_ref().map(|b| b.use_fallback_key).unwrap_or(false);
                 let eff_up_id = bound
                     .as_ref()
                     .filter(|b| !b.upstream_op_name.is_empty())
@@ -2794,7 +2774,6 @@ pub async fn handle_video_async_adapter(
                         "upstream_task_id": eff_up_id,
                         "upstream_origin": eff_orig,
                         "backup_pool_id": eff_pool,
-                        "use_fallback_key": eff_fb_k,
                         "model": "",
                         "status": "in_progress",
                         "video_url": "",
@@ -3048,7 +3027,6 @@ pub async fn handle_gemini_video_endpoint(
                                 upstream_op_name: op_name,
                                 upstream_origin: win.origin.clone(),
                                 pool_id: win.pool_id.clone(),
-                                use_fallback_key: win.used_fallback_key,
                                 self_pool_semantics: true,
                                 model: win.effective_model.clone(),
                                 auth_hash,
@@ -3068,7 +3046,6 @@ pub async fn handle_gemini_video_endpoint(
                         &win.bearer_auth,
                         &win.raw_key,
                         &win.pool_id,
-                        win.used_fallback_key,
                         public_origin,
                     )
                     .await;
@@ -3190,7 +3167,6 @@ pub async fn handle_gemini_video_endpoint(
                     "upstream_task_id": upstream_task_id.unwrap_or_else(|| vid_id.clone()),
                     "upstream_origin": win.origin,
                     "backup_pool_id": win.pool_id,
-                    "use_fallback_key": win.used_fallback_key,
                     "auth_hash": auth_hash,
                     "model": model,
                     "size": oai_size,
@@ -3402,7 +3378,6 @@ pub async fn handle_gemini_video_endpoint(
                 "upstream_task_id": upstream_id.unwrap_or_else(|| vid_id.clone()),
                 "upstream_origin": win.origin,
                 "backup_pool_id": win.pool_id,
-                "use_fallback_key": win.used_fallback_key,
                 "auth_hash": auth_hash,
                 "model": model,
                 "size": oai_size,
@@ -3561,7 +3536,6 @@ pub async fn handle_gemini_video_endpoint(
                 );
             };
             let bound_pool_id = bound.as_ref().map(|b| b.pool_id.as_str()).unwrap_or("");
-            let bound_fb_key = bound.as_ref().map(|b| b.use_fallback_key).unwrap_or(false);
             let _ = extract_and_solidify_gemini_operation_videos(
                 &mut parsed,
                 state,
@@ -3571,7 +3545,6 @@ pub async fn handle_gemini_video_endpoint(
                 &eff_bearer,
                 &eff_raw_key,
                 bound_pool_id,
-                bound_fb_key,
                 public_origin,
             )
             .await;

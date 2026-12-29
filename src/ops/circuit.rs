@@ -799,7 +799,6 @@ mod tests {
             keep_ext_fields: false,
             enable_fallback: true,
             size_intercept_enabled: false,
-            enable_reverse_fallback: false,
             fallback_retries: None,
             timeout_sec: None,
             circuit_breaker_threshold: threshold,
@@ -809,7 +808,6 @@ mod tests {
             metric_route_id: "test".into(),
             family: "banana".into(),
             in_draw_group: false,
-            internal_alias: false,
         }
     }
 

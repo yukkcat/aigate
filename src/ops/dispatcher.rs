@@ -215,7 +215,6 @@ impl UpstreamDispatchPlan {
                 trigger_status,
                 trigger_reason,
                 prev_key,
-                !is_top,
             );
             if tier_cands.is_empty() {
                 continue;
@@ -230,7 +229,6 @@ impl UpstreamDispatchPlan {
                             trigger_status,
                             trigger_reason,
                             prev_key,
-                            true,
                         )
                         .is_empty()
                 });
@@ -339,8 +337,7 @@ impl UpstreamDispatchPlan {
         is_error_cascade: bool,
         trigger_status: Option<u16>,
         trigger_reason: &str,
-        prev_key: Option<&str>,
-        allow_global_fallback_key: bool,
+        _prev_key: Option<&str>,
     ) -> Vec<CandidateMeta> {
         let pools_cfg = self.ops.pools_cfg.read();
         let snaps = self.ops.pool_snaps.read();
@@ -488,8 +485,6 @@ impl UpstreamDispatchPlan {
                     .filter(|k| !k.is_empty())
                 {
                     pk
-                } else if allow_global_fallback_key && eff_self_pool {
-                    self.ops.cfg.pick_fallback_key(prev_key).unwrap_or_default()
                 } else {
                     String::new()
                 };
