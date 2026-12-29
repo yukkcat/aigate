@@ -12,6 +12,7 @@ import {
   openRuleEditorModal,
   postGatewayKeyAction,
   openKeyEditorModal,
+  revealGatewayKeySecret,
   resolveSiteLabel,
 } from "../state/store";
 import { fmtNum, fmtUsd, fmtIsoToCstShort, summarizeFilteredPools, isRelayUpstreamProvider, formatRuleName, formatRuleDesc } from "../utils/format";
@@ -809,7 +810,7 @@ const filteredGatewayKeys = computed(() => {
   return gatewayKeysList.value;
 });
 
-const rootV1Endpoint = computed(() => `${window.location.origin}/v1`);
+const gatewayBaseOrigin = computed(() => window.location.origin);
 
 function copyPlainText(val) {
   if (!val) return;
@@ -829,8 +830,36 @@ function copyIssuedSecret(val) {
   }
 }
 
-function dismissIssuedKeyBanner() {
+function dismissIssuedKeyModal() {
   store.settings.lastIssuedKey = null;
+}
+
+function isKeyRevealed(id) {
+  return Boolean(id && store.settings.visibleKeyIds?.[id] && store.settings.revealedKeys?.[id]);
+}
+
+function displayedGatewayKey(gk) {
+  if (!gk) return "";
+  if (isKeyRevealed(gk.id)) return store.settings.revealedKeys[gk.id];
+  return gk.maskedKey || gk.id || "";
+}
+
+async function copyGatewayKeySecret(gk) {
+  if (!gk || !gk.id) return;
+  const secret = await revealGatewayKeySecret(gk.id);
+  if (secret) copyIssuedSecret(secret);
+}
+
+async function toggleRevealGatewayKey(gk) {
+  if (!gk || !gk.id) return;
+  if (store.settings.visibleKeyIds[gk.id]) {
+    delete store.settings.visibleKeyIds[gk.id];
+    return;
+  }
+  const secret = await revealGatewayKeySecret(gk.id);
+  if (secret) {
+    store.settings.visibleKeyIds[gk.id] = true;
+  }
 }
 
 function toggleRequireGatewayKey() {
@@ -1981,7 +2010,7 @@ function formatKeyLastUsed(ms) {
          SUB-TAB 3: VIRTUAL GATEWAY KEYS (sk-aigate-... Unified Auth & /v1 Aggregation)
          ===================================================================== -->
     <template v-else-if="subTab === 'keys'">
-      <!-- Security Posture & Standard Root /v1 Aggregation Bar -->
+      <!-- Security Posture & Unified Gateway Base URL Bar -->
       <div class="st-panel gk-posture-bar">
         <div class="gk-posture-left">
           <div class="gk-endpoint-line">
@@ -1990,9 +2019,9 @@ function formatKeyLastUsed(ms) {
               type="button"
               class="ch-copy-pill mono"
               :title="t('settings.copyLink')"
-              @click="copyPlainText(rootV1Endpoint)"
+              @click="copyPlainText(gatewayBaseOrigin)"
             >
-              <span>{{ rootV1Endpoint }}</span>
+              <span>{{ gatewayBaseOrigin }}</span>
               <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
             </button>
             <span class="up-cell-sub">{{ t("gwKeys.postureHint") }}</span>
@@ -2023,25 +2052,47 @@ function formatKeyLastUsed(ms) {
         </div>
       </div>
 
-      <!-- One-Time Newly Issued / Rotated Key Copy Banner -->
-      <div v-if="store.settings.lastIssuedKey" class="st-panel gk-issued-banner">
-        <div class="gk-issued-info">
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-            <span class="ka-status-dot"></span>
-            <strong>{{ t("gwKeys.issuedBannerTitle", { name: store.settings.lastIssuedKey.name || "Key" }) }}</strong>
-            <span class="up-cell-sub">{{ t("gwKeys.issuedBannerSub") }}</span>
-          </div>
-          <code class="gk-issued-code mono">{{ store.settings.lastIssuedKey.key }}</code>
+      <!-- Newly Issued / Rotated Key Centered Copy Modal -->
+      <Teleport to="body">
+        <div
+          class="ka-backdrop modal-top"
+          :class="{ open: Boolean(store.settings.lastIssuedKey) }"
+          @click.self="dismissIssuedKeyModal"
+        >
+          <section
+            v-if="store.settings.lastIssuedKey"
+            class="ka-modal"
+            style="max-width:480px"
+            role="dialog"
+            aria-modal="true"
+            :aria-label="t('gwKeys.issuedBannerTitle', { name: store.settings.lastIssuedKey.name || 'Key' })"
+          >
+            <header class="ka-modal-head">
+              <div class="ka-modal-head-left">
+                <span class="ka-status-dot"></span>
+                <strong class="ka-modal-title">{{ t("gwKeys.issuedBannerTitle", { name: store.settings.lastIssuedKey.name || "Key" }) }}</strong>
+              </div>
+              <button type="button" class="ka-icon-btn" :title="t('common.close')" @click="dismissIssuedKeyModal">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+              </button>
+            </header>
+            <div class="ka-modal-body-scroll" style="display:flex;flex-direction:column;gap:10px">
+              <div class="up-cell-sub" style="line-height:1.5">{{ t("gwKeys.issuedBannerSub") }}</div>
+              <code class="gk-issued-code mono">{{ store.settings.lastIssuedKey.key }}</code>
+            </div>
+            <footer class="ka-modal-foot-bar">
+              <div class="ka-modal-foot-actions">
+                <button type="button" class="ka-btn" @click="dismissIssuedKeyModal">
+                  {{ t("common.close") }}
+                </button>
+                <button type="button" class="ka-btn primary" @click="copyIssuedSecret(store.settings.lastIssuedKey.key)">
+                  {{ t("gwKeys.copyFullKeyBtn") }}
+                </button>
+              </div>
+            </footer>
+          </section>
         </div>
-        <div class="gk-issued-actions">
-          <button type="button" class="ka-btn sm primary" @click="copyIssuedSecret(store.settings.lastIssuedKey.key)">
-            {{ t("gwKeys.copyFullKeyBtn") }}
-          </button>
-          <button type="button" class="ka-btn sm" @click="dismissIssuedKeyBanner">
-            {{ t("gwKeys.dismissIssuedBtn") }}
-          </button>
-        </div>
-      </div>
+      </Teleport>
 
       <!-- 3A: Unified 3-Column Gateway Key Cards -->
       <template v-if="viewMode === 'cards'">
@@ -2068,8 +2119,24 @@ function formatKeyLastUsed(ms) {
                   <span v-if="gk.site" class="ka-badge info up-tag">{{ resolveSiteLabel(gk.site) }}</span>
                 </div>
                 <div class="up-route-sub-line mono">
-                  <span class="ka-badge mono" style="height:19px;padding:0 7px;font-size:10.5px">{{ gk.maskedKey || gk.id }}</span>
-                  <span v-if="gk.defaultRoute" class="ka-badge up-tag mono">{{ gk.defaultRoute }}</span>
+                  <button
+                    type="button"
+                    class="ch-copy-pill mono gk-key-copy-pill"
+                    :title="t('gwKeys.clickToCopyTip')"
+                    @click="copyGatewayKeySecret(gk)"
+                  >
+                    <span class="gk-key-text">{{ displayedGatewayKey(gk) }}</span>
+                    <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  </button>
+                  <button
+                    type="button"
+                    class="gk-eye-btn"
+                    :title="isKeyRevealed(gk.id) ? t('gwKeys.hideKeyTip') : t('gwKeys.revealKeyTip')"
+                    @click="toggleRevealGatewayKey(gk)"
+                  >
+                    <svg v-if="isKeyRevealed(gk.id)" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                    <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                  </button>
                   <span v-if="(gk.maxInflight || 0) > 0" class="ka-badge up-tag mono">
                     {{ t("gwKeys.capTag", { cur: gk.stats?.inflight || 0, max: gk.maxInflight }) }}
                   </span>
@@ -2192,13 +2259,32 @@ function formatKeyLastUsed(ms) {
                       <span class="ka-status-dot" :class="gk.enabled === false ? 'muted' : ''"></span>
                       <strong class="up-node-name" :title="gk.name">{{ gk.name }}</strong>
                     </div>
-                    <span class="up-cell-sub mono">{{ gk.maskedKey || gk.id }}</span>
+                    <div class="up-route-sub-line mono">
+                      <button
+                        type="button"
+                        class="ch-copy-pill mono gk-key-copy-pill"
+                        :title="t('gwKeys.clickToCopyTip')"
+                        @click="copyGatewayKeySecret(gk)"
+                      >
+                        <span class="gk-key-text">{{ displayedGatewayKey(gk) }}</span>
+                        <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                      </button>
+                      <button
+                        type="button"
+                        class="gk-eye-btn"
+                        :title="isKeyRevealed(gk.id) ? t('gwKeys.hideKeyTip') : t('gwKeys.revealKeyTip')"
+                        @click="toggleRevealGatewayKey(gk)"
+                      >
+                        <svg v-if="isKeyRevealed(gk.id)" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"/><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"/><line x1="1" y1="1" x2="23" y2="23"/></svg>
+                        <svg v-else width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/><circle cx="12" cy="12" r="3"/></svg>
+                      </button>
+                    </div>
                   </div>
                 </td>
                 <td class="mono">
                   <div class="up-cell-stack">
                     <span class="up-cell-clip" :title="formatKeyRoutesSummary(gk)">
-                      {{ formatKeyRoutesSummary(gk) }}<template v-if="gk.defaultRoute"> ({{ gk.defaultRoute }})</template>
+                      {{ formatKeyRoutesSummary(gk) }}
                     </span>
                     <span class="up-cell-sub up-cell-clip" :title="(gk.allowedModels || []).join(', ')">
                       {{ formatKeyModelsSummary(gk) }}

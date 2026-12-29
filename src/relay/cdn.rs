@@ -687,13 +687,7 @@ pub async fn handle_async_image_submit(
             );
         }
     }
-    let eff_explicit_route = if !explicit_route.is_empty() {
-        explicit_route.clone()
-    } else if let Some(ref gk) = authed_gk {
-        gk.default_route.clone()
-    } else {
-        String::new()
-    };
+    let eff_explicit_route = explicit_route.clone();
     let mut route_prefix = infer_async_route_prefix(
         &model_name,
         &eff_explicit_route,

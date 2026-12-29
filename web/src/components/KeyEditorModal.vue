@@ -13,8 +13,6 @@ const maskedKey = ref("");
 const hasExistingKey = ref(false);
 const enabled = ref(true);
 const site = ref("");
-const defaultRoute = ref("");
-const allRoutesAllowed = ref(true);
 const selectedRoutes = ref([]);
 const allowedModelsText = ref("");
 const maxInflight = ref(0);
@@ -26,10 +24,7 @@ function snapshotForm() {
     name: name.value,
     keyMode: keyMode.value,
     customKey: customKey.value,
-    enabled: enabled.value,
     site: site.value,
-    defaultRoute: defaultRoute.value,
-    allRoutesAllowed: allRoutesAllowed.value,
     selectedRoutes: [...selectedRoutes.value].sort(),
     allowedModelsText: allowedModelsText.value,
     maxInflight: Number(maxInflight.value || 0),
@@ -58,36 +53,39 @@ const availableRoutes = computed(() => {
   return Array.isArray(store.settings.data?.routes) ? store.settings.data.routes : [];
 });
 
-const siteSelectOptions = computed(() => {
-  const opts = [{ value: "", label: t("gwKeys.siteAutoDetect") }];
+const configuredMonitorSites = computed(() => {
   const mon = Array.isArray(store.settings.data?.monitorSites)
     ? store.settings.data.monitorSites
     : (Array.isArray(store.data?.monitorSites) ? store.data.monitorSites : []);
+  const out = [];
   const seen = new Set();
   for (const s of mon) {
     if (s && s.id && !seen.has(s.id)) {
       seen.add(s.id);
-      opts.push({ value: s.id, label: `${s.name || s.id} (${s.id})` });
+      out.push(s);
     }
   }
-  for (const fallbackId of ["dedicated", "api"]) {
-    if (!seen.has(fallbackId)) {
-      opts.push({ value: fallbackId, label: fallbackId });
-    }
+  return out;
+});
+
+const hasMonitorSites = computed(() => configuredMonitorSites.value.length > 0);
+
+const siteSelectOptions = computed(() => {
+  const opts = [{ value: "", label: t("gwKeys.siteAutoDetect") }];
+  for (const s of configuredMonitorSites.value) {
+    opts.push({ value: s.id, label: s.name ? `${s.name} (${s.id})` : s.id });
   }
   return opts;
 });
 
-const defaultRouteOptions = computed(() => {
-  const opts = [{ value: "", label: t("gwKeys.defaultRouteAuto") }];
+const routeSelectOptions = computed(() => {
+  const opts = [];
   for (const r of availableRoutes.value) {
     if (!r || !r.prefix) continue;
-    if (!allRoutesAllowed.value && selectedRoutes.value.length && !selectedRoutes.value.includes(r.prefix)) {
-      continue;
-    }
     opts.push({
       value: r.prefix,
-      label: r.label ? `${r.label} (${r.prefix})` : r.prefix,
+      label: r.label || r.prefix,
+      badges: r.label ? [{ text: r.prefix, tone: "muted" }] : [],
     });
   }
   return opts;
@@ -106,16 +104,9 @@ watch(
       maskedKey.value = k.maskedKey || "";
       hasExistingKey.value = Boolean(k.hasKey);
       enabled.value = k.enabled !== false;
-      site.value = k.site || "";
-      defaultRoute.value = k.defaultRoute || "";
+      site.value = hasMonitorSites.value ? (k.site || "") : "";
       const ar = Array.isArray(k.allowedRoutes) ? k.allowedRoutes : ["*"];
-      if (!ar.length || ar.includes("*")) {
-        allRoutesAllowed.value = true;
-        selectedRoutes.value = [];
-      } else {
-        allRoutesAllowed.value = false;
-        selectedRoutes.value = [...ar];
-      }
+      selectedRoutes.value = (!ar.length || ar.includes("*")) ? [] : [...ar];
       allowedModelsText.value = Array.isArray(k.allowedModels) ? k.allowedModels.join(", ") : "";
       maxInflight.value = Number(k.maxInflight || 0);
     } else {
@@ -127,8 +118,6 @@ watch(
       hasExistingKey.value = false;
       enabled.value = true;
       site.value = "";
-      defaultRoute.value = "";
-      allRoutesAllowed.value = true;
       selectedRoutes.value = [];
       allowedModelsText.value = "";
       maxInflight.value = 0;
@@ -151,16 +140,6 @@ watch(
   { immediate: true }
 );
 
-function toggleRouteSelection(prefix) {
-  const idx = selectedRoutes.value.indexOf(prefix);
-  if (idx >= 0) {
-    selectedRoutes.value.splice(idx, 1);
-    if (defaultRoute.value === prefix) defaultRoute.value = "";
-  } else {
-    selectedRoutes.value.push(prefix);
-  }
-}
-
 function onBackdropClick() {
   if (hasUnsavedChanges.value) {
     toast(t("common.unsavedBackdropHint"), "warn");
@@ -179,14 +158,12 @@ async function submit() {
     toast(t("gwKeys.errKeyTooShort"), "warn");
     return;
   }
-  if (!allRoutesAllowed.value && selectedRoutes.value.length === 0) {
-    toast(t("gwKeys.errRoutesRequired"), "warn");
-    return;
-  }
   const models = allowedModelsText.value
     .split(/[,\n]/)
     .map((s) => s.trim())
     .filter(Boolean);
+  const totalAvail = routeSelectOptions.value.length;
+  const isAllRoutes = selectedRoutes.value.length === 0 || (totalAvail > 0 && selectedRoutes.value.length >= totalAvail);
 
   saving.value = true;
   const payload = {
@@ -197,9 +174,8 @@ async function submit() {
       name: cleanName,
       key: keyMode.value === "custom" ? customKey.value.trim() : "",
       enabled: Boolean(enabled.value),
-      site: site.value,
-      defaultRoute: defaultRoute.value,
-      allowedRoutes: allRoutesAllowed.value ? ["*"] : selectedRoutes.value,
+      site: hasMonitorSites.value ? site.value : "",
+      allowedRoutes: isAllRoutes ? ["*"] : selectedRoutes.value,
       allowedModels: models,
       maxInflight: Math.max(0, Math.floor(Number(maxInflight.value) || 0)),
     },
@@ -260,56 +236,25 @@ async function submit() {
                 />
               </div>
 
-              <div class="ka-field">
+              <div v-if="hasMonitorSites" class="ka-field">
                 <label>{{ t("gwKeys.siteLabel") }}</label>
-                <CustomSelect v-model="site" :options="siteSelectOptions" block />
+                <CustomSelect v-model="site" :options="siteSelectOptions" />
               </div>
 
-              <div class="ka-field">
+              <div class="ka-field" :class="{ full: !hasMonitorSites }">
                 <label>{{ t("gwKeys.maxInflightLabel") }}</label>
                 <input v-model.number="maxInflight" class="ka-input mono" type="number" min="0" max="10000" placeholder="0" />
               </div>
 
               <div class="ka-field full">
                 <label>{{ t("gwKeys.allowedRoutesLabel") }}</label>
-                <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:2px">
-                  <button
-                    type="button"
-                    class="choice-chip is-compact"
-                    :class="{ 'is-on': allRoutesAllowed }"
-                    @click="allRoutesAllowed = true"
-                  >
-                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                    <span>{{ t("gwKeys.allRoutesStar") }}</span>
-                  </button>
-                  <button
-                    type="button"
-                    class="choice-chip is-compact"
-                    :class="{ 'is-on': !allRoutesAllowed }"
-                    @click="allRoutesAllowed = false"
-                  >
-                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                    <span>{{ t("gwKeys.selectedRoutesOnly") }}</span>
-                  </button>
-                </div>
-                <div v-if="!allRoutesAllowed" style="display:flex;flex-wrap:wrap;gap:6px;margin-top:8px">
-                  <button
-                    v-for="r in availableRoutes"
-                    :key="r.prefix"
-                    type="button"
-                    class="choice-chip is-compact mono"
-                    :class="{ 'is-on': selectedRoutes.includes(r.prefix) }"
-                    @click="toggleRouteSelection(r.prefix)"
-                  >
-                    <span class="choice-check"><svg width="9" height="9" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></span>
-                    <span>{{ r.label ? `${r.label} (${r.prefix})` : r.prefix }}</span>
-                  </button>
-                </div>
-              </div>
-
-              <div class="ka-field full">
-                <label>{{ t("gwKeys.defaultRouteLabel") }}</label>
-                <CustomSelect v-model="defaultRoute" :options="defaultRouteOptions" block />
+                <CustomSelect
+                  v-model="selectedRoutes"
+                  :options="routeSelectOptions"
+                  multiple
+                  searchable
+                  :all-option-label="t('gwKeys.allRoutesStar')"
+                />
               </div>
 
               <div class="ka-field full">
@@ -322,19 +267,6 @@ async function submit() {
                 />
               </div>
             </div>
-          </div>
-        </div>
-
-        <div class="ka-switch-card" style="margin-top:10px">
-          <div class="ka-switch-info">
-            <strong>{{ t("gwKeys.enableKeyTitle") }}</strong>
-            <small>{{ t("gwKeys.enableKeyDesc") }}</small>
-          </div>
-          <div class="ka-switch-acts">
-            <label class="ka-switch">
-              <input v-model="enabled" type="checkbox" />
-              <span class="ka-slider"></span>
-            </label>
           </div>
         </div>
       </div>

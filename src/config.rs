@@ -93,8 +93,6 @@ pub struct GatewayKeyEntry {
     pub enabled: bool,
     #[serde(default)]
     pub site: String,
-    #[serde(default, alias = "default_route")]
-    pub default_route: String,
     #[serde(default = "default_wildcard_vec", alias = "allowed_routes")]
     pub allowed_routes: Vec<String>,
     #[serde(default, alias = "allowed_models")]
@@ -113,7 +111,6 @@ impl Default for GatewayKeyEntry {
             masked_key: String::new(),
             enabled: true,
             site: String::new(),
-            default_route: String::new(),
             allowed_routes: default_wildcard_vec(),
             allowed_models: Vec::new(),
             max_inflight: 0,
@@ -199,7 +196,6 @@ impl GatewayKeyEntry {
             masked_key: Self::mask_secret_key(clean_k),
             enabled: self.enabled,
             site: self.site.clone(),
-            default_route: self.default_route.clone(),
             allowed_routes: self.allowed_routes.clone(),
             allowed_models: self.allowed_models.clone(),
             max_inflight: self.max_inflight,
@@ -234,14 +230,6 @@ pub fn normalize_gateway_keys(items: Vec<GatewayKeyEntry>) -> Vec<GatewayKeyEntr
         item.has_key = true;
         item.masked_key = GatewayKeyEntry::mask_secret_key(&item.key);
         item.site = item.site.trim().to_string();
-        let dr = item.default_route.trim().trim_end_matches('/').to_string();
-        item.default_route = if dr.is_empty() || dr == "*" {
-            String::new()
-        } else if dr.starts_with('/') {
-            dr
-        } else {
-            format!("/{}", dr)
-        };
         let mut norm_routes = Vec::new();
         for r in item.allowed_routes {
             let t = r.trim().trim_end_matches('/');
@@ -263,11 +251,6 @@ pub fn normalize_gateway_keys(items: Vec<GatewayKeyEntry>) -> Vec<GatewayKeyEntr
         }
         if norm_routes.is_empty() {
             norm_routes.push("*".to_string());
-        }
-        if !item.default_route.is_empty()
-            && !norm_routes.iter().any(|r| r == "*" || r.eq_ignore_ascii_case(&item.default_route))
-        {
-            norm_routes.push(item.default_route.clone());
         }
         item.allowed_routes = norm_routes;
         let mut norm_models = Vec::new();

@@ -11,7 +11,7 @@
 
 **English** | [简体中文](./README.zh-CN.md) | [繁體中文](./docs/i18n/README.zh-TW.md) | [日本語](./docs/i18n/README.ja.md) | [한국어](./docs/i18n/README.ko.md) | [Français](./docs/i18n/README.fr.md) | [Deutsch](./docs/i18n/README.de.md) | [Русский](./docs/i18n/README.ru.md) | [Tiếng Việt](./docs/i18n/README.vi.md)
 
-[![Version v0.3.1](https://img.shields.io/badge/version-v0.3.1-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.3.1)
+[![Version v0.3.2](https://img.shields.io/badge/version-v0.3.2-111827)](https://github.com/yukkcat/aigate/releases/tag/v0.3.2)
 [![Rust](https://img.shields.io/badge/Rust-2021-orange?logo=rust)](https://www.rust-lang.org/)
 [![Vue 3](https://img.shields.io/badge/Vue%203-ECharts-42b883?logo=vuedotjs)](https://vuejs.org/)
 [![Zero-DB](https://img.shields.io/badge/Zero--DB-In--Memory-10b981)](#core-capabilities--architecture)
@@ -20,7 +20,7 @@
 [![License](https://img.shields.io/badge/License-Apache--2.0-blue.svg)](./LICENSE)
 
 <p align="center">
-  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.3.1">v0.3.1 Release</a>
+  <a href="https://github.com/yukkcat/aigate/releases/tag/v0.3.2">v0.3.2 Release</a>
   &nbsp;|&nbsp; <a href="./CHANGELOG.md">Changelog</a>
   &nbsp;|&nbsp; <a href="./docs/DEVELOPMENT.md">Documentation</a>
 </p>

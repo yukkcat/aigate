@@ -353,27 +353,7 @@ async fn resolve_root_standard_route(
         true
     };
 
-    // 3. Key's configured `default_route` (if compatible with the request wire protocol)
-    if let Some(gk) = gk_opt {
-        if !gk.default_route.trim().is_empty() {
-            if let Some(def_rc) = candidates
-                .iter()
-                .find(|r| r.prefix.eq_ignore_ascii_case(gk.default_route.trim()))
-            {
-                if route_supports_wire(def_rc)
-                    && (model_hint.is_empty()
-                        || state.ops.route_explicitly_matches_model(def_rc, model_hint)
-                        || !candidates
-                            .iter()
-                            .any(|other| other.prefix != def_rc.prefix && route_supports_wire(other) && state.ops.route_explicitly_matches_model(other, model_hint)))
-                {
-                    return Ok(def_rc.clone());
-                }
-            }
-        }
-    }
-
-    // 4. Single allowed route shortcut
+    // 3. Single allowed route shortcut
     if candidates.len() == 1 {
         return Ok(candidates.remove(0));
     }

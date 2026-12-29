@@ -134,6 +134,8 @@ export const store = reactive({
     pendingDeleteRuleId: "",
     pendingDeleteKeyId: "",
     pendingRotateKeyId: "",
+    revealedKeys: {},
+    visibleKeyIds: {},
     persistedAt: "",
     editingChannelIdx: -1,
     editingChannel: null,
@@ -743,8 +745,15 @@ export async function postGatewayKeyAction(payload, okMsg) {
     if (d.gatewayAuth) {
       store.settings.data.gatewayAuth = d.gatewayAuth;
     }
+    if (payload?.action === "delete" && payload.id) {
+      delete store.settings.revealedKeys[payload.id];
+      delete store.settings.visibleKeyIds[payload.id];
+    }
     if (d.issuedKey) {
       const matched = (d.gatewayKeys || []).find((x) => x.id === d.issuedKeyId);
+      if (d.issuedKeyId) {
+        store.settings.revealedKeys[d.issuedKeyId] = d.issuedKey;
+      }
       store.settings.lastIssuedKey = {
         id: d.issuedKeyId || "",
         name: matched ? matched.name : "",
@@ -757,6 +766,26 @@ export async function postGatewayKeyAction(payload, okMsg) {
   } catch (err) {
     toast(t("common.saveFailed", { err: err.message }), "danger");
     return false;
+  }
+}
+
+export async function revealGatewayKeySecret(id) {
+  if (!id) return "";
+  const cached = store.settings.revealedKeys?.[id];
+  if (cached) return cached;
+  try {
+    const r = await fetch(buildUrl("/ops/keys"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "reveal", id }),
+    });
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || d.ok === false || !d.key) throw new Error(d.error || ("HTTP " + r.status));
+    store.settings.revealedKeys[id] = d.key;
+    return d.key;
+  } catch (err) {
+    toast(t("common.saveFailed", { err: err.message }), "danger");
+    return "";
   }
 }
 

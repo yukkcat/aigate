@@ -470,7 +470,6 @@ pub struct OpsState {
     pub(crate) stats_http_cache: DashMap<(String, usize, bool), (i64, Bytes)>,
     pub(crate) update_check_cache: Mutex<Option<(i64, Value)>>,
     pub(crate) self_updater: Arc<updater::SelfUpdaterState>,
-    catalog: Vec<RouteCatalogItem>,
     pub(crate) logo_bytes: Vec<u8>,
 }
 
@@ -556,7 +555,6 @@ impl OpsState {
         let mut native_map = newapi_poller.load_snapshot(&cfg.data_dir, &initial_monitor_sites);
         native_map.entry("dedicated".to_string()).or_default();
         native_map.entry("api".to_string()).or_default();
-        let initial_catalog = build_route_catalog_from_cfg(&cfg);
 
         let state = Arc::new(Self {
             cfg,
@@ -589,7 +587,6 @@ impl OpsState {
             stats_http_cache: DashMap::new(),
             update_check_cache: Mutex::new(None),
             self_updater: Arc::new(updater::SelfUpdaterState::new()),
-            catalog: initial_catalog,
             logo_bytes,
         });
         poller::spawn_background_pollers(state.clone());
@@ -3671,6 +3668,7 @@ impl OpsState {
         let mut gw_seen_groups_set: HashSet<String>;
         let ctrl_snap = self.cfg.controls.read().clone();
         let health_mask = HealthExcludeMask::from_codes(&ctrl_snap.health_exclude_codes);
+        let live_gw_catalog = build_route_catalog_from_cfg(&self.cfg);
         let empty_site_fallback = SiteTelemetry::new();
         let st_ring: Vec<MinuteBucket> = {
             let st_ref = sites_guard
@@ -3681,7 +3679,7 @@ impl OpsState {
             gw_grp_peak = st_ref.peak_by_group.clone();
             gw_grp_models = st_ref.inflight_by_group_model.clone();
             gw_seen_groups_set = st_ref.seen_gateway_groups.clone();
-            for def in &self.catalog {
+            for def in &live_gw_catalog {
                 if !def.is_gen {
                     continue;
                 }
@@ -3697,7 +3695,7 @@ impl OpsState {
                 }
             }
             if !(use_native || use_hybrid) {
-                for def in &self.catalog {
+                for def in &live_gw_catalog {
                     let act = *st_ref.inflight_by_route.get(&def.id).unwrap_or(&0);
                     let pk = (*st_ref.peak_by_route.get(&def.id).unwrap_or(&0)).max(act);
                     by_route.insert(def.id.clone(), act);
@@ -4129,7 +4127,7 @@ impl OpsState {
                     .then_with(|| a.label.cmp(&b.label))
             });
         } else {
-            effective_catalog = self.catalog.clone();
+            effective_catalog = live_gw_catalog.clone();
         }
 
         let mut active_banana = 0u64;
@@ -4542,7 +4540,7 @@ impl OpsState {
             let mut gpt_all_c = RawCounter::default();
             let mut other_c = RawCounter::default();
 
-            for def in &self.catalog {
+            for def in &live_gw_catalog {
                 if !def.is_gen {
                     continue;
                 }
@@ -5182,7 +5180,6 @@ impl OpsState {
                     "maskedKey": san.masked_key,
                     "enabled": san.enabled,
                     "site": san.site,
-                    "defaultRoute": san.default_route,
                     "allowedRoutes": san.allowed_routes,
                     "allowedModels": san.allowed_models,
                     "maxInflight": san.max_inflight,
@@ -5219,6 +5216,19 @@ impl OpsState {
         let mut issued_key_id: Option<String> = None;
 
         match action {
+            "reveal" => {
+                let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let target = keys
+                    .iter()
+                    .find(|k| k.id == id)
+                    .ok_or_else(|| "未找到指定的网关密钥".to_string())?;
+                return Ok(json!({
+                    "ok": true,
+                    "id": target.id,
+                    "name": target.name,
+                    "key": target.key,
+                }));
+            }
             "policy" => {
                 if let Some(req_k) = body.get("requireGatewayKey").and_then(|v| v.as_bool()) {
                     ov.require_gateway_key = Some(req_k);
@@ -5234,7 +5244,7 @@ impl OpsState {
                 self.push_event(
                     "ops_control",
                     &format!(
-                        "[网关密钥] 已更新入站鉴权策略（强制鉴权: {} / 受信任节点免密兼容: {}）",
+                        "[网关密钥] 已更新入站鉴权策略（强制密钥鉴权: {} / 白名单节点免密过渡: {}）",
                         if self.cfg.active_require_gateway_key() { "开" } else { "关" },
                         if self.cfg.active_allow_trusted_peers_compat() { "开" } else { "关" }
                     ),
@@ -5373,13 +5383,6 @@ impl OpsState {
                     .unwrap_or("")
                     .trim()
                     .to_string();
-                let default_route = src
-                    .get("defaultRoute")
-                    .or_else(|| src.get("default_route"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
                 let allowed_routes: Vec<String> = match src.get("allowedRoutes").or_else(|| src.get("allowed_routes")) {
                     Some(Value::Array(arr)) => arr
                         .iter()
@@ -5421,7 +5424,6 @@ impl OpsState {
                     masked_key: String::new(),
                     enabled,
                     site,
-                    default_route,
                     allowed_routes,
                     allowed_models,
                     max_inflight,

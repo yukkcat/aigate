@@ -13891,6 +13891,22 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
         .send().await.unwrap();
     assert_eq!(save_routes.status(), 200);
 
+    // Pure-gateway standalone mode (zero monitor_sites): dynamically saved routes immediately appear in /ops/stats routeCatalog!
+    let live_stats: Value = http
+        .get(format!("{}/ops/stats", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(live_stats["sourceMode"], "bridge");
+    assert!(live_stats["monitorSites"].as_array().unwrap().is_empty());
+    let catalog_paths: Vec<&str> = live_stats["routeCatalog"]
+        .as_array()
+        .expect("routeCatalog array")
+        .iter()
+        .filter_map(|c| c["path"].as_str())
+        .collect();
+    assert!(catalog_paths.contains(&"/openai"), "live routeCatalog must contain /openai: {:?}", catalog_paths);
+    assert!(catalog_paths.contains(&"/banana"), "live routeCatalog must contain /banana: {:?}", catalog_paths);
+
     // 1. Untrusted public requests (even spoofing X-Forwarded-For: 127.0.0.1) MUST be rejected with 401!
     let spoof1 = http
         .post(format!("{}/openai/v1/chat/completions", gw_base))
@@ -13959,6 +13975,22 @@ async fn e2e_virtual_gateway_keys_inbound_auth_and_root_v1_aggregation() {
     let list_keys: Value = serde_json::from_str(&list_keys_text).unwrap();
     assert_eq!(list_keys["gatewayKeys"][0]["hasKey"], true);
     assert!(list_keys["gatewayKeys"][0]["maskedKey"].as_str().unwrap().contains("****"));
+
+    // Explicit admin-authenticated reveal returns plaintext key anytime; unauthenticated reveal is rejected with 401
+    let unauth_reveal = http
+        .post(format!("{}/ops/keys", gw_base))
+        .json(&json!({ "action": "reveal", "id": omni_id }))
+        .send().await.unwrap();
+    assert_eq!(unauth_reveal.status(), StatusCode::UNAUTHORIZED);
+
+    let auth_reveal: Value = http
+        .post(format!("{}/ops/keys", gw_base))
+        .header("X-Ops-Token", "gk_ops_tok")
+        .json(&json!({ "action": "reveal", "id": omni_id }))
+        .send().await.unwrap().json().await.unwrap();
+    assert_eq!(auth_reveal["ok"], true);
+    assert_eq!(auth_reveal["id"], omni_id);
+    assert_eq!(auth_reveal["key"], omni_secret);
 
     // 3. Turn OFF trusted-peer compat -> even unproxied localhost & 198.51.100.10 MUST now require sk-aigate-...!
     let lock_down: Value = http

@@ -6,6 +6,7 @@ const props = defineProps({
   modelValue: { type: [String, Number, Array], default: "" },
   options: { type: Array, required: true },
   multiple: { type: Boolean, default: false },
+  allOptionLabel: { type: String, default: "" },
   placeholder: { type: String, default: "" },
   mono: { type: Boolean, default: false },
   disabled: { type: Boolean, default: false },
@@ -51,12 +52,12 @@ const currentOption = computed(() => {
   return props.options.find((o) => o.value === props.modelValue) || props.options[0] || null;
 });
 
-const isPlaceholder = computed(() => props.multiple && selectedOptions.value.length === 0);
+const isPlaceholder = computed(() => props.multiple && selectedOptions.value.length === 0 && !props.allOptionLabel);
 
 const currentLabel = computed(() => {
   if (props.multiple) {
     const sel = selectedOptions.value;
-    if (!sel.length) return props.placeholder || "";
+    if (!sel.length) return props.allOptionLabel || props.placeholder || "";
     if (sel.length === 1) return sel[0].label;
     return `${sel[0].label} +${sel.length - 1}`;
   }
@@ -215,6 +216,20 @@ onBeforeUnmount(() => {
           />
         </div>
         <div class="ka-sel-list">
+          <button
+            v-if="multiple && allOptionLabel && !searchQuery.trim()"
+            type="button"
+            class="ka-sel-opt"
+            :class="{ 'is-selected': selectedArray.length === 0 }"
+            @click="emit('update:modelValue', [])"
+          >
+            <span class="ka-sel-opt-label">
+              <span class="ka-sel-opt-text">{{ allOptionLabel }}</span>
+            </span>
+            <span class="ka-sel-right">
+              <svg v-if="selectedArray.length === 0" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>
+            </span>
+          </button>
           <div v-if="!filteredOptions.length" class="ka-sel-empty">{{ t("common.noMatch") }}</div>
           <button
             v-for="opt in filteredOptions"
