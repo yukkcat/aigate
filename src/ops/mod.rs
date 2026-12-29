@@ -479,6 +479,9 @@ impl OpsState {
         for sk in ["all", "dedicated", "api"] {
             site_map.insert(sk.to_string(), SiteTelemetry::new());
         }
+        for ms in cfg.active_monitor_sites() {
+            site_map.entry(ms.id).or_insert_with(SiteTelemetry::new);
+        }
         let mut events_deque = VecDeque::new();
         let mut upstream_stats_map: HashMap<String, UpstreamNodeStats> = HashMap::new();
         let mut channel_stats_map: HashMap<String, ChannelRouteStats> = HashMap::new();
@@ -594,14 +597,6 @@ impl OpsState {
         state
     }
 
-    pub fn normalize_site(site: &str) -> &'static str {
-        match site.trim().to_ascii_lowercase().as_str() {
-            "api" => "api",
-            "dedicated" => "dedicated",
-            _ => "all",
-        }
-    }
-
     pub fn resolve_site_id(&self, site_raw: &str) -> String {
         let s = site_raw.trim();
         if s.is_empty() || s.eq_ignore_ascii_case("all") {
@@ -652,29 +647,28 @@ impl OpsState {
         route_id: &str,
         native_group_name: Option<&str>,
     ) -> RequestTracker {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let group_id = native_group_name
             .map(|g| g.trim())
             .filter(|g| !g.is_empty())
             .map(|g| build_dynamic_native_group_def(g, "").id);
         {
             let mut guard = self.sites.lock();
-            for key in ["all", sk] {
-                if let Some(st) = guard.get_mut(key) {
-                    let cur = st.inflight_by_route.entry(route_id.to_string()).or_insert(0);
-                    *cur += 1;
-                    let pk = st.peak_by_route.entry(route_id.to_string()).or_insert(0);
-                    if *cur > *pk {
-                        *pk = *cur;
-                    }
-                    if let Some(ref gid) = group_id {
-                        st.seen_gateway_groups.insert(gid.clone());
-                        let g_cur = st.inflight_by_group.entry(gid.clone()).or_insert(0);
-                        *g_cur += 1;
-                        let g_pk = st.peak_by_group.entry(gid.clone()).or_insert(0);
-                        if *g_cur > *g_pk {
-                            *g_pk = *g_cur;
-                        }
+            for key in ["all", sk.as_str()] {
+                let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+                let cur = st.inflight_by_route.entry(route_id.to_string()).or_insert(0);
+                *cur += 1;
+                let pk = st.peak_by_route.entry(route_id.to_string()).or_insert(0);
+                if *cur > *pk {
+                    *pk = *cur;
+                }
+                if let Some(ref gid) = group_id {
+                    st.seen_gateway_groups.insert(gid.clone());
+                    let g_cur = st.inflight_by_group.entry(gid.clone()).or_insert(0);
+                    *g_cur += 1;
+                    let g_pk = st.peak_by_group.entry(gid.clone()).or_insert(0);
+                    if *g_cur > *g_pk {
+                        *g_pk = *g_cur;
                     }
                 }
                 if sk == "all" {
@@ -684,7 +678,7 @@ impl OpsState {
         }
         RequestTracker {
             ops: self.clone(),
-            site: sk.to_string(),
+            site: sk,
             route_id: route_id.to_string(),
             group_id,
             model: String::new(),
@@ -697,19 +691,18 @@ impl OpsState {
         if model.is_empty() {
             return;
         }
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let mut guard = self.sites.lock();
-        for key in ["all", sk] {
-            if let Some(st) = guard.get_mut(key) {
-                let m_map = st.inflight_by_route_model.entry(route_id.to_string()).or_default();
-                if m_map.len() < 64 || m_map.contains_key(model) {
-                    *m_map.entry(model.to_string()).or_insert(0) += 1;
-                }
-                if let Some(gid) = group_id {
-                    let gm_map = st.inflight_by_group_model.entry(gid.to_string()).or_default();
-                    if gm_map.len() < 64 || gm_map.contains_key(model) {
-                        *gm_map.entry(model.to_string()).or_insert(0) += 1;
-                    }
+        for key in ["all", sk.as_str()] {
+            let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+            let m_map = st.inflight_by_route_model.entry(route_id.to_string()).or_default();
+            if m_map.len() < 64 || m_map.contains_key(model) {
+                *m_map.entry(model.to_string()).or_insert(0) += 1;
+            }
+            if let Some(gid) = group_id {
+                let gm_map = st.inflight_by_group_model.entry(gid.to_string()).or_default();
+                if gm_map.len() < 64 || gm_map.contains_key(model) {
+                    *gm_map.entry(model.to_string()).or_insert(0) += 1;
                 }
             }
             if sk == "all" {
@@ -719,40 +712,39 @@ impl OpsState {
     }
 
     fn finish_request(&self, site: &str, route_id: &str, group_id: Option<&str>, model: &str, status: u16, dur_ms: u64) {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let min_id = now_unix_ms().div_euclid(60_000);
         let mut guard = self.sites.lock();
-        for key in ["all", sk] {
-            if let Some(st) = guard.get_mut(key) {
-                if let Some(c) = st.inflight_by_route.get_mut(route_id) {
-                    *c = c.saturating_sub(1);
+        for key in ["all", sk.as_str()] {
+            let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+            if let Some(c) = st.inflight_by_route.get_mut(route_id) {
+                *c = c.saturating_sub(1);
+            }
+            if !model.is_empty() {
+                if let Some(mm) = st.inflight_by_route_model.get_mut(route_id) {
+                    if let Some(mc) = mm.get_mut(model) {
+                        *mc = mc.saturating_sub(1);
+                    }
+                }
+            }
+            if let Some(gid) = group_id {
+                if let Some(gc) = st.inflight_by_group.get_mut(gid) {
+                    *gc = gc.saturating_sub(1);
                 }
                 if !model.is_empty() {
-                    if let Some(mm) = st.inflight_by_route_model.get_mut(route_id) {
-                        if let Some(mc) = mm.get_mut(model) {
-                            *mc = mc.saturating_sub(1);
+                    if let Some(gmm) = st.inflight_by_group_model.get_mut(gid) {
+                        if let Some(gmc) = gmm.get_mut(model) {
+                            *gmc = gmc.saturating_sub(1);
                         }
                     }
                 }
-                if let Some(gid) = group_id {
-                    if let Some(gc) = st.inflight_by_group.get_mut(gid) {
-                        *gc = gc.saturating_sub(1);
-                    }
-                    if !model.is_empty() {
-                        if let Some(gmm) = st.inflight_by_group_model.get_mut(gid) {
-                            if let Some(gmc) = gmm.get_mut(model) {
-                                *gmc = gmc.saturating_sub(1);
-                            }
-                        }
-                    }
-                }
-                let bucket = st.slot_mut(min_id);
-                bucket.by_route.entry(route_id.to_string()).or_default().record(status, dur_ms);
-                if !model.is_empty() {
-                    let rm = bucket.by_route_model.entry(route_id.to_string()).or_default();
-                    if rm.len() < 64 || rm.contains_key(model) {
-                        rm.entry(model.to_string()).or_default().record(status, dur_ms);
-                    }
+            }
+            let bucket = st.slot_mut(min_id);
+            bucket.by_route.entry(route_id.to_string()).or_default().record(status, dur_ms);
+            if !model.is_empty() {
+                let rm = bucket.by_route_model.entry(route_id.to_string()).or_default();
+                if rm.len() < 64 || rm.contains_key(model) {
+                    rm.entry(model.to_string()).or_default().record(status, dur_ms);
                 }
             }
             if sk == "all" {
@@ -762,16 +754,15 @@ impl OpsState {
     }
 
     pub fn record_primary_ok(&self, site: &str, dur_ms: u64, url_repaired: u64) {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let min_id = now_unix_ms().div_euclid(60_000);
         let mut guard = self.sites.lock();
-        for key in ["all", sk] {
-            if let Some(st) = guard.get_mut(key) {
-                let b = st.slot_mut(min_id);
-                b.primary_direct_ok += 1;
-                b.primary_dur_sum_ms += dur_ms;
-                b.url_repaired += url_repaired;
-            }
+        for key in ["all", sk.as_str()] {
+            let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+            let b = st.slot_mut(min_id);
+            b.primary_direct_ok += 1;
+            b.primary_dur_sum_ms += dur_ms;
+            b.url_repaired += url_repaired;
             if sk == "all" {
                 break;
             }
@@ -790,14 +781,13 @@ impl OpsState {
         intercepted: bool,
     ) {
         let now = now_unix_ms();
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let min_id = now.div_euclid(60_000);
         {
             let mut guard = self.sites.lock();
-            for key in ["all", sk] {
-                if let Some(st) = guard.get_mut(key) {
-                    st.slot_mut(min_id).size_shrink += 1;
-                }
+            for key in ["all", sk.as_str()] {
+                let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+                st.slot_mut(min_id).size_shrink += 1;
                 if sk == "all" {
                     break;
                 }
@@ -806,7 +796,7 @@ impl OpsState {
         let rec = ShrinkRecord {
             time: format_cst_time(now),
             ts_ms: now,
-            site: if sk == "all" { "api".into() } else { sk.into() },
+            site: if sk == "all" { "api".into() } else { sk },
             route: route.into(),
             model: model.into(),
             expected_tier: expected_tier.into(),
@@ -846,19 +836,20 @@ impl OpsState {
     pub fn try_acquire_fallback_lease(self: &Arc<Self>, site: &str, group: &str, model: &str) -> Result<FallbackLeaseGuard, (usize, usize)> {
         let limit = self.cfg.controls.read().fallback_concurrency_limit;
         let now = now_unix_ms();
+        let resolved_site = self.resolve_site_id(site);
         let mut leases = self.leases.lock();
         leases.retain(|_, v| v.expires_at_ms > now);
         let active = leases.len();
         if limit > 0 && active >= limit {
             drop(leases);
-            self.record_fallback_cap_skipped(site, group, model, active, limit);
+            self.record_fallback_cap_skipped(&resolved_site, group, model, active, limit);
             return Err((active, limit));
         }
         let lease_id = format!("fb_{}", Uuid::new_v4().simple());
         leases.insert(
             lease_id.clone(),
             FallbackLease {
-                site: Self::normalize_site(site).to_string(),
+                site: resolved_site,
                 group: group.to_string(),
                 model: model.to_string(),
                 expires_at_ms: now + 330_000,
@@ -876,19 +867,20 @@ impl OpsState {
         let model = payload.get("model").and_then(|v| v.as_str()).unwrap_or("");
         let limit = self.cfg.controls.read().fallback_concurrency_limit;
         let now = now_unix_ms();
+        let resolved_site = self.resolve_site_id(site);
         let mut leases = self.leases.lock();
         leases.retain(|_, v| v.expires_at_ms > now);
         let active = leases.len();
         if limit > 0 && active >= limit {
             drop(leases);
-            self.record_fallback_cap_skipped(site, group, model, active, limit);
+            self.record_fallback_cap_skipped(&resolved_site, group, model, active, limit);
             return json!({ "ok": true, "allowed": false, "active": active, "limit": limit });
         }
         let lease_id = format!("fb_{}", Uuid::new_v4().simple());
         leases.insert(
             lease_id.clone(),
             FallbackLease {
-                site: Self::normalize_site(site).to_string(),
+                site: resolved_site,
                 group: group.to_string(),
                 model: model.to_string(),
                 expires_at_ms: now + 330_000,
@@ -940,22 +932,21 @@ impl OpsState {
     }
 
     pub fn record_fallback_cap_skipped(&self, site: &str, group: &str, model: &str, active: usize, limit: usize) {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let min_id = now_unix_ms().div_euclid(60_000);
         {
             let mut guard = self.sites.lock();
-            for key in ["all", sk] {
-                if let Some(st) = guard.get_mut(key) {
-                    st.slot_mut(min_id).fb_cap_skipped += 1;
-                }
+            for key in ["all", sk.as_str()] {
+                let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+                st.slot_mut(min_id).fb_cap_skipped += 1;
                 if sk == "all" {
                     break;
                 }
             }
         }
-        let g_disp = self.friendly_group_display(sk, group);
+        let g_disp = self.friendly_group_display(&sk, group);
         self.push_event_for_site(
-            sk,
+            &sk,
             "fallback_cap_skipped",
             &format!("兜底并发达上限跳过 ({}/{}) | {} | 模型 {}", active, limit, g_disp, model),
         );
@@ -985,35 +976,34 @@ impl OpsState {
         safety_451: bool,
         dur_ms: u64,
     ) {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let min_id = now_unix_ms().div_euclid(60_000);
         {
             let mut guard = self.sites.lock();
-            for key in ["all", sk] {
-                if let Some(st) = guard.get_mut(key) {
-                    let b = st.slot_mut(min_id);
-                    b.fb_triggered += 1;
-                    if rescued {
-                        b.fb_rescued += 1;
-                        b.fb_dur_sum_ms += dur_ms;
-                        b.fb_dur_cnt += 1;
-                    } else if !safety_451 {
-                        b.fb_failed += 1;
-                    }
+            for key in ["all", sk.as_str()] {
+                let st = guard.entry(key.to_string()).or_insert_with(SiteTelemetry::new);
+                let b = st.slot_mut(min_id);
+                b.fb_triggered += 1;
+                if rescued {
+                    b.fb_rescued += 1;
+                    b.fb_dur_sum_ms += dur_ms;
+                    b.fb_dur_cnt += 1;
+                } else if !safety_451 {
+                    b.fb_failed += 1;
                 }
                 if sk == "all" {
                     break;
                 }
             }
         }
-        let g_disp = self.friendly_group_display(sk, group);
+        let g_disp = self.friendly_group_display(&sk, group);
         let bare_grp = group.split_once(':').map(|(_, g)| g.trim()).unwrap_or(group.trim());
         if !reason.trim().is_empty() && reason != "像素缩水拦截" && reason != "size_downgrade" {
-            self.record_recent_group_error_at(now_unix_ms(), sk, bare_grp, model, 0, reason);
+            self.record_recent_group_error_at(now_unix_ms(), &sk, bare_grp, model, 0, reason);
         }
         if rescued {
             self.push_event_for_site(
-                sk,
+                &sk,
                 "fallback_rescued",
                 &format!(
                     "兜底成功救回 `{}` ({}) | {} | {:.1}s",
@@ -1030,7 +1020,7 @@ impl OpsState {
                 format!("主渠道 {}", reason.trim())
             };
             self.push_event_for_site(
-                sk,
+                &sk,
                 "fallback_safety",
                 &format!(
                     "兜底触发内容拦截 `{}` ({}) | {} -> 备池 HTTP 451 | {:.1}s",
@@ -1047,7 +1037,7 @@ impl OpsState {
                 format!("主渠道 {} -> 备池 {}", reason, fb_outcome.trim())
             };
             self.push_event_for_site(
-                sk,
+                &sk,
                 "fallback_failed",
                 &format!("兜底未能救回 `{}` ({}) | {} | {:.1}s", model, g_disp, fb_note, (dur_ms as f64) / 1000.0),
             );
@@ -1079,13 +1069,14 @@ impl OpsState {
         if ts_ms < cutoff {
             return;
         }
+        let resolved_site = self.resolve_site_id(site);
         let mut g = self.recent_group_errors.lock();
         while g.front().map_or(false, |e| e.ts_ms < cutoff) || g.len() >= 512 {
             g.pop_front();
         }
         g.push_back(RecentGroupError {
             ts_ms,
-            site: Self::normalize_site(site).to_string(),
+            site: resolved_site,
             group: clean_grp.to_string(),
             model: model.trim().to_string(),
             summary,
@@ -1099,7 +1090,7 @@ impl OpsState {
         window_ms: i64,
         limit: usize,
     ) -> Vec<String> {
-        let sk = Self::normalize_site(site);
+        let sk = self.resolve_site_id(site);
         let cutoff = now_unix_ms() - window_ms;
         let match_keys: Vec<String> = group_keys
             .iter()
@@ -2726,6 +2717,7 @@ impl OpsState {
                             } else {
                                 format!("site_{}", &Uuid::new_v4().simple().to_string()[..8])
                             };
+                            self.sites.lock().entry(new_id.clone()).or_insert_with(SiteTelemetry::new);
                             sites.push(crate::config::MonitorSiteEntry {
                                 id: new_id,
                                 name,
@@ -3047,7 +3039,7 @@ impl OpsState {
     }
 
     pub fn build_account_pools_payload(&self, site_key: &str) -> Value {
-        let sk = Self::normalize_site(site_key);
+        let sk = self.resolve_site_id(site_key);
         let entries = self.pools_cfg.read().clone();
         let snaps_map = self.pool_snaps.read().clone();
         let all_pools = merge_snapshots_map(&entries, &snaps_map);
@@ -3671,10 +3663,7 @@ impl OpsState {
         let live_gw_catalog = build_route_catalog_from_cfg(&self.cfg);
         let empty_site_fallback = SiteTelemetry::new();
         let st_ring: Vec<MinuteBucket> = {
-            let st_ref = sites_guard
-                .get(sk)
-                .or_else(|| sites_guard.get("all"))
-                .unwrap_or(&empty_site_fallback);
+            let st_ref = sites_guard.get(sk).unwrap_or(&empty_site_fallback);
             gw_grp_inflight = st_ref.inflight_by_group.clone();
             gw_grp_peak = st_ref.peak_by_group.clone();
             gw_grp_models = st_ref.inflight_by_group_model.clone();
@@ -7520,5 +7509,105 @@ mod tests {
             self_cand.self_pool_semantics,
             "local as2api self-pool must preserve self_pool_semantics=true"
         );
+    }
+
+    #[tokio::test]
+    async fn dynamic_third_site_telemetry_isolates_inflight_and_never_falls_back_to_all() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        let mut ov = ops.cfg.load_web_overrides();
+        ov.monitor_sites = Some(vec![
+            crate::config::MonitorSiteEntry {
+                id: "dedicated".into(),
+                name: "Primary Site".into(),
+                provider: "new-api".into(),
+                origin: "http://127.0.0.1:3688".into(),
+                user_id: "1".into(),
+                access_token: String::new(),
+                ops_key: String::new(),
+                enabled: true,
+                enabled_groups: Vec::new(),
+                hidden_groups: Vec::new(),
+            },
+            crate::config::MonitorSiteEntry {
+                id: "api".into(),
+                name: "API Site".into(),
+                provider: "new-api".into(),
+                origin: "http://127.0.0.1:3689".into(),
+                user_id: "1".into(),
+                access_token: String::new(),
+                ops_key: String::new(),
+                enabled: true,
+                enabled_groups: Vec::new(),
+                hidden_groups: Vec::new(),
+            },
+            crate::config::MonitorSiteEntry {
+                id: "site_third".into(),
+                name: "Third Site".into(),
+                provider: "new-api".into(),
+                origin: "http://127.0.0.1:3699".into(),
+                user_id: "1".into(),
+                access_token: String::new(),
+                ops_key: String::new(),
+                enabled: true,
+                enabled_groups: Vec::new(),
+                hidden_groups: Vec::new(),
+            },
+        ]);
+        ov.routes = Some(vec![serde_json::from_value(json!({
+            "id": "oai_codex",
+            "label": "GPT-Image Codex",
+            "prefix": "/oai-codex",
+            "kind": "openai",
+            "rule": "openai-image",
+            "upstreams": [{ "id": "u1", "priority": 1, "origin": "http://127.0.0.1:8080", "enabled": true }]
+        }))
+        .unwrap()]);
+        ops.cfg.apply_web_overrides_live(&ov);
+        {
+            let mut ns_map = ops.native_sites.write();
+            let ns_third = ns_map.entry("site_third".to_string()).or_default();
+            ns_third.connected = true;
+            ns_third.groups = vec![json!({
+                "group": "gpt-image codex",
+                "family": "gpt_image",
+                "active": 8,
+                "peak_active": 42,
+                "windows": { "24h": { "total": 500, "ok2xx": 499, "s5xx": 1 } },
+                "models": [{ "model": "gpt-image-1", "active": 8, "windows": { "24h": { "total": 500, "ok2xx": 499, "s5xx": 1 } } }]
+            })];
+        }
+
+        // Hold 15 live requests on `dedicated` and 5 on `api` (global `all` = 20), 0 gateway-side on `site_third`
+        let mut ded_guards = Vec::new();
+        for _ in 0..15 {
+            ded_guards.push(ops.begin_request_with_group("dedicated", "oai_codex", Some("gpt-image codex")));
+        }
+        let mut api_guards = Vec::new();
+        for _ in 0..5 {
+            api_guards.push(ops.begin_request_with_group("api", "oai_codex", Some("gpt-image codex")));
+        }
+
+        // 1. Before `site_third` sends any gateway request, its snapshot must show ONLY its native active (8), NEVER global 20!
+        let snap_third = ops.build_snapshot("site_third", 60);
+        assert_eq!(snap_third["concurrency"]["activeGen"], 8);
+        assert_eq!(snap_third["siteBadges"]["site_third"]["activeGen"], 8);
+
+        // 2. When `site_third` sends 11 live gateway requests, they attribute strictly to `site_third` (not collapsed into `all`-only)
+        let mut third_guards = Vec::new();
+        for _ in 0..11 {
+            third_guards.push(ops.begin_request_with_group("site_third", "oai_codex", Some("gpt-image codex")));
+        }
+        ops.invalidate_snapshot_caches();
+        let snap_third_live = ops.build_snapshot("site_third", 60);
+        assert_eq!(snap_third_live["concurrency"]["activeGen"], 11);
+        assert_eq!(snap_third_live["siteBadges"]["site_third"]["activeGen"], 11);
+        // Dedicated remains 15, untouched by site_third
+        let snap_ded = ops.build_snapshot("dedicated", 60);
+        assert_eq!(snap_ded["concurrency"]["activeGen"], 15);
+
+        drop(third_guards);
+        drop(api_guards);
+        drop(ded_guards);
     }
 }
