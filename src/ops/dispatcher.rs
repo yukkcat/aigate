@@ -100,7 +100,6 @@ pub struct UpstreamDispatchPlan {
     is_gemini_dual: bool,
     allow_cascade: bool,
     tried_entry_ids: HashSet<String>,
-    tried_origins: Vec<String>,
     skipped_reasons: Vec<UpstreamSkipReason>,
     attempt_count: usize,
 }
@@ -148,16 +147,20 @@ impl UpstreamDispatchPlan {
         })
     }
 
+    /// Marks top-priority entries matching `origin` as already attempted, while leaving any
+    /// explicitly configured lower-priority return rows (e.g. `#1 Self -> #2 External -> #3 Self`)
+    /// eligible for later fallback hops.
     pub fn mark_origin_tried(&mut self, origin: &str) {
         let clean = origin.trim().trim_end_matches('/').to_string();
         if clean.is_empty() {
             return;
         }
-        if !self.tried_origins.iter().any(|o| o.eq_ignore_ascii_case(&clean)) {
-            self.tried_origins.push(clean.clone());
-        }
+        let top_p = self.top_priority;
         let pools_cfg = self.ops.pools_cfg.read();
         for e in &self.entries {
+            if e.effective_priority() != top_p {
+                continue;
+            }
             if !e.origin.trim().is_empty()
                 && e.origin.trim().trim_end_matches('/').eq_ignore_ascii_case(&clean)
             {
@@ -263,7 +266,6 @@ impl UpstreamDispatchPlan {
                 ) {
                     UpstreamLeaseDecision::Acquired(lease) => {
                         self.tried_entry_ids.insert(cand.entry_id.clone());
-                        self.mark_origin_tried(&cand.origin);
                         self.attempt_count += 1;
                         return Some(ResolvedUpstreamTarget {
                             entry_id: cand.entry_id,
@@ -368,9 +370,7 @@ impl UpstreamDispatchPlan {
                     continue;
                 };
                 let eff_orig = pe.effective_relay_origin();
-                if eff_orig.is_empty()
-                    || self.tried_origins.iter().any(|ex| ex.eq_ignore_ascii_case(&eff_orig))
-                {
+                if eff_orig.is_empty() {
                     continue;
                 }
                 let mut merged_map = pe.model_map.clone();
@@ -448,7 +448,7 @@ impl UpstreamDispatchPlan {
                 });
             } else {
                 let orig = entry.origin.trim().trim_end_matches('/').to_string();
-                if orig.is_empty() || self.tried_origins.iter().any(|ex| ex.eq_ignore_ascii_case(&orig)) {
+                if orig.is_empty() {
                     continue;
                 }
                 let matched_pool: Option<&PoolConfigEntry> = pools_cfg
@@ -561,7 +561,6 @@ impl OpsState {
             is_gemini_dual: matches!(route_cfg.kind, RouteKind::GeminiDual),
             allow_cascade,
             tried_entry_ids: HashSet::new(),
-            tried_origins: Vec::new(),
             skipped_reasons: Vec::new(),
             attempt_count: 0,
         }

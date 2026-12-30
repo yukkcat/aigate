@@ -2147,8 +2147,16 @@ pub async fn handle_oai_relay(
     let oai_start_ms = now_unix_ms();
     let oai_deadline_ms = oai_start_ms + state.cfg.effective_route_upstream_timeout_ms(route_cfg) as i64;
     let configured_hop_ms = state.cfg.effective_route_hop_timeout_ms(route_cfg);
-    let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
+    let first_entry_timeout_ms = route_cfg
+        .upstreams
+        .iter()
+        .find(|u| u.enabled && !u.is_empty_target())
+        .and_then(|u| u.effective_timeout_ms());
+    let compute_hop_timeout_ms = |has_failover: bool, entry_override_ms: Option<u64>| -> u64 {
         let rem = (oai_deadline_ms - now_unix_ms()).max(5_000) as u64;
+        if let Some(row_cap) = entry_override_ms {
+            return rem.min(row_cap);
+        }
         if has_failover {
             if let Some(hop_cap) = configured_hop_ms {
                 return rem.min(hop_cap);
@@ -2170,7 +2178,7 @@ pub async fn handle_oai_relay(
             let ct = forward_ct.clone();
             let b = forward_body.clone();
             let xh = extra_hdrs.clone();
-            let hop_ms = compute_hop_timeout_ms(routed_direct_to_backup || can_failover);
+            let hop_ms = compute_hop_timeout_ms(routed_direct_to_backup || can_failover, first_entry_timeout_ms);
             let req_to = std::time::Duration::from_millis(hop_ms);
             async move {
                 let mut last_res = None;
@@ -2359,7 +2367,7 @@ pub async fn handle_oai_relay(
         }
     }
 
-    let send_single = |orig: &str, use_auth: &str, sub_p: &str, ct_val: &str, body_val: Bytes, is_fb: bool| {
+    let send_single = |orig: &str, use_auth: &str, sub_p: &str, ct_val: &str, body_val: Bytes, is_fb: bool, entry_timeout_ms: Option<u64>| {
         let url = format!("{}{}{}", orig.trim_end_matches('/'), sub_p, query);
         let http_cl = state.http.clone();
         let ops_cl = state.ops.clone();
@@ -2373,7 +2381,7 @@ pub async fn handle_oai_relay(
         let is_body = method != Method::GET && method != Method::HEAD;
         let xh_cl = extra_hdrs.clone();
         let rng_cl = range_val.clone();
-        let hop_ms = compute_hop_timeout_ms(is_fb || can_failover);
+        let hop_ms = compute_hop_timeout_ms(is_fb || can_failover, entry_timeout_ms);
         let req_to = std::time::Duration::from_millis(hop_ms);
         async move {
             let up_guard = ops_cl.begin_upstream_attempt(&orig_s, &pfx_s, is_fb);
@@ -2560,7 +2568,11 @@ pub async fn handle_oai_relay(
     let mut upstream_resp_opt = if proactive_skip_target.is_some() {
         None
     } else {
-        match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, primary_send_body, routed_direct_to_backup).await {
+        let pri_entry_to_ms = pri_target_oai
+            .as_ref()
+            .and_then(|t| t.entry.effective_timeout_ms())
+            .or(first_entry_timeout_ms);
+        match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, primary_send_body, routed_direct_to_backup, pri_entry_to_ms).await {
             Ok(r) => Some(r),
             Err(e) => {
                 let (pub_st, pub_msg) = crate::relay::classify_reqwest_transport_error(&e);
@@ -2827,7 +2839,8 @@ pub async fn handle_oai_relay(
                     }
                 }
 
-                match send_single(&cand_orig, &cand_auth, &target_sub_path, &forward_ct, attempt_body, true).await {
+                let cand_to_ms = cand.entry.effective_timeout_ms();
+                match send_single(&cand_orig, &cand_auth, &target_sub_path, &forward_ct, attempt_body, true, cand_to_ms).await {
                     Ok(fb_r) => {
                         let fb_st = StatusCode::from_u16(fb_r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
                         let fb_ct = fb_r

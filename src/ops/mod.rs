@@ -2649,6 +2649,7 @@ impl OpsState {
                         u.weight = u.effective_weight();
                         u.label = u.label.trim().to_string();
                         u.max_inflight = u.max_inflight.min(2000);
+                        u.timeout_sec = u.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(15, 1800));
                         u.circuit_breaker_threshold = if u.circuit_breaker_threshold == 0 {
                             0
                         } else {
@@ -7609,5 +7610,148 @@ mod tests {
         drop(third_guards);
         drop(api_guards);
         drop(ded_guards);
+    }
+
+    #[tokio::test]
+    async fn same_origin_return_fallback_runs_hop3_with_isolated_breaker_and_per_hop_timeout() {
+        let cfg = AppConfig::from_env_and_args(None).unwrap();
+        let ops = OpsState::new(cfg, Client::new());
+        {
+            let mut list = ops.pools_cfg.write();
+            list.clear();
+            list.push(poller::PoolConfigEntry {
+                id: "pool_self".into(),
+                name: "Self Pool AS2API".into(),
+                site: "all".into(),
+                provider: "relay-only".into(),
+                origin: "http://127.0.0.1:2048".into(),
+                origin_display: String::new(),
+                auth_key: String::new(),
+                relay_origin: "http://127.0.0.1:2048".into(),
+                relay_key: "sk-self".into(),
+                api_user_id: String::new(),
+                low_balance_usd: 0.0,
+                max_inflight: 0,
+                allowed_models: Vec::new(),
+                model_map: HashMap::new(),
+                custom_mapping: None,
+                enabled: true,
+                builtin: false,
+            });
+        }
+
+        let rc = crate::config::RouteConfig {
+            id: "banana_return".into(),
+            label: "Banana Return Chain".into(),
+            prefix: "/banana-return".into(),
+            kind: crate::config::RouteKind::GeminiDual,
+            rule: "gemini-dual".into(),
+            model_map: std::collections::BTreeMap::new(),
+            oss_origin: String::new(),
+            upstreams: vec![
+                crate::config::RouteUpstreamEntry {
+                    id: "u_1".into(),
+                    priority: 1,
+                    pool_id: "pool_self".into(),
+                    timeout_sec: Some(90),
+                    circuit_breaker_enabled: true,
+                    circuit_breaker_threshold: 2,
+                    circuit_breaker_cooldown_sec: 120,
+                    enabled: true,
+                    ..Default::default()
+                },
+                crate::config::RouteUpstreamEntry {
+                    id: "u_2".into(),
+                    priority: 2,
+                    origin: "https://s1-external.example.com".into(),
+                    api_key: "sk-ext".into(),
+                    timeout_sec: Some(120),
+                    self_pool_semantics: false,
+                    enabled: true,
+                    ..Default::default()
+                },
+                crate::config::RouteUpstreamEntry {
+                    id: "u_3".into(),
+                    priority: 3,
+                    pool_id: "pool_self".into(),
+                    timeout_sec: Some(180),
+                    circuit_breaker_enabled: false,
+                    enabled: true,
+                    ..Default::default()
+                },
+            ],
+            fallback_group: String::new(),
+            oai_fallback_group: String::new(),
+            direct_fallback_models: Vec::new(),
+            direct_fallback_sites: Vec::new(),
+            asset_proxy_prefix: String::new(),
+            async_model_prefixes: Vec::new(),
+            folder: "gem".into(),
+            is_self_pool: true,
+            dual_protocol: true,
+            force_base64: false,
+            force_url: false,
+            allow_text_modality_url: false,
+            keep_external_url: false,
+            inject_ratio_prompt: false,
+            keep_ext_fields: false,
+            enable_fallback: true,
+            size_intercept_enabled: false,
+            fallback_retries: Some(3),
+            timeout_sec: Some(300),
+            circuit_breaker_threshold: 2,
+            circuit_breaker_cooldown_sec: 120,
+            circuit_breaker_status: Vec::new(),
+            model_resilience: Vec::new(),
+            metric_route_id: "banana_return".into(),
+            family: "banana".into(),
+            in_draw_group: false,
+        };
+
+        // 1. Sequential cascade: #1 Self (90s) -> #2 External (120s) -> #3 Self (180s) -> exhausted
+        let mut plan = ops.begin_upstream_dispatch(&rc, "gemini-nano-banana-3", true);
+        let h1 = plan.next_target(None, "", None, true).expect("hop 1");
+        assert_eq!(h1.entry_id, "u_1");
+        assert_eq!(h1.entry.effective_timeout_ms(), Some(90_000));
+        let _ = h1.lease.record_failure(503, "down1");
+
+        let h2 = plan.next_target(Some(503), "down1", None, true).expect("hop 2");
+        assert_eq!(h2.entry_id, "u_2");
+        assert_eq!(h2.entry.effective_timeout_ms(), Some(120_000));
+        let _ = h2.lease.record_neutral();
+
+        let h3 = plan.next_target(Some(429), "Service is busy", None, true).expect("hop 3 return self");
+        assert_eq!(h3.entry_id, "u_3");
+        assert_eq!(h3.origin, "http://127.0.0.1:2048");
+        assert_eq!(h3.entry.effective_timeout_ms(), Some(180_000));
+        let _ = h3.lease.record_success();
+
+        assert!(plan.next_target(Some(503), "end", None, true).is_none(), "must never loop after #3");
+
+        // 2. Trip #1 circuit breaker open (2nd consecutive failure on u_1) -> next request skips #1 to #2, and still falls back to #3!
+        let mut plan_trip = ops.begin_upstream_dispatch(&rc, "gemini-nano-banana-3", true);
+        let h1_trip = plan_trip.next_target(None, "", None, true).expect("hop 1 second fail");
+        assert_eq!(h1_trip.entry_id, "u_1");
+        let _ = h1_trip.lease.record_failure(503, "down2");
+
+        let mut plan_open = ops.begin_upstream_dispatch(&rc, "gemini-nano-banana-3", true);
+        let first_when_open = plan_open.next_target(None, "", None, true).expect("skips open u_1 to u_2");
+        assert_eq!(first_when_open.entry_id, "u_2");
+        assert!(plan_open.had_skip());
+        let _ = first_when_open.lease.record_neutral();
+
+        let rescue_hop = plan_open.next_target(Some(429), "Server at capacity", None, true).expect("rescues on u_3");
+        assert_eq!(rescue_hop.entry_id, "u_3");
+        let _ = rescue_hop.lease.record_success();
+
+        // 3. mark_origin_tried marks ONLY top-priority matching origin (u_1), leaving u_3 eligible
+        let mut plan_mark = ops.begin_upstream_dispatch(&rc, "gemini-nano-banana-3", true);
+        plan_mark.mark_origin_tried("http://127.0.0.1:2048");
+        let after_mark_1 = plan_mark.next_target(Some(504), "timeout", None, true).expect("u_2 after mark");
+        assert_eq!(after_mark_1.entry_id, "u_2");
+        let _ = after_mark_1.lease.record_neutral();
+        let after_mark_2 = plan_mark.next_target(Some(429), "busy", None, true).expect("u_3 still eligible");
+        assert_eq!(after_mark_2.entry_id, "u_3");
+        let _ = after_mark_2.lease.record_success();
     }
 }

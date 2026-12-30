@@ -1943,8 +1943,16 @@ async fn handle_banana_relay_inner(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim() == "1")
         .unwrap_or(false);
-    let compute_hop_timeout_ms = |has_failover: bool| -> u64 {
+    let active_entry_timeout_ms = route_cfg
+        .upstreams
+        .iter()
+        .find(|u| u.enabled && !u.is_empty_target())
+        .and_then(|u| u.effective_timeout_ms());
+    let compute_hop_timeout_ms = |has_failover: bool, entry_override_ms: Option<u64>| -> u64 {
         let rem = (req_deadline_ms - now_unix_ms()).max(5_000) as u64;
+        if let Some(row_cap) = entry_override_ms.or(active_entry_timeout_ms) {
+            return rem.min(row_cap);
+        }
         if (is_internal_fallback && !is_last_hop_hdr) || has_failover {
             if let Some(hop_cap) = configured_hop_ms {
                 return rem.min(hop_cap);
@@ -2127,6 +2135,7 @@ async fn handle_banana_relay_inner(
                     weight: 1,
                     origin: cand.origin.clone(),
                     api_key: cand.api_key.clone(),
+                    timeout_sec: cand.entry.timeout_sec,
                     self_pool_semantics: cand.self_pool_semantics,
                     enabled: true,
                     ..Default::default()
@@ -2492,7 +2501,10 @@ async fn handle_banana_relay_inner(
                             out_comp_json,
                             &bg_str,
                             &task_str,
-                            compute_hop_timeout_ms(can_fb_img),
+                            compute_hop_timeout_ms(
+                                can_fb_img,
+                                pri_guard_img.as_ref().and_then(|t| t.entry.effective_timeout_ms()),
+                            ),
                             caller_wants_b64,
                             &route_cfg.folder,
                             &public_origin,
@@ -2904,7 +2916,10 @@ async fn handle_banana_relay_inner(
                         out_comp,
                         &bg_str,
                         &task_str,
-                        compute_hop_timeout_ms(can_fb_chat),
+                        compute_hop_timeout_ms(
+                            can_fb_chat,
+                            pri_guard_chat.as_ref().and_then(|t| t.entry.effective_timeout_ms()),
+                        ),
                         false,
                         &route_cfg.folder,
                         &public_origin,
@@ -3207,7 +3222,10 @@ async fn handle_banana_relay_inner(
                         comp_mp,
                         &bg_mp,
                         &task_mp,
-                        compute_hop_timeout_ms(can_fb_mp),
+                        compute_hop_timeout_ms(
+                            can_fb_mp,
+                            pri_guard_mp.as_ref().and_then(|t| t.entry.effective_timeout_ms()),
+                        ),
                         caller_wants_b64,
                         &route_cfg.folder,
                         &public_origin,
@@ -3422,7 +3440,10 @@ async fn handle_banana_relay_inner(
             }
         }
     }
-    let timeout_ms = compute_hop_timeout_ms(can_attempt_fallback);
+    let timeout_ms = compute_hop_timeout_ms(
+        can_attempt_fallback,
+        pri_guard_direct.as_ref().and_then(|t| t.entry.effective_timeout_ms()),
+    );
 
     let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes()).unwrap_or(reqwest::Method::POST);
     let upstream_url = format!("{}{}{}", upstream_origin, target_sub_path, eff_query);

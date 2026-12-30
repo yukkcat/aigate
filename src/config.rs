@@ -431,6 +431,8 @@ pub struct RouteUpstreamEntry {
     pub label: String,
     #[serde(default)]
     pub max_inflight: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_sec: Option<u64>,
     #[serde(default)]
     pub circuit_breaker_enabled: bool,
     #[serde(default)]
@@ -469,6 +471,7 @@ impl Default for RouteUpstreamEntry {
             has_api_key: false,
             label: String::new(),
             max_inflight: 0,
+            timeout_sec: None,
             circuit_breaker_enabled: false,
             circuit_breaker_threshold: 0,
             circuit_breaker_cooldown_sec: 0,
@@ -496,6 +499,14 @@ impl RouteUpstreamEntry {
 
     pub fn effective_weight(&self) -> u32 {
         self.weight.clamp(1, 100)
+    }
+
+    pub fn effective_timeout_sec(&self) -> Option<u64> {
+        self.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(15, 1800))
+    }
+
+    pub fn effective_timeout_ms(&self) -> Option<u64> {
+        self.effective_timeout_sec().map(|s| s.saturating_mul(1000))
     }
 
     pub fn effective_id(&self, idx: usize) -> String {
