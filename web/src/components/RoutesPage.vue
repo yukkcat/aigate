@@ -218,11 +218,6 @@ function routePrimaryDisplay(item) {
   return "";
 }
 
-function routeCustomTimeoutSec(item) {
-  const v = Number(item?.rc?.timeout_sec || item?.ch?.timeoutSec || 0);
-  return Number.isFinite(v) && v >= 30 ? Math.floor(v) : 0;
-}
-
 function channelChainSummary(rc) {
   const all = Array.isArray(store.settings.data?.pools) ? store.settings.data.pools : [];
   const resolvePoolName = (id) => {
@@ -1075,7 +1070,6 @@ function formatKeyLastUsed(ms) {
                     :title="t('routes.openRuleTip')"
                     @click="jumpToRuleInWorkspace(item.rc.rule)"
                   >{{ item.rc.rule }}</button>
-                  <span v-if="routeCustomTimeoutSec(item) > 0" class="ka-badge mono" style="height:18px;padding:0 6px;font-size:10px">{{ routeCustomTimeoutSec(item) }}s</span>
                   <span
                     v-if="item.ch?.circuitBreakerEnabled || item.rc?.circuit_breaker_enabled"
                     class="ka-badge up-tag"

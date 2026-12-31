@@ -2320,17 +2320,33 @@ impl OpsState {
             })
             .collect();
 
-        let visible_routes: Vec<crate::config::RouteConfig> = active_routes
-            .iter()
-            .map(|r| {
-                let mut cloned = r.clone();
-                for u in &mut cloned.upstreams {
-                    u.has_api_key = !u.api_key.trim().is_empty();
-                    u.api_key.clear();
-                }
-                cloned
-            })
-            .collect();
+        let visible_routes: Vec<crate::config::RouteConfig> = {
+            let pools_guard = self.pools_cfg.read();
+            active_routes
+                .iter()
+                .map(|r| {
+                    let mut cloned = r.clone();
+                    for u in &mut cloned.upstreams {
+                        if u.pool_id.trim().is_empty() && !u.origin.trim().is_empty() {
+                            let ok = normalize_origin_key(&u.origin);
+                            if !ok.is_empty() {
+                                if let Some(p) = pools_guard.iter().find(|p| {
+                                    normalize_origin_key(&p.effective_relay_origin()) == ok
+                                        || normalize_origin_key(&p.origin) == ok
+                                }) {
+                                    u.pool_id = p.id.clone();
+                                    u.origin.clear();
+                                    u.api_key.clear();
+                                }
+                            }
+                        }
+                        u.has_api_key = !u.api_key.trim().is_empty();
+                        u.api_key.clear();
+                    }
+                    cloned
+                })
+                .collect()
+        };
 
         let monitor_sites_json: Vec<Value> = {
             let ns = self.native_sites.read();
@@ -2584,33 +2600,29 @@ impl OpsState {
                             .replace(['/', '-'], "_");
                     }
                     let prev_rc = existing_all.iter().find(|old| old.id == rc.id || old.prefix == rc.prefix);
-                    rc.timeout_sec = rc.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(30, 1800));
-                    rc.circuit_breaker_threshold = rc.effective_cb_threshold();
-                    rc.circuit_breaker_cooldown_sec = rc.effective_cb_cooldown_sec();
-                    rc.circuit_breaker_status.retain(|&c| (400..=599).contains(&c));
-                    rc.circuit_breaker_status.sort_unstable();
-                    rc.circuit_breaker_status.dedup();
-                    rc.model_resilience.retain_mut(|mr| {
-                        mr.model = mr.model.trim().to_string();
-                        if mr.model.is_empty() {
-                            return false;
-                        }
-                        if let Some(c) = mr.max_inflight {
-                            mr.max_inflight = Some(c.min(2000));
-                        }
-                        if let Some(th) = mr.circuit_breaker_threshold {
-                            mr.circuit_breaker_threshold = if th == 0 { None } else { Some(th.clamp(1, 50)) };
-                        }
-                        if let Some(cd) = mr.circuit_breaker_cooldown_sec {
-                            mr.circuit_breaker_cooldown_sec = if cd == 0 { None } else { Some(cd.clamp(15, 86400)) };
-                        }
-                        true
-                    });
+                    let pools_snap = self.pools_cfg.read().clone();
 
                     let mut used_ids: HashSet<String> = HashSet::new();
                     for (u_idx, u) in rc.upstreams.iter_mut().enumerate() {
                         u.pool_id = u.pool_id.trim().to_string();
                         u.origin = u.origin.trim().to_string();
+                        if !u.api_key.is_empty() {
+                            u.api_key = crate::config::validate_ascii_header_key(
+                                &format!("路由 `{}` 上游节点 API Key", rc.prefix),
+                                &u.api_key,
+                            )?;
+                        }
+                        if u.pool_id.is_empty() && !u.origin.is_empty() {
+                            let ok = normalize_origin_key(&u.origin);
+                            if !ok.is_empty() {
+                                if let Some(p) = pools_snap.iter().find(|p| {
+                                    normalize_origin_key(&p.effective_relay_origin()) == ok
+                                        || normalize_origin_key(&p.origin) == ok
+                                }) {
+                                    u.pool_id = p.id.clone();
+                                }
+                            }
+                        }
                         if !u.pool_id.is_empty() {
                             u.origin.clear();
                             u.api_key.clear();
@@ -2663,6 +2675,15 @@ impl OpsState {
                         u.circuit_breaker_status.retain(|&c| (400..=599).contains(&c));
                         u.circuit_breaker_status.sort_unstable();
                         u.circuit_breaker_status.dedup();
+                        u.model_policies.retain_mut(|mp| {
+                            mp.model = mp.model.trim().to_string();
+                            if mp.model.is_empty() {
+                                return false;
+                            }
+                            mp.max_inflight = mp.max_inflight.map(|c| c.min(2000));
+                            mp.timeout_sec = mp.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(15, 1800));
+                            mp.max_inflight.is_some() || mp.timeout_sec.is_some()
+                        });
                         u.models.retain(|m| !m.trim().is_empty());
                         u.retry_status.retain(|&c| (400..=599).contains(&c));
                         u.abort_status.retain(|&c| (400..=599).contains(&c));
@@ -2675,7 +2696,7 @@ impl OpsState {
                     }
                     rc.upstreams.sort_by_key(|u| u.priority);
                     let any_cb = rc.upstreams.iter().any(|u| u.enabled && u.circuit_breaker_enabled);
-                    if !any_cb && !rc.model_resilience.iter().any(|mr| mr.circuit_breaker_enabled == Some(true)) {
+                    if !any_cb {
                         self.breakers.reset(Some(&rc.prefix), None);
                     }
                     parsed_routes.push(rc);
@@ -5106,10 +5127,10 @@ impl OpsState {
             for k in rule.compat.model_map.keys() {
                 push_model(k);
             }
-            for mr in &rc.model_resilience {
-                push_model(&mr.model);
-            }
             for u in self.effective_upstreams(rc).into_iter().filter(|u| u.enabled) {
+                for mp in &u.model_policies {
+                    push_model(&mp.model);
+                }
                 for pat in &u.models {
                     push_model(pat);
                 }
@@ -6803,7 +6824,6 @@ impl OpsState {
                     "rule": r.rule,
                     "primaryOriginDisplay": primary_origin_display,
                     "primaryPools": top_pool_ids,
-                    "timeoutSec": r.timeout_sec,
                     "hasChain": has_chain,
                     "hasFailover": has_failover,
                     "enableFallback": r.enable_fallback,
@@ -6812,10 +6832,6 @@ impl OpsState {
                     "primaryInflight": br_snap.primary_inflight,
                     "primaryOverflowCount": br_snap.primary_overflow_count,
                     "circuitBreakerEnabled": eff_cb_any,
-                    "circuitBreakerThreshold": r.effective_cb_threshold(),
-                    "circuitBreakerCooldownSec": r.effective_cb_cooldown_sec(),
-                    "circuitBreakerStatus": r.circuit_breaker_status,
-                    "modelResilienceCount": r.model_resilience.len(),
                     "circuitSkippedCount": br_snap.circuit_skipped_count,
                     "openBreakers": br_snap.open_breakers,
                     "chainHealth": chain_health,
@@ -7447,11 +7463,6 @@ mod tests {
             enable_fallback: false,
             size_intercept_enabled: false,
             fallback_retries: None,
-            timeout_sec: None,
-            circuit_breaker_threshold: 5,
-            circuit_breaker_cooldown_sec: 1800,
-            circuit_breaker_status: Vec::new(),
-            model_resilience: Vec::new(),
             metric_route_id: "test".into(),
             family: "banana".into(),
             in_draw_group: false,
@@ -7698,11 +7709,6 @@ mod tests {
             enable_fallback: true,
             size_intercept_enabled: false,
             fallback_retries: Some(3),
-            timeout_sec: Some(300),
-            circuit_breaker_threshold: 2,
-            circuit_breaker_cooldown_sec: 120,
-            circuit_breaker_status: Vec::new(),
-            model_resilience: Vec::new(),
             metric_route_id: "banana_return".into(),
             family: "banana".into(),
             in_draw_group: false,

@@ -49,10 +49,18 @@ const selectedOptions = computed(() => {
 
 const currentOption = computed(() => {
   if (props.multiple) return selectedOptions.value[0] || null;
-  return props.options.find((o) => o.value === props.modelValue) || props.options[0] || null;
+  const matched = props.options.find((o) => o.value === props.modelValue);
+  if (matched) return matched;
+  if (props.placeholder && (props.modelValue === "" || props.modelValue === null || props.modelValue === undefined)) {
+    return null;
+  }
+  return props.options[0] || null;
 });
 
-const isPlaceholder = computed(() => props.multiple && selectedOptions.value.length === 0 && !props.allOptionLabel);
+const isPlaceholder = computed(() => {
+  if (props.multiple) return selectedOptions.value.length === 0 && !props.allOptionLabel;
+  return !currentOption.value && Boolean(props.placeholder);
+});
 
 const currentLabel = computed(() => {
   if (props.multiple) {

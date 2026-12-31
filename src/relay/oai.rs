@@ -2151,12 +2151,12 @@ pub async fn handle_oai_relay(
         .upstreams
         .iter()
         .find(|u| u.enabled && !u.is_empty_target())
-        .and_then(|u| u.effective_timeout_ms());
+        .and_then(|u| u.effective_timeout_ms_for_model(&model_name));
     let compute_hop_timeout_ms = |has_failover: bool, entry_override_ms: Option<u64>| -> u64 {
-        let rem = (oai_deadline_ms - now_unix_ms()).max(5_000) as u64;
         if let Some(row_cap) = entry_override_ms {
-            return rem.min(row_cap);
+            return row_cap;
         }
+        let rem = (oai_deadline_ms - now_unix_ms()).max(5_000) as u64;
         if has_failover {
             if let Some(hop_cap) = configured_hop_ms {
                 return rem.min(hop_cap);
@@ -2570,7 +2570,7 @@ pub async fn handle_oai_relay(
     } else {
         let pri_entry_to_ms = pri_target_oai
             .as_ref()
-            .and_then(|t| t.entry.effective_timeout_ms())
+            .and_then(|t| t.entry.effective_timeout_ms_for_model(&model_name))
             .or(first_entry_timeout_ms);
         match send_single(&effective_upstream_origin, &effective_primary_auth, &target_sub_path, &forward_ct, primary_send_body, routed_direct_to_backup, pri_entry_to_ms).await {
             Ok(r) => Some(r),
@@ -2839,7 +2839,7 @@ pub async fn handle_oai_relay(
                     }
                 }
 
-                let cand_to_ms = cand.entry.effective_timeout_ms();
+                let cand_to_ms = cand.entry.effective_timeout_ms_for_model(&model_name);
                 match send_single(&cand_orig, &cand_auth, &target_sub_path, &forward_ct, attempt_body, true, cand_to_ms).await {
                     Ok(fb_r) => {
                         let fb_st = StatusCode::from_u16(fb_r.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);

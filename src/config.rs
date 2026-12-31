@@ -407,10 +407,20 @@ pub(crate) fn explicitly_matches_trigger_filters(
     false
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct UpstreamModelPolicy {
+    #[serde(default)]
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_inflight: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_sec: Option<u64>,
+}
+
 /// One flat, symmetric upstream row in a route's unified dispatch table.
 /// Smaller `priority` runs first (`1 -> 2 -> 3`); entries sharing the same `priority`
 /// load-balance by `weight` (`1..=100`). Every row independently supports concurrency caps
-/// (`max_inflight`) and 3-state per-model circuit breaking (`circuit_breaker_enabled`).
+/// (`max_inflight`), per-model policies (`model_policies`), and 3-state per-model circuit breaking.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RouteUpstreamEntry {
     #[serde(default)]
@@ -441,6 +451,8 @@ pub struct RouteUpstreamEntry {
     pub circuit_breaker_cooldown_sec: u64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub circuit_breaker_status: Vec<u16>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_policies: Vec<UpstreamModelPolicy>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub models: Vec<String>,
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -476,6 +488,7 @@ impl Default for RouteUpstreamEntry {
             circuit_breaker_threshold: 0,
             circuit_breaker_cooldown_sec: 0,
             circuit_breaker_status: Vec::new(),
+            model_policies: Vec::new(),
             models: Vec::new(),
             model_map: HashMap::new(),
             retry_status: Vec::new(),
@@ -501,12 +514,59 @@ impl RouteUpstreamEntry {
         self.weight.clamp(1, 100)
     }
 
+    pub fn effective_cb_threshold(&self) -> u32 {
+        if self.circuit_breaker_threshold == 0 {
+            5
+        } else {
+            self.circuit_breaker_threshold.clamp(1, 50)
+        }
+    }
+
+    pub fn effective_cb_cooldown_sec(&self) -> u64 {
+        if self.circuit_breaker_cooldown_sec == 0 {
+            300
+        } else {
+            self.circuit_breaker_cooldown_sec.clamp(15, 86400)
+        }
+    }
+
+    pub fn resolve_model_policy(&self, model: &str) -> Option<&UpstreamModelPolicy> {
+        let clean = model.trim();
+        if clean.is_empty() || self.model_policies.is_empty() {
+            return None;
+        }
+        self.model_policies
+            .iter()
+            .find(|p| !p.model.trim().is_empty() && crate::rules::wildcard_match_ci(&p.model, clean))
+    }
+
+    pub fn effective_model_max_inflight(&self, model: &str) -> Option<usize> {
+        self.resolve_model_policy(model)
+            .and_then(|p| p.max_inflight)
+            .map(|c| c.min(2000))
+    }
+
     pub fn effective_timeout_sec(&self) -> Option<u64> {
         self.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(15, 1800))
     }
 
+    pub fn effective_timeout_sec_for_model(&self, model: &str) -> Option<u64> {
+        if let Some(sec) = self
+            .resolve_model_policy(model)
+            .and_then(|p| p.timeout_sec)
+            .filter(|&s| s > 0)
+        {
+            return Some(sec.clamp(15, 1800));
+        }
+        self.effective_timeout_sec()
+    }
+
     pub fn effective_timeout_ms(&self) -> Option<u64> {
         self.effective_timeout_sec().map(|s| s.saturating_mul(1000))
+    }
+
+    pub fn effective_timeout_ms_for_model(&self, model: &str) -> Option<u64> {
+        self.effective_timeout_sec_for_model(model).map(|s| s.saturating_mul(1000))
     }
 
     pub fn effective_id(&self, idx: usize) -> String {
@@ -600,16 +660,6 @@ pub struct RouteConfig {
     pub size_intercept_enabled: bool,
     #[serde(default)]
     pub fallback_retries: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub timeout_sec: Option<u64>,
-    #[serde(default = "default_circuit_breaker_threshold")]
-    pub circuit_breaker_threshold: u32,
-    #[serde(default = "default_circuit_breaker_cooldown_sec")]
-    pub circuit_breaker_cooldown_sec: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub circuit_breaker_status: Vec<u16>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub model_resilience: Vec<RouteModelResilienceRule>,
     #[serde(default)]
     pub metric_route_id: String,
     #[serde(default)]
@@ -618,47 +668,7 @@ pub struct RouteConfig {
     pub in_draw_group: bool,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
-pub struct RouteModelResilienceRule {
-    #[serde(default)]
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_inflight: Option<usize>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub circuit_breaker_enabled: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub circuit_breaker_threshold: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub circuit_breaker_cooldown_sec: Option<u64>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct EffectiveModelResilience {
-    /// Optional per-model inflight cap (`Some(0)` = explicitly unlimited / exempt from entry cap;
-    /// `Some(n)` with `n > 0` = per-model cap; `None` = inherit entry cap only).
-    pub model_max_inflight: Option<usize>,
-    pub circuit_breaker_enabled: Option<bool>,
-    pub threshold: u32,
-    pub cooldown_sec: u64,
-}
-
 impl RouteConfig {
-    pub fn effective_cb_threshold(&self) -> u32 {
-        if self.circuit_breaker_threshold == 0 {
-            5
-        } else {
-            self.circuit_breaker_threshold.clamp(1, 50)
-        }
-    }
-
-    pub fn effective_cb_cooldown_sec(&self) -> u64 {
-        if self.circuit_breaker_cooldown_sec == 0 {
-            1800
-        } else {
-            self.circuit_breaker_cooldown_sec.clamp(15, 86400)
-        }
-    }
-
     pub fn first_origin(&self) -> &str {
         self.upstreams
             .iter()
@@ -666,41 +676,6 @@ impl RouteConfig {
             .min_by_key(|u| u.effective_priority())
             .map(|u| u.origin.trim())
             .unwrap_or("")
-    }
-
-    /// Resolves effective per-model concurrency and circuit-breaker overrides for `model`.
-    /// First matching rule in `model_resilience` (exact or `*` wildcard, case-insensitive) wins;
-    /// omitted fields inherit the upstream row and route defaults.
-    pub fn resolve_model_resilience(&self, model: &str) -> EffectiveModelResilience {
-        let mut out = EffectiveModelResilience {
-            model_max_inflight: None,
-            circuit_breaker_enabled: None,
-            threshold: self.effective_cb_threshold(),
-            cooldown_sec: self.effective_cb_cooldown_sec(),
-        };
-        let clean = model.trim();
-        if clean.is_empty() || self.model_resilience.is_empty() {
-            return out;
-        }
-        if let Some(rule) = self
-            .model_resilience
-            .iter()
-            .find(|r| !r.model.trim().is_empty() && crate::rules::wildcard_match_ci(&r.model, clean))
-        {
-            if let Some(cap) = rule.max_inflight {
-                out.model_max_inflight = Some(cap.min(2000));
-            }
-            if let Some(en) = rule.circuit_breaker_enabled {
-                out.circuit_breaker_enabled = Some(en);
-            }
-            if let Some(th) = rule.circuit_breaker_threshold.filter(|&v| v >= 1) {
-                out.threshold = th.clamp(1, 50);
-            }
-            if let Some(cd) = rule.circuit_breaker_cooldown_sec.filter(|&v| v >= 15) {
-                out.cooldown_sec = cd.clamp(15, 86400);
-            }
-        }
-        out
     }
 
     pub fn matches_direct_fallback_model(&self, model_name: &str, site: &str) -> bool {
@@ -884,14 +859,6 @@ impl AlertPolicy {
             low_balance_cooldown_min: self.low_balance_cooldown_min.clamp(15, 4320),
         }
     }
-}
-
-fn default_circuit_breaker_threshold() -> u32 {
-    5
-}
-
-fn default_circuit_breaker_cooldown_sec() -> u64 {
-    1800
 }
 
 pub fn default_health_exclude_codes() -> Vec<String> {
@@ -3189,27 +3156,26 @@ impl AppConfig {
     }
 
     pub fn effective_route_upstream_timeout_sec(&self, rc: &RouteConfig) -> u64 {
-        match rc.timeout_sec.filter(|&s| s > 0) {
-            Some(s) => s.clamp(30, 1800),
-            None => self.active_upstream_timeout_sec(),
+        let mut max_hop_sec = 0u64;
+        for u in rc.upstreams.iter().filter(|u| u.enabled && !u.is_empty_target()) {
+            if let Some(s) = u.effective_timeout_sec() {
+                max_hop_sec = max_hop_sec.max(s);
+            }
+            for mp in &u.model_policies {
+                if let Some(s) = mp.timeout_sec.filter(|&v| v > 0) {
+                    max_hop_sec = max_hop_sec.max(s.clamp(15, 1800));
+                }
+            }
         }
+        self.active_upstream_timeout_sec().max(max_hop_sec)
     }
 
     pub fn effective_route_upstream_timeout_ms(&self, rc: &RouteConfig) -> u64 {
         self.effective_route_upstream_timeout_sec(rc).saturating_mul(1000)
     }
 
-    pub fn effective_route_hop_timeout_ms(&self, rc: &RouteConfig) -> Option<u64> {
-        let hop_ms = self.active_hop_timeout_ms()?;
-        // If a route explicitly requests a larger per-route budget than the global default (e.g. long video tasks),
-        // do not artificially cut off its hops at a shorter global hop timeout.
-        if let Some(route_sec) = rc.timeout_sec.filter(|&s| s > 0) {
-            let clamped = route_sec.clamp(30, 1800);
-            if clamped > self.active_upstream_timeout_sec() {
-                return None;
-            }
-        }
-        Some(hop_ms)
+    pub fn effective_route_hop_timeout_ms(&self, _rc: &RouteConfig) -> Option<u64> {
+        self.active_hop_timeout_ms()
     }
 
     pub fn active_image_batch_fanout(&self) -> bool {
@@ -3865,11 +3831,6 @@ pub fn build_default_routes(
             enable_fallback: false,
             size_intercept_enabled: false,
             fallback_retries: None,
-            timeout_sec: None,
-            circuit_breaker_threshold: default_circuit_breaker_threshold(),
-            circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
-            circuit_breaker_status: Vec::new(),
-            model_resilience: Vec::new(),
             metric_route_id: "openai_main".into(),
             family: "gpt_image".into(),
             in_draw_group: true,
@@ -3901,11 +3862,6 @@ pub fn build_default_routes(
             enable_fallback: false,
             size_intercept_enabled: false,
             fallback_retries: None,
-            timeout_sec: None,
-            circuit_breaker_threshold: default_circuit_breaker_threshold(),
-            circuit_breaker_cooldown_sec: default_circuit_breaker_cooldown_sec(),
-            circuit_breaker_status: Vec::new(),
-            model_resilience: Vec::new(),
             metric_route_id: "gemini_main".into(),
             family: "banana".into(),
             in_draw_group: false,

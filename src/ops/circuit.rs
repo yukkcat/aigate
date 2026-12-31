@@ -301,40 +301,12 @@ impl RouteBreakerManager {
             route_cfg.label.trim().to_string()
         };
         let mkey = normalize_breaker_model_key(model);
-        let eff_model = route_cfg.resolve_model_resilience(model);
-
-        let cb_enabled = if is_top_tier {
-            let explicit_mr = route_cfg.model_resilience.iter().find(|mr| {
-                let pat = mr.model.trim();
-                !pat.is_empty() && !model.trim().is_empty() && crate::rules::wildcard_match_ci(pat, model.trim())
-            });
-            explicit_mr
-                .and_then(|mr| mr.circuit_breaker_enabled)
-                .unwrap_or(entry.circuit_breaker_enabled)
-        } else {
-            entry.circuit_breaker_enabled
-        };
-
-        let cb_threshold = if entry.circuit_breaker_threshold > 0 {
-            entry.circuit_breaker_threshold.clamp(1, 50)
-        } else if is_top_tier {
-            eff_model.threshold
-        } else {
-            route_cfg.effective_cb_threshold()
-        };
-        let cb_cooldown_sec = if entry.circuit_breaker_cooldown_sec > 0 {
-            entry.circuit_breaker_cooldown_sec.clamp(15, 86400)
-        } else if is_top_tier {
-            eff_model.cooldown_sec
-        } else {
-            route_cfg.effective_cb_cooldown_sec()
-        };
-        let cb_status = if !entry.circuit_breaker_status.is_empty() {
-            entry.circuit_breaker_status.clone()
-        } else {
-            route_cfg.circuit_breaker_status.clone()
-        };
+        let cb_enabled = entry.circuit_breaker_enabled;
+        let cb_threshold = entry.effective_cb_threshold();
+        let cb_cooldown_sec = entry.effective_cb_cooldown_sec();
+        let cb_status = entry.circuit_breaker_status.clone();
         let entry_cap = entry.max_inflight.min(2000);
+        let model_cap_opt = entry.effective_model_max_inflight(model);
         let pool_cap = pool_max_inflight.min(10000);
         let clean_pool_id = pool_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
 
@@ -377,32 +349,26 @@ impl RouteBreakerManager {
             }
         }
 
-        // 2. Check per-entry concurrency cap (plus top-tier per-model resilience override)
+        // 2. Check per-entry concurrency cap (plus per-entry per-model policy override on ANY hop)
         if !is_probe && has_other_candidates {
             let model_cur = er.model_inflight.get(&mkey).copied().unwrap_or(0);
-            if is_top_tier {
-                if let Some(model_cap) = eff_model.model_max_inflight {
-                    if model_cap > 0 && model_cur >= model_cap {
-                        er.overflow_count = er.overflow_count.saturating_add(1);
-                        rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
-                        return UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow {
-                            entry_id: entry_id.to_string(),
-                            inflight: model_cur,
-                            limit: model_cap,
-                        });
-                    }
-                    if model_cap > 0 && entry_cap > 0 && er.inflight >= entry_cap {
-                        er.overflow_count = er.overflow_count.saturating_add(1);
-                        rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
-                        return UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow {
-                            entry_id: entry_id.to_string(),
-                            inflight: er.inflight,
-                            limit: entry_cap,
-                        });
-                    }
-                } else if entry_cap > 0 && er.inflight >= entry_cap {
+            if let Some(model_cap) = model_cap_opt {
+                if model_cap > 0 && model_cur >= model_cap {
                     er.overflow_count = er.overflow_count.saturating_add(1);
-                    rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
+                    if is_top_tier {
+                        rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
+                    }
+                    return UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow {
+                        entry_id: entry_id.to_string(),
+                        inflight: model_cur,
+                        limit: model_cap,
+                    });
+                }
+                if model_cap > 0 && entry_cap > 0 && er.inflight >= entry_cap {
+                    er.overflow_count = er.overflow_count.saturating_add(1);
+                    if is_top_tier {
+                        rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
+                    }
                     return UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow {
                         entry_id: entry_id.to_string(),
                         inflight: er.inflight,
@@ -411,6 +377,9 @@ impl RouteBreakerManager {
                 }
             } else if entry_cap > 0 && er.inflight >= entry_cap {
                 er.overflow_count = er.overflow_count.saturating_add(1);
+                if is_top_tier {
+                    rt.primary_overflow_count = rt.primary_overflow_count.saturating_add(1);
+                }
                 return UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow {
                     entry_id: entry_id.to_string(),
                     inflight: er.inflight,
@@ -770,6 +739,8 @@ mod tests {
                     origin: "http://primary".into(),
                     max_inflight,
                     circuit_breaker_enabled: cb_enabled,
+                    circuit_breaker_threshold: threshold,
+                    circuit_breaker_cooldown_sec: cooldown_sec,
                     enabled: true,
                     ..Default::default()
                 },
@@ -800,11 +771,6 @@ mod tests {
             enable_fallback: true,
             size_intercept_enabled: false,
             fallback_retries: None,
-            timeout_sec: None,
-            circuit_breaker_threshold: threshold,
-            circuit_breaker_cooldown_sec: cooldown_sec,
-            circuit_breaker_status: Vec::new(),
-            model_resilience: Vec::new(),
             metric_route_id: "test".into(),
             family: "banana".into(),
             in_draw_group: false,
@@ -973,62 +939,82 @@ mod tests {
     }
 
     #[test]
-    fn per_model_resilience_overrides_cap_threshold_and_disable() {
-        use crate::config::RouteModelResilienceRule;
+    fn per_hop_model_policies_enforce_independent_caps_and_timeouts_across_tiers() {
+        use crate::config::UpstreamModelPolicy;
         let mgr = RouteBreakerManager::new();
-        let mut rc = test_route(true, 5, 1800, 4);
-        rc.model_resilience = vec![
-            RouteModelResilienceRule {
+        let rc = test_route(true, 2, 120, 4);
+        let mut e1 = rc.upstreams[0].clone();
+        e1.timeout_sec = Some(120);
+        e1.model_policies = vec![
+            UpstreamModelPolicy {
                 model: "*-pro*".into(),
                 max_inflight: Some(1),
-                circuit_breaker_enabled: Some(true),
-                circuit_breaker_threshold: Some(2),
-                circuit_breaker_cooldown_sec: Some(120),
+                timeout_sec: Some(90),
             },
-            RouteModelResilienceRule {
+            UpstreamModelPolicy {
                 model: "*-exempt*".into(),
                 max_inflight: Some(0),
-                circuit_breaker_enabled: Some(false),
-                circuit_breaker_threshold: None,
-                circuit_breaker_cooldown_sec: None,
+                timeout_sec: Some(180),
             },
         ];
-        let e1 = rc.upstreams[0].clone();
+        let mut e2 = rc.upstreams[1].clone();
+        e2.max_inflight = 5;
+        e2.timeout_sec = Some(60);
+        e2.model_policies = vec![UpstreamModelPolicy {
+            model: "*-pro*".into(),
+            max_inflight: Some(2),
+            timeout_sec: Some(45),
+        }];
         let t0 = 1_700_000_000_000i64;
 
-        // Per-model cap = 1 on "gemini-pro": 2nd concurrent request spills even though entry cap is 4!
+        // Per-hop per-model timeout overrides hop default timeout
+        assert_eq!(e1.effective_timeout_ms_for_model("gemini-pro"), Some(90_000));
+        assert_eq!(e1.effective_timeout_ms_for_model("gemini-flash"), Some(120_000));
+        assert_eq!(e1.effective_timeout_ms_for_model("gemini-exempt"), Some(180_000));
+        assert_eq!(e2.effective_timeout_ms_for_model("gemini-pro"), Some(45_000));
+        assert_eq!(e2.effective_timeout_ms_for_model("gemini-flash"), Some(60_000));
+
+        // Hop #1 per-model cap = 1 on "gemini-pro": 2nd concurrent request spills even though entry cap is 4!
         let g1 = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0) {
             UpstreamLeaseDecision::Acquired(g) => g,
-            _ => panic!("first pro allowed"),
+            _ => panic!("first pro allowed on u_1"),
         };
         assert!(matches!(
             mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0),
             UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow { inflight: 1, limit: 1, .. })
         ));
+        // Hop #2 ALSO enforces its OWN per-model cap = 2 independently (not restricted to top tier!)
+        let g2_a = match mgr.enter_upstream_entry_at(&rc, &e2, "u_2", "Backup", false, None, 0, "gemini-pro", true, t0) {
+            UpstreamLeaseDecision::Acquired(g) => g,
+            _ => panic!("first pro allowed on u_2"),
+        };
+        let g2_b = match mgr.enter_upstream_entry_at(&rc, &e2, "u_2", "Backup", false, None, 0, "gemini-pro", true, t0) {
+            UpstreamLeaseDecision::Acquired(g) => g,
+            _ => panic!("second pro allowed on u_2"),
+        };
+        assert!(matches!(
+            mgr.enter_upstream_entry_at(&rc, &e2, "u_2", "Backup", false, None, 0, "gemini-pro", true, t0),
+            UpstreamLeaseDecision::Skipped(UpstreamSkipReason::EntryOverflow { inflight: 2, limit: 2, .. })
+        ));
+        drop(g2_a);
+        drop(g2_b);
+
         // Another model is unaffected by gemini-pro's per-model cap
         let g_other = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-flash", true, t0) {
             UpstreamLeaseDecision::Acquired(g) => g,
             _ => panic!("flash allowed"),
         };
         drop(g_other);
-        // 2 failures (override threshold=2, not route default 5) trip breaker with 120s cooldown
+
+        // 2 failures on e1 (entry threshold=2, cooldown=120s) trip e1's independent breaker
         assert!(g1.record_failure(429, "quota").is_none());
-        let g2 = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0) {
+        let g1_second = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0) {
             UpstreamLeaseDecision::Acquired(g) => g,
-            _ => panic!("second pro allowed"),
+            _ => panic!("second pro allowed after release"),
         };
-        let ev = g2.record_failure(429, "quota").unwrap();
+        let ev = g1_second.record_failure(429, "quota").unwrap();
         assert_eq!(ev.kind, "circuit_open");
         assert!(ev.summary.contains("2 分钟"));
-
-        // Exempt model: circuit_breaker_enabled=false never trips even after repeated failures
-        for _ in 0..6 {
-            let ge = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-exempt", true, t0) {
-                UpstreamLeaseDecision::Acquired(g) => g,
-                _ => panic!("exempt model always allowed"),
-            };
-            assert!(ge.record_failure(503, "err").is_none());
-        }
     }
 
     #[test]
