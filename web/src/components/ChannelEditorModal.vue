@@ -119,14 +119,28 @@ function matchPoolIdByOrigin(rawOrigin) {
   return "";
 }
 
+const mpCbModeOptions = computed(() => [
+  { value: "inherit", label: t("channelModal.mrCbInherit") },
+  { value: "on", label: t("channelModal.mrCbOn") },
+  { value: "off", label: t("channelModal.mrCbOff") },
+]);
+
 function makeModelPolicyRow(mp = {}) {
   const hasCap = mp.max_inflight !== undefined && mp.max_inflight !== null && mp.max_inflight !== "";
   const hasTo = mp.timeout_sec !== undefined && mp.timeout_sec !== null && Number(mp.timeout_sec) > 0;
+  const hasTh = mp.circuit_breaker_threshold !== undefined && mp.circuit_breaker_threshold !== null && Number(mp.circuit_breaker_threshold) > 0;
+  const hasCd = mp.circuit_breaker_cooldown_sec !== undefined && mp.circuit_breaker_cooldown_sec !== null && Number(mp.circuit_breaker_cooldown_sec) > 0;
+  const cbMode = mp.circuit_breaker_enabled === true
+    ? "on"
+    : (mp.circuit_breaker_enabled === false ? "off" : "inherit");
   return {
     _k: "mp_" + Math.random().toString(36).slice(2, 9),
     model: String(mp.model || ""),
     max_inflight: hasCap ? String(Math.min(2000, Math.max(0, Math.floor(Number(mp.max_inflight))))) : "",
     timeout_sec: hasTo ? String(clampHopTimeout(mp.timeout_sec)) : "",
+    cb_mode: cbMode,
+    threshold: hasTh ? String(Math.min(50, Math.max(1, Math.floor(Number(mp.circuit_breaker_threshold))))) : "",
+    cooldown_sec: hasCd ? String(Math.min(86400, Math.max(15, Math.floor(Number(mp.circuit_breaker_cooldown_sec))))) : "",
   };
 }
 
@@ -158,6 +172,34 @@ function normalizeMpCapInput(mp) {
     return;
   }
   mp.max_inflight = String(Math.min(2000, n));
+}
+
+function normalizeMpThreshInput(mp) {
+  const raw = String(mp.threshold ?? "").trim();
+  if (!raw) {
+    mp.threshold = "";
+    return;
+  }
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) {
+    mp.threshold = "";
+    return;
+  }
+  mp.threshold = String(Math.min(50, Math.max(1, n)));
+}
+
+function normalizeMpCoolInput(mp) {
+  const raw = String(mp.cooldown_sec ?? "").trim();
+  if (!raw) {
+    mp.cooldown_sec = "";
+    return;
+  }
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n) || n <= 0) {
+    mp.cooldown_sec = "";
+    return;
+  }
+  mp.cooldown_sec = String(Math.min(86400, Math.max(15, n)));
 }
 
 function recomputePriorities(list = form.value.upstreams) {
@@ -700,7 +742,10 @@ function validModelPoliciesCount(row) {
     if (!m) return false;
     const hasCap = String(mp?.max_inflight ?? "").trim() !== "";
     const hasTo = clampHopTimeout(mp?.timeout_sec) > 0;
-    return hasCap || hasTo;
+    const hasCb = mp?.cb_mode === "on" || mp?.cb_mode === "off";
+    const hasTh = Number(mp?.threshold) >= 1;
+    const hasCd = Number(mp?.cooldown_sec) >= 15;
+    return hasCap || hasTo || hasCb || hasTh || hasCd;
   }).length;
 }
 
@@ -1179,7 +1224,27 @@ async function submit() {
           if (mpTo > 0) {
             out.timeout_sec = mpTo;
           }
-          if (out.max_inflight === undefined && out.timeout_sec === undefined) return null;
+          if (mp?.cb_mode === "on") out.circuit_breaker_enabled = true;
+          else if (mp?.cb_mode === "off") out.circuit_breaker_enabled = false;
+          if (mp?.cb_mode !== "off") {
+            const rawTh = String(mp?.threshold ?? "").trim();
+            if (rawTh !== "" && Number.isFinite(Number(rawTh)) && Number(rawTh) >= 1) {
+              out.circuit_breaker_threshold = Math.min(50, Math.max(1, Math.floor(Number(rawTh))));
+            }
+            const rawCd = String(mp?.cooldown_sec ?? "").trim();
+            if (rawCd !== "" && Number.isFinite(Number(rawCd)) && Number(rawCd) >= 1) {
+              out.circuit_breaker_cooldown_sec = Math.min(86400, Math.max(15, Math.floor(Number(rawCd))));
+            }
+          }
+          if (
+            out.max_inflight === undefined
+            && out.timeout_sec === undefined
+            && out.circuit_breaker_enabled === undefined
+            && out.circuit_breaker_threshold === undefined
+            && out.circuit_breaker_cooldown_sec === undefined
+          ) {
+            return null;
+          }
           return out;
         })
         .filter(Boolean);
@@ -1688,8 +1753,11 @@ async function confirmDialogProceed() {
                   <div v-if="selectedHop.model_policies && selectedHop.model_policies.length" class="ups-mp-table">
                     <div class="ups-mp-cols">
                       <span>{{ t("channelModal.hopMpColModel") }}</span>
-                      <span>{{ t("channelModal.hopMpColCap") }}</span>
-                      <span>{{ t("channelModal.hopMpColTimeout") }}</span>
+                      <span class="is-center">{{ t("channelModal.hopMpColCap") }}</span>
+                      <span class="is-center">{{ t("channelModal.hopMpColTimeout") }}</span>
+                      <span class="is-center">{{ t("channelModal.hopMpColThresh") }}</span>
+                      <span class="is-center">{{ t("channelModal.hopMpColCool") }}</span>
+                      <span class="is-center">{{ t("channelModal.hopMpColCb") }}</span>
                       <span></span>
                     </div>
                     <div v-for="(mp, mpIdx) in selectedHop.model_policies" :key="mp._k" class="ups-mp-row">
@@ -1701,22 +1769,45 @@ async function confirmDialogProceed() {
                       />
                       <input
                         v-model="mp.max_inflight"
-                        class="ka-input mono"
+                        class="ka-input is-num mono"
                         type="number"
                         min="0"
                         max="2000"
-                        :placeholder="t('channelModal.hopMpCapPh')"
+                        :placeholder="t('channelModal.mrInheritPh')"
                         @blur="normalizeMpCapInput(mp)"
                       />
                       <input
                         v-model="mp.timeout_sec"
-                        class="ka-input mono"
+                        class="ka-input is-num mono"
                         type="number"
                         min="0"
                         max="1800"
-                        :placeholder="t('channelModal.hopMpTimeoutPh')"
+                        :placeholder="t('channelModal.mrInheritPh')"
                         @blur="normalizeMpTimeoutInput(mp)"
                       />
+                      <input
+                        v-model="mp.threshold"
+                        class="ka-input is-num mono"
+                        type="number"
+                        min="1"
+                        max="50"
+                        :disabled="mp.cb_mode === 'off'"
+                        :placeholder="t('channelModal.mrInheritPh')"
+                        @blur="normalizeMpThreshInput(mp)"
+                      />
+                      <input
+                        v-model="mp.cooldown_sec"
+                        class="ka-input is-num mono"
+                        type="number"
+                        min="15"
+                        max="86400"
+                        :disabled="mp.cb_mode === 'off'"
+                        :placeholder="t('channelModal.mrInheritPh')"
+                        @blur="normalizeMpCoolInput(mp)"
+                      />
+                      <div class="ups-mp-cb-cell">
+                        <CustomSelect v-model="mp.cb_mode" :options="mpCbModeOptions" :minWidth="74" />
+                      </div>
                       <button
                         type="button"
                         class="ups-icon-act is-danger"

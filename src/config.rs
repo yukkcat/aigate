@@ -415,6 +415,12 @@ pub struct UpstreamModelPolicy {
     pub max_inflight: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_sec: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_threshold: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circuit_breaker_cooldown_sec: Option<u64>,
 }
 
 /// One flat, symmetric upstream row in a route's unified dispatch table.
@@ -528,6 +534,36 @@ impl RouteUpstreamEntry {
         } else {
             self.circuit_breaker_cooldown_sec.clamp(15, 86400)
         }
+    }
+
+    pub fn effective_cb_enabled_for_model(&self, model: &str) -> bool {
+        if let Some(p) = self.resolve_model_policy(model) {
+            if let Some(en) = p.circuit_breaker_enabled {
+                return en;
+            }
+            if p.circuit_breaker_threshold.filter(|&v| v > 0).is_some()
+                || p.circuit_breaker_cooldown_sec.filter(|&v| v >= 15).is_some()
+            {
+                return true;
+            }
+        }
+        self.circuit_breaker_enabled
+    }
+
+    pub fn effective_cb_threshold_for_model(&self, model: &str) -> u32 {
+        self.resolve_model_policy(model)
+            .and_then(|p| p.circuit_breaker_threshold)
+            .filter(|&v| v > 0)
+            .map(|v| v.clamp(1, 50))
+            .unwrap_or_else(|| self.effective_cb_threshold())
+    }
+
+    pub fn effective_cb_cooldown_sec_for_model(&self, model: &str) -> u64 {
+        self.resolve_model_policy(model)
+            .and_then(|p| p.circuit_breaker_cooldown_sec)
+            .filter(|&v| v >= 15)
+            .map(|v| v.clamp(15, 86400))
+            .unwrap_or_else(|| self.effective_cb_cooldown_sec())
     }
 
     pub fn resolve_model_policy(&self, model: &str) -> Option<&UpstreamModelPolicy> {

@@ -4086,14 +4086,48 @@ html[data-theme="light"] .wb-hop-item.is-selected {
 .ups-mp-cols,
 .ups-mp-row {
   display: grid;
-  grid-template-columns: minmax(120px, 1.65fr) 96px 102px 26px;
-  gap: 6px;
+  grid-template-columns: minmax(108px, 1.55fr) 58px 60px 56px 64px 74px 24px;
+  gap: 5px;
   align-items: center;
 }
 .ups-mp-cols {
   font-size: 10.5px;
   color: var(--st-text-3);
-  padding: 0 6px;
+  padding: 0 4px;
+}
+.ups-mp-cols .is-center {
+  text-align: center;
+}
+.ups-mp-row .ka-input {
+  height: 31px;
+  padding: 0 10px;
+  font-size: 11.5px;
+}
+.ups-mp-row .ka-input.is-num {
+  text-align: center;
+  padding: 0 5px;
+  appearance: textfield;
+  -moz-appearance: textfield;
+}
+.ups-mp-row .ka-input.is-num::-webkit-inner-spin-button,
+.ups-mp-row .ka-input.is-num::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.ups-mp-row .ka-input:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+}
+.ups-mp-cb-cell {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.ups-mp-cb-cell .ka-sel-trigger {
+  height: 31px;
+  padding: 0 7px 0 9px;
+  font-size: 11.5px;
+  gap: 3px;
 }
 .ups-more-toggle {
   width: calc(100% + 16px);
@@ -4273,7 +4307,7 @@ html[data-theme="light"] .wb-hop-item.is-selected {
     grid-template-columns: 1fr;
   }
   .ups-mp-cols { display: none; }
-  .ups-mp-row { grid-template-columns: 1fr 78px 84px 26px; }
+  .ups-mp-row { grid-template-columns: 1fr 1fr; }
 }
 .lb-hint-line {
   font-size: 11px; color: var(--st-text-3);

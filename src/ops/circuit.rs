@@ -301,9 +301,9 @@ impl RouteBreakerManager {
             route_cfg.label.trim().to_string()
         };
         let mkey = normalize_breaker_model_key(model);
-        let cb_enabled = entry.circuit_breaker_enabled;
-        let cb_threshold = entry.effective_cb_threshold();
-        let cb_cooldown_sec = entry.effective_cb_cooldown_sec();
+        let cb_enabled = entry.effective_cb_enabled_for_model(model);
+        let cb_threshold = entry.effective_cb_threshold_for_model(model);
+        let cb_cooldown_sec = entry.effective_cb_cooldown_sec_for_model(model);
         let cb_status = entry.circuit_breaker_status.clone();
         let entry_cap = entry.max_inflight.min(2000);
         let model_cap_opt = entry.effective_model_max_inflight(model);
@@ -950,11 +950,17 @@ mod tests {
                 model: "*-pro*".into(),
                 max_inflight: Some(1),
                 timeout_sec: Some(90),
+                circuit_breaker_enabled: Some(true),
+                circuit_breaker_threshold: Some(3),
+                circuit_breaker_cooldown_sec: Some(180),
             },
             UpstreamModelPolicy {
                 model: "*-exempt*".into(),
                 max_inflight: Some(0),
                 timeout_sec: Some(180),
+                circuit_breaker_enabled: Some(false),
+                circuit_breaker_threshold: None,
+                circuit_breaker_cooldown_sec: None,
             },
         ];
         let mut e2 = rc.upstreams[1].clone();
@@ -964,6 +970,7 @@ mod tests {
             model: "*-pro*".into(),
             max_inflight: Some(2),
             timeout_sec: Some(45),
+            ..Default::default()
         }];
         let t0 = 1_700_000_000_000i64;
 
@@ -1006,15 +1013,29 @@ mod tests {
         };
         drop(g_other);
 
-        // 2 failures on e1 (entry threshold=2, cooldown=120s) trip e1's independent breaker
+        // Per-model breaker override on e1: gemini-pro uses threshold=3 & cooldown=180s (instead of hop default 2 & 120s)
         assert!(g1.record_failure(429, "quota").is_none());
         let g1_second = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0) {
             UpstreamLeaseDecision::Acquired(g) => g,
             _ => panic!("second pro allowed after release"),
         };
-        let ev = g1_second.record_failure(429, "quota").unwrap();
+        assert!(g1_second.record_failure(429, "quota").is_none());
+        let g1_third = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-pro", true, t0) {
+            UpstreamLeaseDecision::Acquired(g) => g,
+            _ => panic!("third pro allowed after release"),
+        };
+        let ev = g1_third.record_failure(429, "quota").unwrap();
         assert_eq!(ev.kind, "circuit_open");
-        assert!(ev.summary.contains("2 分钟"));
+        assert!(ev.summary.contains("3 分钟"));
+
+        // Exempt model (circuit_breaker_enabled=Some(false)) never trips even after repeated failures
+        for _ in 0..6 {
+            let ge = match mgr.enter_upstream_entry_at(&rc, &e1, "u_1", "Primary", true, None, 0, "gemini-exempt", true, t0) {
+                UpstreamLeaseDecision::Acquired(g) => g,
+                _ => panic!("exempt model always allowed"),
+            };
+            assert!(ge.record_failure(503, "err").is_none());
+        }
     }
 
     #[test]

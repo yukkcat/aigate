@@ -2682,7 +2682,19 @@ impl OpsState {
                             }
                             mp.max_inflight = mp.max_inflight.map(|c| c.min(2000));
                             mp.timeout_sec = mp.timeout_sec.filter(|&s| s > 0).map(|s| s.clamp(15, 1800));
-                            mp.max_inflight.is_some() || mp.timeout_sec.is_some()
+                            mp.circuit_breaker_threshold = mp
+                                .circuit_breaker_threshold
+                                .filter(|&v| v > 0)
+                                .map(|v| v.clamp(1, 50));
+                            mp.circuit_breaker_cooldown_sec = mp
+                                .circuit_breaker_cooldown_sec
+                                .filter(|&v| v > 0)
+                                .map(|v| v.clamp(15, 86400));
+                            mp.max_inflight.is_some()
+                                || mp.timeout_sec.is_some()
+                                || mp.circuit_breaker_enabled.is_some()
+                                || mp.circuit_breaker_threshold.is_some()
+                                || mp.circuit_breaker_cooldown_sec.is_some()
                         });
                         u.models.retain(|m| !m.trim().is_empty());
                         u.retry_status.retain(|&c| (400..=599).contains(&c));
